@@ -440,7 +440,7 @@ describe('stopping', () => {
     assert.equal(queue.A01.status, 'done');
     assert.equal(queue.A02.status, 'done');
     assert.ok(!world.events.includes('start:A03') && !world.events.includes('start:A04'));
-    assert.equal(result.stoppedBecause, 'stop requested (/stop-queue)');
+    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop)');
     assert.ok(world.events.includes('wrap-up'), 'wrap-up still runs');
   });
 
@@ -1025,7 +1025,7 @@ describe('the plan slot', () => {
     assert.match(world.text, /- A04: Which copy\?\n/);
     assert.match(
       world.text,
-      /if an answer overturns the plan, `\/review-plans <id>` redrafts it/,
+      /if an answer overturns the plan, `\/silkie:plan <id>` redrafts it/,
     );
     assert.match(world.text, /- Scope: a planned scope\./);
     assert.equal(queue.P01.status, 'planned');

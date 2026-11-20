@@ -32,7 +32,7 @@ tool is `node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs <command> --repo .`; `
 queue with the runner's own parser, so a status you read there is the status a run reads, and
 `next-id --lane <lane>` numbers a new item. The plan slot's own prompts are in
 `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js`: `planPrompt`, `PLAN_RULES`, `readOnlyRules`,
-`NICK_DECIDES` (the owner's line, `text.ownerDecides`), `PLAN_SCHEMA`, `checkPrompt` and
+`OWNER_DECIDES` (the owner's line, `text.ownerDecides`), `PLAN_SCHEMA`, `checkPrompt` and
 `planSpec`.
 
 **`--for-owner`** (or `--for-<owner's name>`) among the arguments adds § 7, a pass over the
@@ -133,7 +133,7 @@ An item whose note says it needs splitting is redrafted as its split, without as
 **The planner.** One per item: the `Plan` agent type with `model: "opus"` (the runner's planner
 runs on Opus, and the session's model must not decide it), fresh, no fork. Its brief is the
 plan slot's own, so the two can't drift: tell it to read `planPrompt`, `PLAN_RULES`,
-`readOnlyRules`, `NICK_DECIDES` and `PLAN_SCHEMA` in `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js`
+`readOnlyRules`, `OWNER_DECIDES` and `PLAN_SCHEMA` in `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js`
 and follow them, with the values § 0's `config` gives for the owner and the `text` keys they
 use; give it the item's id, title and lane, and these substitutions:
 

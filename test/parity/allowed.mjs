@@ -18,6 +18,9 @@ const RENAMES = [
     'The last full verify you ran still ended \\"VERIFY FAIL timeout\\" after its --resume runs.',
     'The last full verify you ran was still cut short by its deadline after its resumes.',
   ],
+  // P2P's commands became the plugin's skills: the line a planned item's Question leaves under
+  // "Waiting on" names the one that redrafts it.
+  ['`/review-plans <id>` redrafts it', '`/silkie:plan <id>` redrafts it'],
   // Pronouns: the owner is named, never guessed at.
   [
     "Nick isn't available. He reads every plan\nafter the run,",
