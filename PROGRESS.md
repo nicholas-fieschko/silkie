@@ -135,3 +135,52 @@ rebase record in a slot's git dir is `silkie-rebase.json`. Commands will be `/si
 - `templates/` (queue, config, `.gitattributes`), and `engine/templates.test.mjs`: filled as
   the skill fills them, the config loads, the queue parses and `next-id` continues it.
 - Not yet tried on a real project: the new project's first session is its test.
+
+## 2026-11-19: phase 2, the skills
+
+- **`/silkie:run`** (`skills/run/`), ported from P2P's `start-queue`. Its logic is
+  `engine/launch.mjs preflight`, so a test reaches it: the arguments (a number for `maxItems`, a
+  lane, `no-merge`, `allowDeploy`, `plan 0-3`, `updates 15|60|none`; any other word is refused,
+  as the run refuses a key), the `ready` count per lane, and the trunk brought up to date in
+  P2P's order: on the trunk; fetch its upstream's remote, if any (no remote: skipped and said);
+  fast-forward to `auto/integration`; merge the upstream, then each `alsoMerge` ref (a new
+  config key; P2P's fixture names `origin/main`); never a stash, reset or resolution, and an
+  abort only of a merge in progress. It prints the Workflow's `scriptPath` and `args`, with
+  `project` the resolved config; the session adds `commitTrailer`. The skill names the script as
+  `${CLAUDE_PLUGIN_ROOT}/engine/…`, per phase 0's finding that the root is substituted in a
+  skill's body but not set in Bash.
+- **`/silkie:stop`**: `launch.mjs stop` writes `STOP` under the config's worktree root.
+- **`/silkie:plan`**, `plan-session` and `review-plans` merged (decision 2): one table of the
+  queue, then routing: `planned` to readiness review and approval, `Question` to its answer,
+  `needs-plan` planned with the owner, the slot's give-ups redrafted with its own prompts. The
+  owner flag is a mode, `--for-owner` (PLAN.md § Open, settled as a proposal).
+- **`agents/finding-verifier.md`**, P2P's without its React Native specifics. The engine's
+  default `verifier` is now `silkie:finding-verifier`; P2P's fixture pins its own
+  `finding-verifier` until phase 3, so parity is unchanged by it.
+- The run's "Waiting on" line for a question item names `/silkie:plan <id>` where it said
+  `/review-plans <id>` (listed in `test/parity/allowed.mjs`), and a stop reports
+  `/silkie:stop`.
+- `engine/launch.test.mjs` (19 tests): the arguments, the planners' leftovers, and preflight
+  against temporary repos made from `test/fixtures/sample` (no remote, an origin that moved, an
+  `alsoMerge` ref, a conflicting merge aborted, a failed fetch, uncommitted plan edits, a dry
+  run), and the args it hands over run through the stub harness to Setup, probing
+  `silkie:finding-verifier`. The trunk guard covers `launch.mjs`.
+- `claude plugin validate .` passes (one warning: no icon); `plugin details silkie` lists
+  brainstorm, plan, run, stop and the finding-verifier agent. A dry preflight of the waiting
+  project (read only, `--dry-run`) finds 2 ready items, no remote, and would launch.
+
+Proposals (the smallest option taken; the owner's to confirm):
+
+1. `--for-owner` is a mode of `/silkie:plan`, not its own skill.
+2. `/silkie:run`'s defaults are the run's own, not P2P's: merge at wrap-up (as P2P), but one
+   planner and the config's slot counts (P2P passed `plan 3` and three slots a lane), and
+   deploys only with `allowDeploy` (P2P deployed unless `no-deploy`). P2P's switch sets its
+   slots in its config and passes `allowDeploy`, or the config grows run defaults.
+3. Uncommitted plan edits are committed only after asking (P2P's owner had a standing yes).
+4. No session-side deploy check before launch (P2P's `aws sts` account check): Setup's
+   `deploy.setup` check runs in the run, which then continues without deploys. P2P may want a
+   `deploy.preflight` command back at its switch.
+
+Still open: whether a Workflow's `agentType` takes the scoped `silkie:finding-verifier`. The
+first `maxItems: 1` run answers it in Setup's probes, which stop before git is touched
+(`agent-types-missing`). Next: that run in the waiting project, after refreshing the plugin.

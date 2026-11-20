@@ -20,9 +20,27 @@ cd ~/dev/<project> && claude plugin install silkie@silkie --scope project
 # or, for one session: claude --plugin-dir ~/dev/silkie
 ```
 
-A project that must not change under a run (P2P) installs a pinned version instead
-(PLAN.md: P2P runs a pinned copy). Skills so far: `/silkie:brainstorm`. `run`, `stop` and `plan`
-come with P2P's switch (PLAN.md phase 2).
+A plugin installed from a marketplace is copied to `~/.claude/plugins/cache/silkie/`; after
+silkie changes, update it with `/plugin` (or reinstall) so projects load the new copy. A
+project that must not change under a run (P2P) installs a pinned version instead (PLAN.md: P2P
+runs a pinned copy).
+
+The runner is a Workflow script inside the plugin, outside the project's folder: if the
+Workflow tool refuses it, allow the plugin's folder once with `/add-dir` or a Read allow rule.
+
+## Skills
+
+Launch each from a Claude Code session whose project is the repository it works on.
+
+| Skill                | Arguments                                                                                    | What                                                                                                                                                                                                                                                                     |
+| -------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/silkie:brainstorm` | `new`, or the idea in a few words                                                            | Interviews the owner, researches what can be looked up, cuts scope, and writes the decisions, plans, config and `needs-plan` items                                                                                                                                       |
+| `/silkie:plan`       | `--for-owner`, item ids or a feature folder; none for the whole queue                        | One table of the queue, then each picked item with the owner: `needs-plan` planned or split, `planned` reviewed and approved (`ready`), questions answered, the plan slot's give-ups redrafted. `--for-owner` also prunes the "For <owner>" section                      |
+| `/silkie:run`        | a number (`maxItems`), a lane, `no-merge`, `allowDeploy`, `plan 0-3`, `updates 15\|60\|none` | Preflight (`engine/launch.mjs`): counts `ready` items, brings the trunk up to date (fast-forward to `auto/integration`, merge its upstream and `alsoMerge`, if there is a remote), then launches the run as a Workflow. Merges to the trunk at wrap-up unless `no-merge` |
+| `/silkie:stop`       | none                                                                                         | Writes `STOP` under the worktree root: no new items start; those in flight land or park, then wrap-up                                                                                                                                                                    |
+
+The plugin also ships the `silkie:finding-verifier` agent, the default `verifier`. The first
+run in a project is best `/silkie:run 1`, one item.
 
 ## Layout
 
@@ -31,6 +49,8 @@ come with P2P's switch (PLAN.md phase 2).
 | `engine/queue-run.js`      | The Workflow script. It reads no file: everything comes in `args`       |
 | `engine/queue-tool.mjs`    | The queue's parser, scheduler and git bookkeeping, one JSON per command |
 | `engine/config.mjs`        | Loads, checks and fills in a project's config                           |
+| `engine/launch.mjs`        | `/silkie:run`'s preflight and `/silkie:stop`'s stop file                |
+| `skills/`, `agents/`       | The plugin's skills and the finding verifier                            |
 | `engine/prompts/`          | The engine's own wording, for any text a project doesn't give           |
 | `test/runner-harness.mjs`  | The runner on stub agents: no tokens spent                              |
 | `test/fixtures/p2p/`       | P2P's config, until P2P carries it itself                               |
@@ -55,24 +75,25 @@ export default {
 };
 ```
 
-| Key                 | Default                  | What                                                                                                                                                                                    |
-| ------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `worktreeRoot`      | required                 | Where `integration/`, each slot's worktree, the plan checkouts and `STOP` live                                                                                                          |
-| `queue`, `planDir`  | required                 | The queue file, and the folder plan files sit under (ends with `/`)                                                                                                                     |
-| `trunk`             | required                 | The owner's branch; a run fast-forwards it only with `mergeToTrunk`                                                                                                                     |
-| `protectedBranches` | `[]`                     | Branches a run may never write, named in the prompts that forbid them                                                                                                                   |
-| `owner`             | required                 | Who decides, by name: section headings, prompts, the `For <owner>` field                                                                                                                |
-| `lanes`             | required                 | `{ id, prefix, heading?, slots?, reviewers?, gate? }` in order. `prefix` makes ids (`W01`); `heading` is the queue section (`Web lane`)                                                 |
-| `lanes[].reviewers` | engine lenses            | `{ key, prompt, agentType?, when?, batch? }`: `prompt` gets `{{context}}`; `when` is `userFacing` or `visual`; `batch` lets one verifier take four of its findings                      |
-| `lanes[].gate`      | default agent            | `{ agentType }` for the fix round's gate                                                                                                                                                |
-| `verify`            | `quick`, `full` required | Commands run from the slot's worktree; `full` may use `{{since}}`. `rules`, `finish`, `sinceNote` override the wording about them                                                       |
-| `verifiedInPlan`    | the plan folder exempt   | `{ exempt, dirs, files }`: changes under `exempt` don't make an item verify again, except these                                                                                         |
-| `devices`           | none                     | Per-slot simulators, AVDs and Metro ports, and visual QA; see P2P's fixture                                                                                                             |
-| `deploy`            | none                     | `{ name, allowed, denied, setup }`: the rules an item gets with and without `allowDeploy`, and Setup's check                                                                            |
-| `text`              | `engine/prompts/`        | `timeLimits`, `network`, `implementDecisions`, `ownerDecides`, `planSettled`, `planSources`, `planTiming`, `resolveGenerated`, `resolveCollide`, `noDeploys`, `touchedUi`, `userFacing` |
-| `postMerge`         | `[]`                     | `{ match?, step }`: what the owner runs after the trunk takes matching files                                                                                                            |
-| `landHooks`         | `[]`                     | `{ file, module }`: at landing, `onLand(before, after)` of that file may return `{ fields, ownerLines }`                                                                                |
-| `verifier`          | `finding-verifier`       | The agent type that tries to refute each finding                                                                                                                                        |
+| Key                 | Default                   | What                                                                                                                                                                                    |
+| ------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worktreeRoot`      | required                  | Where `integration/`, each slot's worktree, the plan checkouts and `STOP` live                                                                                                          |
+| `queue`, `planDir`  | required                  | The queue file, and the folder plan files sit under (ends with `/`)                                                                                                                     |
+| `trunk`             | required                  | The owner's branch; a run fast-forwards it only with `mergeToTrunk`                                                                                                                     |
+| `protectedBranches` | `[]`                      | Branches a run may never write, named in the prompts that forbid them                                                                                                                   |
+| `owner`             | required                  | Who decides, by name: section headings, prompts, the `For <owner>` field                                                                                                                |
+| `lanes`             | required                  | `{ id, prefix, heading?, slots?, reviewers?, gate? }` in order. `prefix` makes ids (`W01`); `heading` is the queue section (`Web lane`)                                                 |
+| `lanes[].reviewers` | engine lenses             | `{ key, prompt, agentType?, when?, batch? }`: `prompt` gets `{{context}}`; `when` is `userFacing` or `visual`; `batch` lets one verifier take four of its findings                      |
+| `lanes[].gate`      | default agent             | `{ agentType }` for the fix round's gate                                                                                                                                                |
+| `verify`            | `quick`, `full` required  | Commands run from the slot's worktree; `full` may use `{{since}}`. `rules`, `finish`, `sinceNote` override the wording about them                                                       |
+| `verifiedInPlan`    | the plan folder exempt    | `{ exempt, dirs, files }`: changes under `exempt` don't make an item verify again, except these                                                                                         |
+| `devices`           | none                      | Per-slot simulators, AVDs and Metro ports, and visual QA; see P2P's fixture                                                                                                             |
+| `deploy`            | none                      | `{ name, allowed, denied, setup }`: the rules an item gets with and without `allowDeploy`, and Setup's check                                                                            |
+| `text`              | `engine/prompts/`         | `timeLimits`, `network`, `implementDecisions`, `ownerDecides`, `planSettled`, `planSources`, `planTiming`, `resolveGenerated`, `resolveCollide`, `noDeploys`, `touchedUi`, `userFacing` |
+| `postMerge`         | `[]`                      | `{ match?, step }`: what the owner runs after the trunk takes matching files                                                                                                            |
+| `alsoMerge`         | `[]`                      | Refs `/silkie:run` merges into the trunk before launch, after the trunk's upstream (P2P: a release branch merged back)                                                                  |
+| `landHooks`         | `[]`                      | `{ file, module }`: at landing, `onLand(before, after)` of that file may return `{ fields, ownerLines }`                                                                                |
+| `verifier`          | `silkie:finding-verifier` | The agent type that tries to refute each finding                                                                                                                                        |
 
 Text may use `{{owner}}` and `{{ownerDecides}}`; a placeholder the prompt doesn't supply fails
 the run before an agent sees it. The project also needs, in `.gitattributes`,

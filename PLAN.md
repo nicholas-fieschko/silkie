@@ -213,6 +213,7 @@ subtree split`). Check what the plugin system allows, before designing around it
    require identical text, deliberate changes listed. Done when parity holds and the fixture
    project's tests pass.
 2. **Skills.** `/run` and `/stop` as straight ports; `/plan` as the merge; `/brainstorm` new.
+   Done 2026-11-19 (PROGRESS.md): `/silkie:run`'s preflight is `engine/launch.mjs`, tested.
 3. **Switch P2P.** Install the plugin, write `queue.config.mjs` and the fragments, point the
    docs (`CLAUDE.md`, `.claude/queue/CLAUDE.md` moved into the plugin's docs) at it. A
    `maxItems: 1` run, then a normal one; then delete P2P's copy of the runner and commands.
@@ -230,6 +231,8 @@ subtree split`). Check what the plugin system allows, before designing around it
 
 ## Open
 
-- Whether `/review-plans`'s owner flag becomes `/plan --for-<owner>` or its own skill.
+- ~~Whether `/review-plans`'s owner flag becomes `/plan --for-<owner>` or its own skill.~~
+  Settled 2026-11-19 (phase 2, the smallest version, a proposal until the owner confirms): a
+  mode, `/silkie:plan --for-owner` (or `--for-<owner's name>`), § 7 of the skill.
 - Whether the device provider is worth building generically before a second mobile project
   needs it, or stays a P2P-side module the config points at (smallest version: the latter).
