@@ -184,3 +184,46 @@ Proposals (the smallest option taken; the owner's to confirm):
 Still open: whether a Workflow's `agentType` takes the scoped `silkie:finding-verifier`. The
 first `maxItems: 1` run answers it in Setup's probes, which stop before git is touched
 (`agent-types-missing`). Next: that run in the waiting project, after refreshing the plugin.
+
+## 2026-11-19: review fixes to the launch, and opt-in identity keys
+
+- **Preflight order** (`engine/launch.mjs`): on the trunk, then no run in progress, then
+  uncommitted plan edits (reported as `uncommitted-plans` before anything moves; git refused the
+  fast-forward over a dirty `QUEUE.md`, which read as `trunk-diverged`), committed first with
+  `--commit-plans`, then fetch, the run's work, the upstream and `alsoMerge`, and only then the
+  `ready` count: work the trunk takes can make an item ready or done, and `nothing-ready` no
+  longer stops before the upstream is merged.
+- **A second launch**: the runner keeps no marker of a live run, so the preflight refuses on any
+  `in-progress` item on `auto/integration`, in the integration worktree or on the trunk
+  (`run-in-progress`). `--force` launches over them; `/silkie:run` passes it only after the
+  owner says the last run ended.
+- **Arguments**: a switch with a value (`no-merge=false`, `allowDeploy=false`, `deploy=no`) is
+  refused rather than read as the switch; `updates` checks its own keys only (`updates
+constructor` is refused); `notPlanned` names `needs-plan` items in lanes the run doesn't take;
+  a lane id may not be one of the run's words (`plan`, `deploy`, `updates`, …).
+- **`worktreeRoot`** is resolved once in the config (`~/` expanded, a relative path refused), so
+  `/silkie:stop`, the preflight's `integration` and the runner's `STOP` agree.
+- **`/silkie:run`** passes its arguments and attribution lines through a quoted heredoc
+  (`--stdin`: `args: …`, `trailer: …`), repeats the same input on a second preflight
+  (`--commit-plans`, `--force`), and every skill quotes `${CLAUDE_PLUGIN_ROOT}`. The preflight
+  hands back `commitTrailer` in `args`.
+- **Identity keys**, all unset by default (parity unchanged): `commitTrailers`, `gitEnv`,
+  `redactPaths`, `preMergeCheck` (README's config table).
+
+Proposals (the smallest option taken; the owner's to confirm):
+
+1. After `--commit-plans`, the trunk can no longer fast-forward to `auto/integration`, so the
+   preflight merges it (a merge commit on the trunk; a conflict is aborted and reported as
+   `merge-failed`, the plan commit kept). The alternative, fast-forward first and commit after,
+   only works when the edits don't touch a file the run changed, which `QUEUE.md` always is.
+2. A live run is detected by `in-progress` statuses. A run that died leaves them too, hence
+   `--force`. An exact signal would be a marker Setup writes under the worktree root and
+   wrap-up removes; not added, since the runner's prompts would change for P2P.
+3. `redactPaths` and `preMergeCheck` also gate the preflight's fast-forward to the last run's
+   work (else a run the wrap-up refused would reach the trunk at the next launch). The
+   preflight needs the integration worktree to run `preMergeCheck` in, and stops without it.
+4. `redactPaths` covers what queue-tool writes (every spec: summaries, problems, Unmet,
+   For <owner>, Decisions, planner drafts, park reasons). Files agents edit directly are left
+   to the trunk guard, which looks at added lines and commit messages only, so removing a path
+   is never blocked; the project path is caught as part of the home folder.
+5. `gitEnv` is given to git (and to `preMergeCheck`), not to the verify or refresh commands.
