@@ -61,6 +61,7 @@ const TOP = {
   root: 'string', // the project's checkout; the session passes its own
   tool: 'string', // queue-tool.mjs as installed; `config` fills it in
   verifier: 'string', // the agent type that tries to refute each finding
+  alsoMerge: 'array', // refs /silkie:run merges into the trunk before launch
   worktreeRoot: 'string',
   protectedBranches: 'array',
   devices: 'object',
@@ -171,8 +172,15 @@ export function resolveConfig(raw, { root } = {}) {
   c.landHooks = c.landHooks || [];
   c.deploy = c.deploy || null;
   c.devices = c.devices || null;
-  c.verifier = c.verifier || 'finding-verifier';
+  // The plugin's own agent (agents/finding-verifier.md); a plugin agent's type is <plugin>:<name>.
+  c.verifier = c.verifier || 'silkie:finding-verifier';
   c.protectedBranches = c.protectedBranches || [];
+  c.alsoMerge = c.alsoMerge || [];
+  if (!c.alsoMerge.every((r) => typeof r === 'string' && r)) {
+    throw new Error(
+      'config alsoMerge is a list of refs to merge, such as a remote branch',
+    );
+  }
   if (!c.protectedBranches.every((b) => typeof b === 'string' && b)) {
     throw new Error('config protectedBranches is a list of branch names');
   }

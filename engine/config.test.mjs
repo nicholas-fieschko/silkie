@@ -31,7 +31,8 @@ describe('the project config', () => {
     assert.match(c.text.network, /waits for \{\{owner\}\}/);
     assert.match(c.verify.finish, /\{\{verifyQuick\}\}/);
     assert.equal(c.verify.sinceNote, '');
-    assert.equal(c.verifier, 'finding-verifier');
+    assert.equal(c.verifier, 'silkie:finding-verifier');
+    assert.deepEqual(c.alsoMerge, []);
     assert.deepEqual([c.devices, c.deploy, c.protectedBranches], [null, null, []]);
   });
 

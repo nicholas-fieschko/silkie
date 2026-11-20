@@ -18,7 +18,12 @@ export default {
   trunk: 'dev',
   // Change only by pull request (features/31 decision 3).
   protectedBranches: ['staging', 'main'],
+  // A release reaches main by pull request; /silkie:run merges it back before launch when the
+  // merge-back workflow left it to a person (features/31 decision 15).
+  alsoMerge: ['origin/main'],
   owner: 'Nick',
+  // P2P's own agent until it switches to the plugin's silkie:finding-verifier (PLAN.md phase 3).
+  verifier: 'finding-verifier',
   // Under plan/, only what a test reads makes an item verify again: references/, which
   // outcome-instruments.parity.test.ts reads, constitution.md, whose bundle figure
   // bundle-budget.test.ts pins, and features/32's proposal.json, which
