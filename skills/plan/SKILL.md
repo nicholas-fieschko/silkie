@@ -17,7 +17,7 @@ Arguments: $ARGUMENTS
 
 ## 0. The project
 
-Run `node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs config --repo .` once. Its `config` gives:
+Run `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" config --repo .` once. Its `config` gives:
 the owner's name (`owner`: write it wherever this skill says "the owner" in a file, and
 attribute decisions as `(<owner>, <date>)`), the `trunk`, the queue file (`queue`), the plan
 folder (`planDir`), the lanes, the worktree root, and the text the runner's planners follow
@@ -28,7 +28,7 @@ they/them.
 Paths below: `<queue>` and `<planDir>` are the config's. A feature's plan is
 `<planDir>features/<nn>-<slug>/PLAN.md` beside its `PROGRESS.md`, and an item names it in its
 `Plan` field (the runner watches `features/` and `references/` paths named there). The queue
-tool is `node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs <command> --repo .`; `read` parses the
+tool is `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" <command> --repo .`; `read` parses the
 queue with the runner's own parser, so a status you read there is the status a run reads, and
 `next-id --lane <lane>` numbers a new item. The plan slot's own prompts are in
 `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js`: `planPrompt`, `PLAN_RULES`, `readOnlyRules`,

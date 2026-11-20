@@ -7,7 +7,7 @@ disable-model-invocation: true
 Run:
 
 ```bash
-node ${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs stop --repo .
+node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" stop --repo .
 ```
 
 It writes `STOP` under the worktree root that `.claude/silkie.config.mjs` names, and prints its

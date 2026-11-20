@@ -1,0 +1,43 @@
+// What the skills tell a session to run: the commands are copied into a shell by a model, so a
+// plugin root with a space, or an argument with a quote, must not break them.
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { describe, it } from 'node:test';
+
+const SKILLS = new URL('../skills/', import.meta.url);
+const skill = (name) => readFileSync(new URL(`${name}/SKILL.md`, SKILLS), 'utf8');
+const NAMES = readdirSync(SKILLS);
+
+describe('the skills', () => {
+  it('quote the plugin root wherever a command runs from it', () => {
+    for (const name of NAMES) {
+      for (const line of skill(name).split('\n')) {
+        if (
+          !/\bnode \$\{CLAUDE_PLUGIN_ROOT\}|add-dir \$\{CLAUDE_PLUGIN_ROOT\}/.test(line)
+        )
+          continue;
+        assert.fail(`${name}: unquoted plugin root in: ${line.trim()}`);
+      }
+    }
+  });
+
+  it('/silkie:run passes its arguments and attribution on stdin, through a quoted heredoc', () => {
+    const run = skill('run');
+    assert.doesNotMatch(run, /--args '/, 'no single-quoted arguments');
+    assert.doesNotMatch(run, /--trailer '/, 'no single-quoted trailers');
+    assert.match(
+      run,
+      /launch\.mjs" preflight --repo \. --stdin <<'SILKIE_INPUT'\nargs: <the arguments>\ntrailer: <an attribution line>\nSILKIE_INPUT/,
+    );
+  });
+
+  it('/silkie:run repeats the same input when it runs the preflight again', () => {
+    const run = skill('run');
+    const plans = run.slice(run.indexOf('**`uncommitted-plans`**'));
+    assert.match(plans, /same preflight again, with the same heredoc \(the same `args:`/);
+    assert.match(plans, /--commit-plans/);
+    const live = run.slice(run.indexOf('**`run-in-progress`**'));
+    assert.match(live, /Only if the owner says it died[^]*--force/);
+    assert.match(live, /Never pass\s+`--force` on your own judgment/);
+  });
+});

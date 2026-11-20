@@ -14,36 +14,47 @@ pushes, and nothing writes to a branch other than the trunk the config names.
 
 ## 1. Preflight
 
-Run, with the arguments above quoted as one string:
+Run this, as one Bash call, with the arguments above on the `args:` line exactly as given (empty
+if none), and one `trailer:` line for each attribution line in this session's system reminder.
+The quoted heredoc passes them as they are, so no quote or `$` in them reaches the shell:
 
 ```bash
-node ${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs preflight --repo . --args '<the arguments>'
+node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" preflight --repo . --stdin <<'SILKIE_INPUT'
+args: <the arguments>
+trailer: <an attribution line>
+SILKIE_INPUT
 ```
 
 It reads `.claude/silkie.config.mjs` (trunk, lanes, owner, `alsoMerge`, the deploy section),
-counts the `ready` items per lane, and brings the trunk up to date in this order: it refuses
-unless the checkout is on the trunk; fetches the trunk's upstream remote, if there is one;
-fast-forwards the trunk to `auto/integration` (the last run's work); merges in what the
-upstream holds that the trunk lacks; then each ref the config's `alsoMerge` names. It never
-stashes, commits, resets or resolves anything to make a merge go, and aborts only a merge
-actually in progress.
+then, in this order: refuses unless the checkout is on the trunk; refuses if a run already has
+items in progress; stops on uncommitted edits under the plan folder (below); fetches the
+trunk's upstream remote, if there is one; fast-forwards the trunk to `auto/integration` (the
+last run's work); merges in what the upstream holds that the trunk lacks; then each ref the
+config's `alsoMerge` names; and only then counts the `ready` items per lane. It never stashes,
+resets or resolves anything to make a merge go, and aborts only a merge actually in progress.
 
 It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more is done:
 
 - **`arguments`**: tell the owner the `problems` in one line each, and do not launch.
 - **`nothing-ready`**: say so in one line (the `counts` say what the queue holds instead),
-  add the `notPlanned` line from § 3 if any, and do not launch.
+  add the `notPlanned` line from § 3 if any, and what `moved` lists, and do not launch.
+- **`run-in-progress`**: another run is working in this project (`items` are in progress); a
+  second would share its worktrees and slots. Do not launch. Tell the owner in its `problem`'s
+  words and ask (AskUserQuestion) whether that run has ended, recommending to wait for it (or
+  `/silkie:stop` it). Only if the owner says it died or was cancelled, run the same preflight
+  again, with the same heredoc, plus `--force`; the new run resumes those items. Never pass
+  `--force` on your own judgment.
 - **`not-on-trunk`**, **`trunk-diverged`**, **`fetch-failed`**, **`merge-failed`**,
   **`plan-commit-failed`**, **`config`**, **`no-queue`**, **`not-a-repo`**: report the `problem`
   in git's words and the files it names, and what `moved` lists, which is then ahead of its
   upstream and unpushed. Do not launch. A merge that didn't complete is the owner's to make;
   don't try it another way.
 - **`uncommitted-plans`**: the run refuses to start over uncommitted edits under the plan folder,
-  since only commits on the trunk reach it. Ask the owner (AskUserQuestion) whether to commit
-  `files` on the trunk now, recommending it. On yes, run the preflight again with
-  `--commit-plans` and a `--trailer '<line>'` for each attribution line from this session's
-  system reminder; it commits by pathspec, so a file staged elsewhere stays out. On no, do not
-  launch.
+  since only commits on the trunk reach it, and git would not move the trunk over them. Ask the
+  owner (AskUserQuestion) whether to commit `files` on the trunk now, recommending it. On yes,
+  run the same preflight again, with the same heredoc (the same `args:` and `trailer:` lines),
+  plus `--commit-plans`; it commits by pathspec, so a file staged elsewhere stays out, and does
+  so before the trunk moves. On no, do not launch.
 
 `notes` hold what it skipped and why (no remote, so nothing fetched; a ref that doesn't exist);
 pass them on in the closing lines.
@@ -55,15 +66,15 @@ On `"ok": true`, call `Workflow` with:
 - `scriptPath`: the JSON's `scriptPath`, the plugin's `engine/queue-run.js`. By path: the
   runner is kept out of `workflows/` so it is no command of its own.
 - `args`: the JSON's `args`, copied exactly (`project` is the resolved config: the run reads no
-  file, so everything it knows of this project comes in there), plus `commitTrailer`: the
-  attribution lines from this session's system reminder, joined with a newline.
+  file, so everything it knows of this project comes in there; `commitTrailer` is the
+  attribution lines the `trailer:` lines gave, as the config lets commits carry them).
 
 Nothing else goes in `args`: the run refuses a key it doesn't read, and `updates` is this
 skill's, not the run's. Make the call from this message alone; the harness passes the
 launching message to every agent of the run as the user's voice.
 
 If the Workflow tool refuses the script because it lies outside the project, don't change any
-setting: tell the owner to allow it once with `/add-dir ${CLAUDE_PLUGIN_ROOT}` (or a Read allow
+setting: tell the owner to allow it once with `/add-dir "${CLAUDE_PLUGIN_ROOT}"` (or a Read allow
 rule for that folder) and run `/silkie:run` again.
 
 Do not poll the run; its completion notice arrives on its own.
@@ -88,9 +99,9 @@ level; it never opens diffs, transcripts or plan sections beyond an item's title
 Every brief asks for plain sentences for the owner, no jargon they would have to decode, an
 item's id in parentheses on its first mention only ("the sign-in page (W01)"), and at most about
 six lines. It reads the run's state from the integration checkout (the JSON's `integration`):
-`node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs read --repo <integration> --project .` for
+`node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" read --repo "<integration>" --project .` for
 statuses and titles (with this checkout's absolute path for `--project`), and
-`git -C <integration> log --format='%cr %s' --since=<when>` for what moved.
+`git -C "<integration>" log --format='%cr %s' --since=<when>` for what moved.
 
 1. **Start**, right after the Workflow call returns: the agent says what the run sets out to
    accomplish, from the `ready` items in each lane it was given (in file order, up to

@@ -134,13 +134,13 @@ proposal.
    ```
 
    Ids come from the lane's prefix: the first is `<prefix>01`, and after that
-   `node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs next-id --repo . --lane <lane>`. Each item
+   `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" next-id --repo . --lane <lane>`. Each item
    fits one implementation session; split anything bigger.
 
 6. `.gitattributes` gets the template's `PROGRESS.md merge=union` line, and `CLAUDE.md` a short
    first version: the project in two lines, the stack, the commands, and the conventions
    decided. If it has none yet, write one.
-7. Check the queue parses: `node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs read --repo .`
+7. Check the queue parses: `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" read --repo .`
    must print `"ok": true` with every item you wrote.
 
 **Feature**: the plan section in `plan/features/<nn>-<slug>/PLAN.md` (a new folder numbered
