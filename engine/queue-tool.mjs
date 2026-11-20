@@ -1765,10 +1765,31 @@ function cmdFinish(o, trailers) {
     stopRemoved = true;
   }
   const items = parseQueue(readQueueFile(repo));
-  const done = new Set(items.filter((i) => UNBLOCKS.has(i.status)).map((i) => i.id));
-  const staleWip = lines(
+  // A done item's wip branch goes once the landed commit its status names is on the
+  // integration branch or the trunk: that landing ran the full verify, so the parked copy
+  // holds nothing it needs. A status naming no such commit leaves the branch listed for a
+  // person to check.
+  const landedSha = new Map();
+  for (const i of items) {
+    if (!UNBLOCKS.has(i.status)) continue;
+    const sha = /^done(?:-partial)?\s+([0-9a-f]{7,40})\b/.exec(i.statusText)?.[1] ?? null;
+    landedSha.set(i.id, sha);
+  }
+  const staleWip = [];
+  const deletedWip = [];
+  for (const branch of lines(
     git(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/wip/']),
-  ).filter((b) => done.has(b.replace(/^wip\//, '').replace(/-\d+$/, '')));
+  )) {
+    const id = branch.replace(/^wip\//, '').replace(/-\d+$/, '');
+    if (!landedSha.has(id)) continue;
+    const sha = landedSha.get(id);
+    const landed =
+      sha &&
+      tryGit(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).ok &&
+      (isAncestor(repo, sha, 'HEAD') || isAncestor(repo, sha, TRUNK));
+    if (landed && tryGit(repo, ['branch', '-D', branch]).ok) deletedWip.push(branch);
+    else staleWip.push(branch);
+  }
 
   // Nick's commits on the trunk since the last pick. Queue answers merge here so it can still
   // fast-forward; anything else is his to merge and verify.
@@ -1851,6 +1872,7 @@ function cmdFinish(o, trailers) {
     postMerge: from === to ? [] : postMergeSteps(changed),
     runnerChanged,
     staleWip,
+    deletedWip,
     counts: countStatuses(items),
     stopRemoved,
     ...(trunkConflict ? { trunkConflict } : {}),

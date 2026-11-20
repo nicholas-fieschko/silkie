@@ -2132,11 +2132,12 @@ describe('finish', () => {
     assert.notEqual(r.g(r.project, 'rev-parse', 'dev'), head(r));
   });
 
-  it('removes the stop file, lists stale wip branches and says what to run after merging', () => {
+  it("removes the stop file, deletes landed items' wip branches and says what to run after merging", () => {
     const r = makeRepo();
     landSomething(r);
     r.g(r.project, 'branch', 'wip/A01');
     r.g(r.project, 'branch', 'wip/A02-2');
+    r.g(r.project, 'branch', 'wip/A03');
     r.g(r.project, 'branch', 'wip/A04');
     pick(r, { slots: 'app-2', max: 1 });
     landItem(r, 'app-2', 'A04', 'package.json', '{}\n');
@@ -2144,7 +2145,17 @@ describe('finish', () => {
     const out = finish(r);
     assert.equal(out.stopRemoved, true);
     assert.equal(existsSync(join(r.auto, 'STOP')), false);
-    assert.deepEqual(out.staleWip, ['wip/A01', 'wip/A02-2', 'wip/A04']);
+    // A02 and A04 landed on the integration branch: their parked copies go. A01's status names
+    // a commit this repo never held, so its branch stays, listed for a person; A03 isn't done.
+    assert.deepEqual(out.deletedWip, ['wip/A02-2', 'wip/A04']);
+    assert.deepEqual(out.staleWip, ['wip/A01']);
+    const left = r.g(
+      r.project,
+      'for-each-ref',
+      '--format=%(refname:short)',
+      'refs/heads/wip/',
+    );
+    assert.deepEqual(left.split('\n').filter(Boolean), ['wip/A01', 'wip/A03']);
     assert.ok(out.postMerge.some((s) => s.startsWith('npm install')));
     assert.equal(out.postMerge.at(-1), 'npm run verify');
     assert.deepEqual(out.counts, { 'done-partial': 1, done: 3, ready: 3, blocked: 1 });

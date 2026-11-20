@@ -363,6 +363,7 @@ export function createHarness({ project, queue }) {
               postMerge: ['npm run verify'],
               runnerChanged: [],
               staleWip: [],
+              deletedWip: [],
               counts: countStatuses(parseQueue(world.text)),
               stopRemoved: false,
               ...world.finishExtra,

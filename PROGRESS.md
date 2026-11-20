@@ -227,3 +227,12 @@ Proposals (the smallest option taken; the owner's to confirm):
    to the trunk guard, which looks at added lines and commit messages only, so removing a path
    is never blocked; the project path is caught as part of the home folder.
 5. `gitEnv` is given to git (and to `preMergeCheck`), not to the verify or refresh commands.
+
+## 2026-11-20: landed items' wip branches deleted at wrap-up
+
+- Folded from P2P 23cbc658: `finish` deletes a done item's `wip/<id>` once the commit its
+  status names is on the integration branch or the trunk, and reports them as `deletedWip`;
+  a done item whose status names no such commit keeps its branch in `staleWip`, as before.
+  The runner logs both, and the stub harness returns an empty `deletedWip`.
+- The parity baseline is now P2P's runner at 23cbc658. Parity: 117 runs, 2581 calls
+  identical. `npm test`: 355 tests, 353 pass, 2 skipped.

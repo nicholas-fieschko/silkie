@@ -844,6 +844,7 @@ const FINISH_RESULT = {
     postMerge: { type: 'array', items: { type: 'string' } },
     runnerChanged: { type: 'array', items: { type: 'string' } },
     staleWip: { type: 'array', items: { type: 'string' } },
+    deletedWip: { type: 'array', items: { type: 'string' } },
     counts: { type: 'object', additionalProperties: { type: 'number' } },
     stopRemoved: { type: 'boolean' },
     trunkConflict: TRUNK_CONFLICT,
@@ -2624,7 +2625,14 @@ Return what you removed, the tidy commit's sha (or empty), and finish.`,
 
 const finish =
   wrapUp && wrapUp.finish && wrapUp.finish.ok
-    ? { postMerge: [], runnerChanged: [], staleWip: [], counts: {}, ...wrapUp.finish }
+    ? {
+        postMerge: [],
+        runnerChanged: [],
+        staleWip: [],
+        deletedWip: [],
+        counts: {},
+        ...wrapUp.finish,
+      }
     : null;
 const stoppedBecause = stopReason || 'no unblocked work left';
 const mergeSteps = !finish
@@ -2672,9 +2680,12 @@ if (finish && finish.runnerChanged.length) {
     `The runner itself changed (${finish.runnerChanged.join(', ')}): this run used the old version; merge into ${TRUNK}, then relaunch to use the new one.`,
   );
 }
+if (finish && finish.deletedWip.length) {
+  log(`Deleted wip branches whose item landed: ${finish.deletedWip.join(', ')}`);
+}
 if (finish && finish.staleWip.length) {
   log(
-    `wip branches whose item is done (delete once checked): ${finish.staleWip.join(', ')}`,
+    `wip branches whose item is done but whose landed commit isn't on the integration branch or ${TRUNK} (delete once checked): ${finish.staleWip.join(', ')}`,
   );
 }
 if (orphaned.size) {
@@ -2713,6 +2724,7 @@ return {
   mergeSteps,
   runnerChanged: finish ? finish.runnerChanged : null,
   staleWip: finish ? finish.staleWip : null,
+  deletedWip: finish ? finish.deletedWip : null,
   mergedTrunk,
   planSlotProblems: [...planSlotProblems],
   // The launching session asks the owner about each entry, settles it on the trunk, and relaunches.

@@ -338,8 +338,10 @@ migration, a prebuild for a native module). With `mergeToTrunk: true` it also fa
 `dev`. It never makes a merge commit on `dev`, and it leaves `dev` alone if
 `auto/integration` holds anything verify can see that no verify has run on (your code commits
 on `dev`, merged at a pick after the last landing), or if the fast-forward would overwrite an
-uncommitted file in your checkout (git refuses on its own). The summary says which, and gives `mergeSteps` either way. It also lists `wip/*`
-branches whose item has since landed, and says when the runner itself changed on
+uncommitted file in your checkout (git refuses on its own). The summary says which, and gives `mergeSteps` either way. It deletes each `wip/*`
+branch whose item is `done` or `done-partial` with the landed commit its status names on the
+integration branch or the trunk (that landing ran the full verify), lists any other done
+item's branch to check, and says when the runner itself changed on
 `auto/integration`: a run always executes the copy in your checkout, so a runner fix lands for
 the next launch after the merge, not the current run.
 
