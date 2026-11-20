@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { resolveConfig } from './config.mjs';
+import { resolveConfig, RUN_ARG_WORDS } from './config.mjs';
 
 const minimal = (over = {}) => ({
   worktreeRoot: '/tmp/auto',
@@ -36,6 +36,27 @@ describe('the project config', () => {
     assert.deepEqual([c.devices, c.deploy, c.protectedBranches], [null, null, []]);
   });
 
+  it('resolves ~ in worktreeRoot once, to an absolute path', () => {
+    assert.equal(
+      resolve({ worktreeRoot: '~/site-auto' }).worktreeRoot,
+      join(homedir(), 'site-auto'),
+    );
+    assert.equal(resolve({ worktreeRoot: '/tmp/auto/' }).worktreeRoot, '/tmp/auto');
+  });
+
+  it('refuses a lane id /silkie:run would read as one of its own words', () => {
+    for (const id of RUN_ARG_WORDS) {
+      assert.throws(
+        () => resolve({ lanes: [{ id, prefix: 'W' }] }),
+        /is a \/silkie:run argument word/,
+        id,
+      );
+    }
+    for (const id of ['plan', 'deploy', 'updates', 'allowdeploy', 'nomerge']) {
+      assert.ok(RUN_ARG_WORDS.includes(id), id);
+    }
+  });
+
   it('keeps what the project gives over the defaults', () => {
     const c = resolve({
       text: { ownerDecides: 'pricing' },
@@ -58,6 +79,12 @@ describe('the project config', () => {
       /text keys not understood: netwrok/,
     ],
     ['no trunk', { trunk: '' }, /needs trunk/],
+    [
+      'a relative worktreeRoot, which each reader would place differently',
+      { worktreeRoot: 'site-auto' },
+      /worktreeRoot is an absolute path/,
+    ],
+    ['a worktreeRoot of another user', { worktreeRoot: '~sam/auto' }, /absolute path/],
     ['a plan folder without its slash', { planDir: 'plan' }, /planDir ends with/],
     [
       'a lane id that looks like a numbered slot',

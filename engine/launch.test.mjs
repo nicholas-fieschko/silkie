@@ -12,15 +12,18 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from './config.mjs';
 import {
+  inProgressItems,
   notPlanned,
   parseRunArgs,
+  parseStdinInput,
   preflight,
   projectConfig,
   RUNNER,
@@ -83,6 +86,19 @@ describe('the run arguments', () => {
     assert.equal(parse('deploy no-deploy', deploys).args.allowDeploy, undefined);
   });
 
+  it('refuses a value on a switch rather than read it as the switch', () => {
+    const deploys = { ...config, deploy: { name: 'staging' } };
+    for (const text of ['allowDeploy=false', 'deploy=no', 'no-deploy=1']) {
+      const r = parse(text, deploys);
+      assert.equal(r.ok, false, text);
+      assert.match(r.problems[0], /is a switch and takes no value/, text);
+      assert.equal(r.args.allowDeploy, undefined, text);
+    }
+    const r = parse('no-merge=false');
+    assert.equal(r.ok, false);
+    assert.equal(r.args.mergeToTrunk, true);
+  });
+
   it('refuses what it does not understand, rather than run without it', () => {
     for (const [text, problem] of [
       ['no-merg', /not understood: "no-merg"/],
@@ -93,6 +109,11 @@ describe('the run arguments', () => {
       ['2 3', /two item counts/],
       ['updates 30', /updates is 15, 60 or none/],
       ['lane mobile', /no lane "mobile"/],
+      ['no-merge=false', /no-merge is a switch and takes no value/],
+      ['nomerge=true', /nomerge is a switch/],
+      ['updates constructor', /updates is 15, 60 or none/],
+      ['updates toString', /updates is 15, 60 or none/],
+      ['updates=__proto__', /updates is 15, 60 or none/],
     ]) {
       const r = parse(text);
       assert.equal(r.ok, false, text);
@@ -128,6 +149,23 @@ describe('the needs-plan items a run will not plan', () => {
       { id: 'W03', why: 'has a Planning note' },
       { id: 'W06', why: 'depends on W09 (not in the queue)' },
     ]);
+  });
+
+  it("names those in a lane the run doesn't take", () => {
+    const mixed = [
+      ...queue,
+      ...parseQueue('# Q\n\n## Api lane\n\n### A01 · g\n- Status: needs-plan\n').map(
+        (i) => ({ ...i, lane: 'api' }),
+      ),
+    ];
+    assert.deepEqual(
+      notPlanned(mixed, undefined, ['web']).find((i) => i.id === 'A01'),
+      { id: 'A01', why: 'its lane (api) is not in this run' },
+    );
+    assert.equal(
+      notPlanned(mixed, undefined, ['web', 'api']).find((i) => i.id === 'A01'),
+      undefined,
+    );
   });
 
   it('names every one when the run has no plan slot', () => {
@@ -361,9 +399,145 @@ describe('preflight', () => {
     const r = await preflight(dir, { dryRun: true, commitPlans: true });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.deepEqual(r.moved, []);
-    assert.match(r.notes.join('\n'), /would fast-forward main by 1 commits/);
+    // The plan commit comes first, so the run's work then merges rather than fast-forwards.
     assert.match(r.notes.join('\n'), /would commit 1 plan files/);
+    assert.match(
+      r.notes.join('\n'),
+      /would merge auto\/integration into main \(1 commits\)/,
+    );
     assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  });
+
+  // The last run's work on auto/integration, touching the queue as a run does.
+  const runLanded = (dir, edit = (q) => q.replace('Status: ready', 'Status: done')) => {
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(file, edit(readFileSync(file, 'utf8')));
+    writeFileSync(join(dir, 'landed.txt'), 'W01\n');
+    commitAll(dir, 'queue: W01 done');
+    git(dir, 'switch', '-q', 'main');
+  };
+
+  it('asks about uncommitted plan edits before the fast-forward they would block', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const asked = await preflight(dir);
+    assert.equal(asked.stop, 'uncommitted-plans', JSON.stringify(asked));
+    assert.deepEqual(asked.files, ['plan/QUEUE.md']);
+    assert.deepEqual(asked.moved, []);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, [
+      'committed 1 plan files on main',
+      'merged auto/integration into main (1 commits)',
+    ]);
+    const queue = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+    assert.match(queue, /<!-- note -->/, "the owner's edit is kept");
+    assert.match(queue, /W01 · Sign-in page\n- Status: done/, "and the run's");
+    assert.equal(git(dir, 'merge-base', '--is-ancestor', 'auto/integration', 'main'), '');
+    assert.equal(git(dir, 'status', '--porcelain'), '');
+    // Counted after the merge: W01 is done now, so only W03 is ready.
+    assert.deepEqual(r.readyIds, ['W03']);
+  });
+
+  it('counts ready items after the upstream merges, not before', async () => {
+    const dir = makeRepo({ queue: QUEUE.replaceAll('Status: ready', 'Status: planned') });
+    const other = withOrigin(dir);
+    const file = join(other, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace(
+        '### W01 · Sign-in page\n- Status: planned',
+        '### W01 · Sign-in page\n- Status: ready',
+      ),
+    );
+    commitAll(other, 'queue: W01 ready');
+    git(other, 'push', '-q', 'origin', 'main');
+
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, ['merged origin/main into main']);
+    assert.deepEqual(r.readyIds, ['W01']);
+  });
+
+  it('still says nothing is ready after the trunk moved, with what moved', async () => {
+    const dir = makeRepo();
+    runLanded(dir, (q) => q.replaceAll('Status: ready', 'Status: done'));
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'nothing-ready');
+    assert.deepEqual(r.moved, ['fast-forwarded main to auto/integration (1 commits)']);
+    assert.equal(r.counts.done, 2);
+  });
+
+  it('refuses while a run has items in progress, unless forced', async () => {
+    const dir = makeRepo();
+    runLanded(dir, (q) => q.replace('Status: ready', 'Status: in-progress (web)'));
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'run-in-progress', JSON.stringify(r));
+    assert.deepEqual(r.items, [{ id: 'W01', slot: 'web', where: 'auto/integration' }]);
+    assert.match(r.problem, /--force/);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head, 'nothing moved');
+
+    const forced = await preflight(dir, { force: true });
+    assert.equal(forced.ok, true, JSON.stringify(forced));
+    assert.match(
+      forced.notes.join('\n'),
+      /launched over in-progress items \(--force\): W01/,
+    );
+  });
+
+  it('finds in-progress items in the integration worktree too', async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    const file = join(cfg.worktreeRoot, 'integration', 'plan/QUEUE.md');
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, QUEUE.replace('Status: ready', 'Status: in-progress (web)'));
+    assert.deepEqual(
+      inProgressItems(dir, cfg).map((i) => [i.id, i.where]),
+      [['W01', 'the integration worktree']],
+    );
+  });
+
+  it('takes its arguments and attribution on stdin, past any quoting', () => {
+    const dir = makeRepo();
+    const input = [
+      'args: 1 plan 0 updates none',
+      "trailer: Co-Authored-By: O'Brien Bot <bot@example.com>",
+      'trailer: Session: https://example.com/a b',
+      '',
+    ].join('\n');
+    assert.deepEqual(parseStdinInput(input), {
+      argsText: '1 plan 0 updates none',
+      trailers: [
+        "Co-Authored-By: O'Brien Bot <bot@example.com>",
+        'Session: https://example.com/a b',
+      ],
+    });
+    assert.throws(() => parseStdinInput('maxItems 2'), /stdin line not understood/);
+    const cli = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./launch.mjs', import.meta.url)),
+        'preflight',
+        '--repo',
+        dir,
+        '--stdin',
+      ],
+      { input, encoding: 'utf8' },
+    );
+    const r = JSON.parse(cli.stdout);
+    assert.equal(r.ok, true, cli.stdout);
+    assert.equal(r.args.maxItems, 1);
+    assert.equal(
+      r.args.commitTrailer,
+      "Co-Authored-By: O'Brien Bot <bot@example.com>\nSession: https://example.com/a b",
+    );
   });
 
   it('the args it hands over launch the runner (stub agents, no tokens)', async () => {
@@ -391,5 +565,33 @@ describe('stop', () => {
     assert.equal(r.file, join(cfg.worktreeRoot, 'STOP'));
     assert.ok(existsSync(r.file));
     assert.equal(r.worktreeRootExisted, false);
+  });
+
+  it('reads ~ in worktreeRoot as the home folder, as the preflight and runner do', async () => {
+    const home = join(root, 'home');
+    mkdirSync(home, { recursive: true });
+    const saved = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      assert.equal(homedir(), home);
+      const dir = makeRepo({ over: { worktreeRoot: '~/site-auto' } });
+      const r = await stopRun(dir);
+      assert.equal(r.file, join(home, 'site-auto', 'STOP'));
+      assert.ok(existsSync(r.file));
+      const pre = await preflight(dir, { argsText: '1' });
+      assert.equal(pre.ok, true, JSON.stringify(pre));
+      assert.equal(pre.integration, join(home, 'site-auto', 'integration'));
+      assert.equal(pre.args.project.worktreeRoot, join(home, 'site-auto'));
+      // The runner's STOP file is under the same root.
+      const { makeWorld, runWith } = createHarness({
+        project: pre.args.project,
+        queue: readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8'),
+      });
+      const world = makeWorld({ implement: { W01: [doneImpl('W01')] } });
+      await runWith(world, pre.args);
+      assert.ok(world.prompts.setup.includes(`rm -f ${r.file}`));
+    } finally {
+      process.env.HOME = saved;
+    }
   });
 });

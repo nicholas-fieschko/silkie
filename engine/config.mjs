@@ -6,7 +6,8 @@
 // read from its own fragment files. `{{name}}` placeholders in a template are filled by the runner
 // (`render` in queue-run.js), and one it doesn't know fails the run rather than reaching an agent.
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // The engine's own wording, for a project that doesn't give its own.
@@ -55,6 +56,22 @@ export async function loadConfig(root) {
 }
 
 const LANE_ID = /^[a-z][a-z0-9]*$/; // no trailing "-<n>": that suffix numbers a lane's slots
+// The words /silkie:run reads as arguments (launch.mjs parseRunArgs). A lane named one of them
+// could never be picked by name, so a lane id may not be one.
+export const RUN_ARG_WORDS = [
+  'max',
+  'maxitems',
+  'lane',
+  'lanes',
+  'nomerge',
+  'allowdeploy',
+  'deploy',
+  'plan',
+  'planslot',
+  'planslots',
+  'updates',
+  'none',
+];
 const PREFIX = /^[A-Z]+$/;
 
 const TOP = {
@@ -100,11 +117,24 @@ export function resolveConfig(raw, { root } = {}) {
     if (typeof c[key] !== 'string' || !c[key]) throw new Error(`config needs ${key}`);
   }
   if (!c.planDir.endsWith('/')) throw new Error('config planDir ends with "/"');
+  // Resolved once here, so /silkie:stop, the preflight and the runner's STOP file agree on it.
+  c.worktreeRoot = expandHome(c.worktreeRoot);
+  if (!isAbsolute(c.worktreeRoot)) {
+    throw new Error(
+      `config worktreeRoot is an absolute path (or starts with ~/), not "${c.worktreeRoot}"`,
+    );
+  }
+  c.worktreeRoot = resolve(c.worktreeRoot);
   if (!Array.isArray(c.lanes) || !c.lanes.length) throw new Error('config needs lanes');
   const seen = { id: new Set(), prefix: new Set() };
   c.lanes = c.lanes.map((lane) => {
     if (!LANE_ID.test(lane.id || ''))
       throw new Error(`lane id not understood: ${lane.id}`);
+    if (RUN_ARG_WORDS.includes(lane.id)) {
+      throw new Error(
+        `lane id ${lane.id} is a /silkie:run argument word (${RUN_ARG_WORDS.join(', ')}): name the lane otherwise`,
+      );
+    }
     if (!PREFIX.test(lane.prefix || ''))
       throw new Error(`lane ${lane.id} needs a prefix (A, P)`);
     for (const k of ['id', 'prefix']) {
@@ -194,6 +224,9 @@ export function resolveConfig(raw, { root } = {}) {
   checkTemplates(c);
   return c;
 }
+
+const expandHome = (path) =>
+  path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
 
 // What each template's prompt supplies (`render` in queue-run.js). A name outside it would
 // throw while an item's prompt is built, mid-run; here it stops `config`, before Setup.

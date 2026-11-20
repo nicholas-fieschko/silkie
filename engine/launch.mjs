@@ -1,22 +1,25 @@
 // What /silkie:run and /silkie:stop compute, so the skills hold no logic a test can't reach.
 //
-//   node launch.mjs preflight --repo . [--args '<the skill's arguments>'] [--commit-plans]
-//                             [--trailer '<line>']... [--dry-run]
+//   node launch.mjs preflight --repo . [--stdin] [--args '<the skill's arguments>']
+//                             [--trailer '<line>']... [--commit-plans] [--force] [--dry-run]
 //   node launch.mjs stop --repo .
 //
-// `preflight` reads the run's arguments, counts the startable items, and brings the owner's trunk
-// up to date the way P2P's /start-queue did by hand: fast-forward it to auto/integration, merge
-// in what its upstream holds, then the config's `alsoMerge` refs, then commit uncommitted plan
-// edits when asked. It never pushes, stashes, resets or resolves anything; a merge that doesn't
-// complete is aborted only when one is in progress, and the launch stops with git's words. On
-// success it prints the Workflow's `scriptPath` and `args` (with `project`, the resolved config);
-// the session adds only `commitTrailer`. `--dry-run` changes nothing and says what it would do.
+// `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
+// /start-queue did by hand, refusing first when a run is already working (in-progress items; the
+// owner overrides with --force once they know it ended): commit uncommitted plan edits when asked
+// (before anything moves the trunk, since git won't fast-forward over them), fast-forward it to
+// auto/integration (a merge, after that commit), merge in what its upstream holds, then the
+// config's `alsoMerge` refs; then it counts the startable items. It never pushes, stashes, resets
+// or resolves anything; a merge that doesn't complete is aborted only when one is in progress,
+// and the launch stops with git's words. On success it prints the Workflow's `scriptPath` and
+// `args` (with `project`, the resolved config, and `commitTrailer`, the attribution lines it was
+// given). `--stdin` takes the arguments and those lines on stdin (`args: …`, `trailer: …`), so
+// no shell quoting can break them. `--dry-run` changes nothing and says what it would do.
 //
 // `stop` writes STOP under the config's worktree root, which the running run reads at its next
 // pick.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -35,6 +38,7 @@ const INTEGRATION_BRANCH = 'auto/integration';
 const MAX_PLAN_SLOTS = 3; // the runner's MAX_SLOTS_PER_LANE
 const UPDATES = { 15: 15, 60: 60, none: null };
 const DEFAULT_UPDATES = 60;
+const SWITCHES = new Set(['no-merge', 'nomerge', 'allowdeploy', 'deploy', 'no-deploy']);
 // An item that started, or will, by the time a planner reads the code it depends on.
 const UNDER_WAY = new Set(['done', 'done-partial', 'ready', 'in-progress', 'land-retry']);
 
@@ -43,6 +47,7 @@ const UNDER_WAY = new Set(['done', 'done-partial', 'ready', 'in-progress', 'land
 // deploy as the config's deploy rules say; `plan N` runs N planners (0 none); `updates 15|60|none`
 // sets the progress notes' cadence, which is the session's and never reaches the run. A word not
 // understood is refused, as the run refuses a key it doesn't read: ignored, `no-merg` would merge.
+// So is a value on a switch: `no-merge=false` would otherwise read as no-merge.
 export function parseRunArgs(text, config) {
   const words = String(text || '')
     .split(/[\s,]+/)
@@ -80,6 +85,10 @@ export function parseRunArgs(text, config) {
       } else {
         problems.push(`no lane "${value ?? ''}"; the lanes are ${laneIds.join(', ')}`);
       }
+    } else if (SWITCHES.has(key) && word.includes('=')) {
+      problems.push(
+        `${word.split('=')[0]} is a switch and takes no value (got "${word}"): give it, or leave it out`,
+      );
     } else if (key === 'no-merge' || key === 'nomerge') {
       args.mergeToTrunk = false;
     } else if (key === 'allowdeploy' || key === 'deploy') {
@@ -103,7 +112,7 @@ export function parseRunArgs(text, config) {
     } else if (key === 'updates') {
       const { value, next } = valueAfter(n, word);
       n = next;
-      if (!(value in UPDATES)) {
+      if (typeof value !== 'string' || !Object.hasOwn(UPDATES, value)) {
         problems.push(`updates is 15, 60 or none (got "${value ?? ''}")`);
       } else updates = UPDATES[value];
     } else {
@@ -115,9 +124,6 @@ export function parseRunArgs(text, config) {
   if (lanes.length && lanes.length < laneIds.length) args.lanes = lanes;
   return { ok: !problems.length, args, updates, problems };
 }
-
-const expandHome = (path) =>
-  path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
 
 function git(repo, argv) {
   const r = spawnSync('git', ['-C', repo, ...argv], { encoding: 'utf8' });
@@ -137,13 +143,17 @@ export async function projectConfig(repo) {
   return { ...config, tool: TOOL };
 }
 
-// The needs-plan items no planner of this run will take, with why: a Planning note (the slot gave
-// up, or a person wrote one), a dependency not under way, or no plan slot at all.
-export function notPlanned(items, planSlot) {
+// The needs-plan items no planner of this run will take, with why: a lane this run doesn't take, a
+// Planning note (the slot gave up, or a person wrote one), a dependency not under way, or no plan
+// slot at all. `lanes` is the run's lanes; left out, every lane.
+export function notPlanned(items, planSlot, lanes) {
   const statusOf = Object.fromEntries(items.map((i) => [i.id, i.status]));
   return items
     .filter((i) => i.status === 'needs-plan')
     .map((i) => {
+      if (lanes && !lanes.includes(i.lane)) {
+        return { id: i.id, why: `its lane (${i.lane}) is not in this run` };
+      }
       if (planSlot === false) return { id: i.id, why: 'no plan slot this run' };
       if (i.planNote) return { id: i.id, why: 'has a Planning note' };
       const held = i.dependsOn.filter((d) => !UNDER_WAY.has(statusOf[d]));
@@ -158,9 +168,59 @@ export function notPlanned(items, planSlot) {
     .filter(Boolean);
 }
 
+// Items a run is working on: `in-progress` on auto/integration (where a run records it) or on the
+// trunk. The runner keeps no other marker, and a run that died leaves them too, which the next run
+// resumes; so the owner, who knows whether the last run is still going, can override with force.
+export function inProgressItems(repo, project) {
+  const found = new Map();
+  const look = (text, where) => {
+    if (!text) return;
+    for (const i of parseQueue(text)) {
+      if (i.status === 'in-progress' && !found.has(i.id)) {
+        found.set(i.id, { id: i.id, slot: i.slot, where });
+      }
+    }
+  };
+  const shown = git(repo, ['show', `${INTEGRATION_BRANCH}:${project.queue}`]);
+  if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
+  const integrationQueue = join(project.worktreeRoot, 'integration', project.queue);
+  if (existsSync(integrationQueue)) {
+    look(readFileSync(integrationQueue, 'utf8'), 'the integration worktree');
+  }
+  const trunkQueue = join(project.root, project.queue);
+  if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
+  return [...found.values()];
+}
+
+// The startable items in the run's lanes, counted on the trunk's queue as it stands now.
+function queueSummary(project, args, notes) {
+  const queueText = readFileSync(join(project.root, project.queue), 'utf8');
+  const items = parseQueue(queueText);
+  const lint = lintQueue(queueText);
+  if (lint.length) notes.push(...lint.map((p) => `queue: ${p}`));
+  const lanes = args.lanes || project.lanes.map((l) => l.id);
+  const startable = items.filter(
+    (i) => lanes.includes(i.lane) && ['ready', 'land-retry'].includes(i.status),
+  );
+  return {
+    ready: Object.fromEntries(
+      lanes.map((lane) => [lane, startable.filter((i) => i.lane === lane).length]),
+    ),
+    readyIds: startable.map((i) => i.id),
+    counts: countStatuses(items),
+    notPlanned: notPlanned(items, args.planSlot, lanes),
+  };
+}
+
 export async function preflight(
   repo,
-  { argsText = '', commitPlans = false, trailers = [], dryRun = false } = {},
+  {
+    argsText = '',
+    commitPlans = false,
+    trailers = [],
+    dryRun = false,
+    force = false,
+  } = {},
 ) {
   const notes = [];
   const moved = [];
@@ -182,40 +242,82 @@ export async function preflight(
   const parsed = parseRunArgs(argsText, project);
   if (!parsed.ok) return stop('arguments', { problems: parsed.problems });
   const { args, updates } = parsed;
+  const attribution = trailers
+    .flatMap((t) => String(t).split('\n'))
+    .filter((l) => l.trim());
 
-  // 1. Something to start, in the lanes this run takes.
-  const queueFile = join(project.root, project.queue);
-  if (!existsSync(queueFile)) return stop('no-queue', { problem: `no ${project.queue}` });
-  const queueText = readFileSync(queueFile, 'utf8');
-  const items = parseQueue(queueText);
-  const lint = lintQueue(queueText);
-  if (lint.length) notes.push(...lint.map((p) => `queue: ${p}`));
-  const lanes = args.lanes || project.lanes.map((l) => l.id);
-  const startable = items.filter(
-    (i) => lanes.includes(i.lane) && ['ready', 'land-retry'].includes(i.status),
-  );
-  const ready = Object.fromEntries(
-    lanes.map((lane) => [lane, startable.filter((i) => i.lane === lane).length]),
-  );
-  const summary = {
-    ready,
-    readyIds: startable.map((i) => i.id),
-    counts: countStatuses(items),
-    notPlanned: notPlanned(items, args.planSlot),
-  };
-  if (!startable.length) return stop('nothing-ready', summary);
-
-  // 2. On the trunk, and what its remote holds fetched.
+  // 1. A queue, a checkout on the trunk, and no run already working in it.
+  if (!existsSync(join(project.root, project.queue))) {
+    return stop('no-queue', { problem: `no ${project.queue}` });
+  }
   if (!git(repo, ['rev-parse', '--is-inside-work-tree']).ok) {
-    return stop('not-a-repo', { ...summary, problem: `${repo} is not a git checkout` });
+    return stop('not-a-repo', { problem: `${repo} is not a git checkout` });
   }
   const branch = git(repo, ['symbolic-ref', '--short', 'HEAD']);
   if (!branch.ok || branch.out !== project.trunk) {
     return stop('not-on-trunk', {
-      ...summary,
       problem: `the checkout is on ${branch.ok ? branch.out : 'a detached HEAD'}, not ${project.trunk}`,
     });
   }
+  const live = inProgressItems(repo, project);
+  if (live.length) {
+    const list = live.map((i) => `${i.id} (${i.slot}, on ${i.where})`).join(', ');
+    if (!force) {
+      return stop('run-in-progress', {
+        items: live,
+        problem: `a run looks to be in progress: ${list} ${live.length > 1 ? 'are' : 'is'} in-progress. A second run would share its worktrees and slots. If that run has ended (died, or its session closed), launch again with --force; the new run resumes ${live.length > 1 ? 'them' : 'it'}.`,
+      });
+    }
+    notes.push(`launched over in-progress items (--force): ${list}`);
+  }
+
+  const has = (ref) => git(repo, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]).ok;
+  const isAncestor = (ref, of = project.trunk) =>
+    git(repo, ['merge-base', '--is-ancestor', ref, of]).ok;
+
+  // 2. Plan edits first: an uncommitted QUEUE.md makes git refuse the fast-forward below (the run
+  // edits the same file), which would read as a diverged trunk. Committed before the trunk moves.
+  const dirty = git(repo, ['status', '--porcelain', '--', project.planDir]).raw;
+  const planFiles = dirty
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => l.slice(3));
+  const integrationAhead = has(INTEGRATION_BRANCH)
+    ? git(repo, ['rev-list', '--count', `${project.trunk}..${INTEGRATION_BRANCH}`]).out
+    : '0';
+  const ahead = Number(integrationAhead) || 0;
+  // The trunk could fast-forward to the run's work before this preflight committed anything.
+  const couldFastForward = ahead > 0 && isAncestor(project.trunk, INTEGRATION_BRANCH);
+  let committedPlans = false;
+  if (planFiles.length) {
+    if (!commitPlans) {
+      return stop('uncommitted-plans', {
+        ...queueSummary(project, args, notes),
+        files: planFiles,
+      });
+    }
+    if (dryRun) notes.push(`would commit ${planFiles.length} plan files`);
+    else {
+      // By pathspec, so a file the owner staged elsewhere stays out of this commit.
+      const add = git(repo, ['add', '--', project.planDir]);
+      const commit = add.ok
+        ? git(repo, [
+            'commit',
+            '-q',
+            '-m',
+            'queue: plan edits before run',
+            ...(attribution.length ? ['-m', attribution.join('\n')] : []),
+            '--',
+            project.planDir,
+          ])
+        : add;
+      if (!commit.ok) return stop('plan-commit-failed', { problem: commit.err });
+      committedPlans = true;
+      moved.push(`committed ${planFiles.length} plan files on ${project.trunk}`);
+    }
+  }
+
+  // 3. What the trunk's remote holds, fetched.
   const remotes = git(repo, ['remote']).out.split('\n').filter(Boolean);
   const upstream = git(repo, [
     'rev-parse',
@@ -239,41 +341,45 @@ export async function preflight(
       continue;
     }
     const fetched = git(repo, ['fetch', remote]);
-    if (!fetched.ok) return stop('fetch-failed', { ...summary, problem: fetched.err });
+    if (!fetched.ok) return stop('fetch-failed', { problem: fetched.err });
     notes.push(`fetched ${remote}`);
   }
 
-  const has = (ref) => git(repo, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]).ok;
-  const isAncestor = (ref) =>
-    git(repo, ['merge-base', '--is-ancestor', ref, project.trunk]).ok;
-
-  // 3. The run's own work first, so auto/integration can still fast-forward onto the trunk: a
-  // merge commit on the trunk before it would leave the two diverged.
-  if (has(INTEGRATION_BRANCH)) {
-    const ahead = git(repo, [
-      'log',
-      '--oneline',
-      `${project.trunk}..${INTEGRATION_BRANCH}`,
-    ]).out;
-    if (ahead) {
-      const count = ahead.split('\n').length;
-      if (dryRun) notes.push(`would fast-forward ${project.trunk} by ${count} commits`);
-      else {
-        const ff = git(repo, ['merge', '--ff-only', INTEGRATION_BRANCH]);
-        if (!ff.ok) {
-          return stop('trunk-diverged', {
-            ...summary,
-            problem: `${project.trunk} can't fast-forward to ${INTEGRATION_BRANCH}: ${ff.err}`,
-          });
-        }
-        moved.push(
-          `fast-forwarded ${project.trunk} to ${INTEGRATION_BRANCH} (${count} commits)`,
-        );
+  // 4. The run's own work next, so auto/integration can still fast-forward onto the trunk: a
+  // merge commit on the trunk before it would leave the two diverged. After this preflight's own
+  // plan commit the trunk can't fast-forward, so it merges instead.
+  if (ahead) {
+    const merging = couldFastForward && (committedPlans || (dryRun && planFiles.length));
+    if (dryRun) {
+      notes.push(
+        merging
+          ? `would merge ${INTEGRATION_BRANCH} into ${project.trunk} (${ahead} commits)`
+          : `would fast-forward ${project.trunk} by ${ahead} commits`,
+      );
+    } else if (merging) {
+      const merge = git(repo, ['merge', '--no-edit', INTEGRATION_BRANCH]);
+      if (!merge.ok) {
+        const inProgress = git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
+        if (inProgress) git(repo, ['merge', '--abort']);
+        return stop('merge-failed', {
+          problem: `merging ${INTEGRATION_BRANCH} into ${project.trunk} after the plan commit did not complete${inProgress ? ' (aborted)' : ''}: ${merge.err}`,
+        });
       }
+      moved.push(`merged ${INTEGRATION_BRANCH} into ${project.trunk} (${ahead} commits)`);
+    } else {
+      const ff = git(repo, ['merge', '--ff-only', INTEGRATION_BRANCH]);
+      if (!ff.ok) {
+        return stop('trunk-diverged', {
+          problem: `${project.trunk} can't fast-forward to ${INTEGRATION_BRANCH}: ${ff.err}`,
+        });
+      }
+      moved.push(
+        `fast-forwarded ${project.trunk} to ${INTEGRATION_BRANCH} (${ahead} commits)`,
+      );
     }
   }
 
-  // 4. Its upstream, then the refs the config names (P2P: its release branch, merged back).
+  // 5. Its upstream, then the refs the config names (P2P: its release branch, merged back).
   const merges = [upstreamRef, ...project.alsoMerge].filter(Boolean);
   for (const ref of [...new Set(merges)]) {
     if (!has(ref)) {
@@ -290,41 +396,19 @@ export async function preflight(
       const inProgress = git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
       if (inProgress) git(repo, ['merge', '--abort']);
       return stop('merge-failed', {
-        ...summary,
         problem: `merging ${ref} into ${project.trunk} did not complete${inProgress ? ' (aborted)' : ''}: ${merge.err}`,
       });
     }
     moved.push(`merged ${ref} into ${project.trunk}`);
   }
 
-  // 5. Plan edits the run would otherwise refuse to start over.
-  const dirty = git(repo, ['status', '--porcelain', '--', project.planDir]).raw;
-  if (dirty.trim()) {
-    const files = dirty
-      .split('\n')
-      .filter(Boolean)
-      .map((l) => l.slice(3));
-    if (!commitPlans) return stop('uncommitted-plans', { ...summary, files });
-    if (dryRun) notes.push(`would commit ${files.length} plan files`);
-    else {
-      // By pathspec, so a file the owner staged elsewhere stays out of this commit.
-      const add = git(repo, ['add', '--', project.planDir]);
-      const commit = add.ok
-        ? git(repo, [
-            'commit',
-            '-q',
-            '-m',
-            'queue: plan edits before run',
-            ...(trailers.length ? ['-m', trailers.join('\n')] : []),
-            '--',
-            project.planDir,
-          ])
-        : add;
-      if (!commit.ok)
-        return stop('plan-commit-failed', { ...summary, problem: commit.err });
-      moved.push(`committed ${files.length} plan files on ${project.trunk}`);
-    }
+  // 6. Something to start, counted on the trunk as it now stands: the run's own work and what
+  // the upstream brought can both make an item ready.
+  const summary = queueSummary(project, args, notes);
+  if (dryRun && notes.some((n) => /^would (fast-forward|merge)/.test(n))) {
+    notes.push(`counted on ${project.trunk} as it is: the moves above may change it`);
   }
+  if (!summary.readyIds.length) return stop('nothing-ready', summary);
 
   return {
     ok: true,
@@ -335,13 +419,17 @@ export async function preflight(
     worktreeRoot: project.worktreeRoot,
     integration: join(project.worktreeRoot, 'integration'),
     scriptPath: RUNNER,
-    args: { ...args, project },
+    args: {
+      ...args,
+      ...(attribution.length ? { commitTrailer: attribution.join('\n') } : {}),
+      project,
+    },
   };
 }
 
 export async function stopRun(repo) {
   const project = await projectConfig(repo);
-  const root = expandHome(project.worktreeRoot);
+  const root = project.worktreeRoot;
   const file = join(root, 'STOP');
   const running = existsSync(join(root, 'integration'));
   if (!existsSync(root)) mkdirSync(root, { recursive: true });
@@ -349,13 +437,39 @@ export async function stopRun(repo) {
   return { ok: true, file, worktreeRootExisted: running };
 }
 
+// The skill's input on stdin, one per line, so no quoting can break it: `args: <the arguments>`
+// and `trailer: <an attribution line>` (repeated). Other lines are refused.
+export function parseStdinInput(text) {
+  const o = { argsText: [], trailers: [] };
+  for (const line of String(text).split('\n')) {
+    if (!line.trim()) continue;
+    const m = /^(args|trailer):\s?(.*)$/.exec(line);
+    if (!m)
+      throw new Error(
+        `stdin line not understood: "${line}"; lines start args: or trailer:`,
+      );
+    if (m[1] === 'args') o.argsText.push(m[2]);
+    else if (m[2].trim()) o.trailers.push(m[2].trim());
+  }
+  return { argsText: o.argsText.join(' '), trailers: o.trailers };
+}
+
 function parseCli(argv) {
   const [command, ...rest] = argv;
-  const o = { trailers: [], commitPlans: false, dryRun: false, argsText: '' };
+  const o = {
+    trailers: [],
+    commitPlans: false,
+    dryRun: false,
+    force: false,
+    argsText: '',
+    stdin: false,
+  };
   for (let n = 0; n < rest.length; n++) {
     const flag = rest[n];
     if (flag === '--commit-plans') o.commitPlans = true;
     else if (flag === '--dry-run') o.dryRun = true;
+    else if (flag === '--force') o.force = true;
+    else if (flag === '--stdin') o.stdin = true;
     else if (['--repo', '--args', '--trailer'].includes(flag)) {
       const value = rest[++n];
       if (value === undefined) throw new Error(`${flag} needs a value`);
@@ -372,6 +486,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let result;
   try {
     const { command, o } = parseCli(process.argv.slice(2));
+    if (o.stdin) {
+      const input = parseStdinInput(readFileSync(0, 'utf8'));
+      o.argsText = [o.argsText, input.argsText].filter(Boolean).join(' ');
+      o.trailers.push(...input.trailers);
+    }
     if (command === 'preflight') result = await preflight(o.repo, o);
     else if (command === 'stop') result = await stopRun(o.repo);
     else throw new Error(`unknown command "${command}"; one of preflight, stop`);
