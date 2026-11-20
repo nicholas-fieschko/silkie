@@ -157,3 +157,44 @@ describe('a project that is not P2P', () => {
     }
   });
 });
+
+describe('the opt-in identity keys, in what agents read', () => {
+  const run = async (over, args = {}) => {
+    const harness = createHarness({ project: { ...project, ...over }, queue: QUEUE });
+    const world = harness.makeWorld({ implement: { W01: doneImpl('W01') } });
+    const { result } = await harness.runWith(world, {
+      maxItems: 1,
+      planSlot: false,
+      mergeToTrunk: true,
+      commitTrailer:
+        'Co-Authored-By: Bot <bot@example.com>\nClaude-Session: https://x.test/s',
+      ...args,
+    });
+    assert.equal(result.error, undefined, result.problem);
+    return world;
+  };
+  const committing = (world) =>
+    Object.entries(world.prompts)
+      .filter(([label]) => /^(prepare-land|wrap-up)/.test(label))
+      .map(([, prompt]) => prompt);
+
+  it('commitTrailers keeps only the listed attribution lines, in prompts and tool flags', async () => {
+    const world = await run({ commitTrailers: ['Co-Authored-By'] });
+    const all = Object.values(world.prompts).join('\n');
+    assert.match(all, /Co-Authored-By: Bot <bot@example.com>/);
+    assert.doesNotMatch(all, /Claude-Session/);
+    const unset = await run({});
+    assert.match(Object.values(unset.prompts).join('\n'), /Claude-Session/);
+  });
+
+  it('gitEnv is named, in one sentence, where an agent commits, and only when set', async () => {
+    const prompts = committing(await run({ gitEnv: { TZ: 'UTC' } }));
+    assert.ok(prompts.length >= 2);
+    for (const prompt of prompts) {
+      assert.match(prompt, /with TZ=UTC set: `TZ=UTC git …`/);
+    }
+    for (const prompt of committing(await run({}))) {
+      assert.doesNotMatch(prompt, /TZ=UTC|makes a commit here/);
+    }
+  });
+});

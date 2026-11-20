@@ -557,6 +557,81 @@ describe('preflight', () => {
   });
 });
 
+describe('preflight, with the opt-in identity keys', () => {
+  const ATTRIBUTION = [
+    'Co-Authored-By: Test <t@example.com>',
+    'Claude-Session: https://x.test/s',
+  ];
+
+  it('commitTrailers keeps only the listed lines, in the plan commit and commitTrailer', async () => {
+    const dir = makeRepo({ over: { commitTrailers: ['Co-Authored-By'] } });
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
+    const r = await preflight(dir, { commitPlans: true, trailers: ATTRIBUTION });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.args.commitTrailer, 'Co-Authored-By: Test <t@example.com>');
+    assert.equal(
+      git(dir, 'log', '-1', '--format=%B'),
+      'queue: plan edits before run\n\nCo-Authored-By: Test <t@example.com>',
+    );
+    const unset = await preflight(makeRepo(), { trailers: ATTRIBUTION });
+    assert.equal(unset.args.commitTrailer, ATTRIBUTION.join('\n'));
+  });
+
+  it('gitEnv reaches the git commands it runs', async () => {
+    const dir = makeRepo({ over: { gitEnv: { TZ: 'Pacific/Kiritimati' } } });
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(git(dir, 'log', '-1', '--format=%ai'), /\+1400$/);
+  });
+
+  // The last run's work, with a file naming `text`, and its integration worktree.
+  const landed = (dir, text) => {
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'landed.txt'), `${text}\n`);
+    commitAll(dir, 'queue: W01 done');
+    git(dir, 'switch', '-q', 'main');
+  };
+
+  it('redactPaths keeps a local path the run committed off the trunk', async () => {
+    const dir = makeRepo({ over: { redactPaths: true } });
+    const cfg = await projectConfig(dir);
+    landed(dir, `log at ${cfg.worktreeRoot}/web/out.log`);
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
+    assert.match(r.problem, /redactPaths: .* names the worktree root/);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+
+    const clean = makeRepo({ over: { redactPaths: true } });
+    landed(clean, 'W01');
+    assert.equal((await preflight(clean)).ok, true);
+  });
+
+  it('preMergeCheck runs in the integration worktree before the trunk takes the run', async () => {
+    const dir = makeRepo({ over: { preMergeCheck: 'test -f landed.txt && exit 4' } });
+    const cfg = await projectConfig(dir);
+    landed(dir, 'W01');
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const missing = await preflight(dir);
+    assert.equal(missing.stop, 'pre-merge-check');
+    assert.match(missing.problem, /no integration worktree/);
+    git(
+      dir,
+      'worktree',
+      'add',
+      '-q',
+      join(cfg.worktreeRoot, 'integration'),
+      'auto/integration',
+    );
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
+    assert.match(r.problem, /preMergeCheck .* failed \(4\)/);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  });
+});
+
 describe('stop', () => {
   it('writes STOP under the config worktree root', async () => {
     const dir = makeRepo();

@@ -9,12 +9,12 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import '../test/p2p-config.mjs';
+import { P2P } from '../test/p2p-config.mjs';
 import {
   FINGERPRINT_REL,
   runtimeMove,
@@ -26,8 +26,10 @@ import {
   nextId,
   assignSlots,
   blockHash,
+  configure,
   itemBlock,
   lintQueue,
+  loadHooks,
   mergeQueueText,
   parseQueue,
   QUEUE_REL,
@@ -2660,5 +2662,115 @@ describe('refresh', () => {
       refreshed: false,
       skipped: 'no apps/mobile in this checkout',
     });
+  });
+});
+
+// ============ the opt-in identity keys ============
+//
+// Each test configures queue-tool with P2P's config plus one key, then puts P2P's back: unset,
+// none of them changes a thing (the suites above, and the parity check).
+describe('identity keys', () => {
+  let hooks;
+  before(async () => {
+    hooks = await loadHooks(P2P);
+  });
+  const withConfig = (r, over, fn) => {
+    configure({ ...P2P, root: r.project, worktreeRoot: r.auto, ...over }, hooks);
+    try {
+      return fn();
+    } finally {
+      configure(P2P, hooks);
+    }
+  };
+  const finishMerge = (r) =>
+    tool(r, 'finish', {
+      'project-checkout': r.project,
+      'stop-file': join(r.auto, 'STOP'),
+      merge: true,
+    });
+
+  it('commitTrailers keeps only the listed attribution lines', () => {
+    const r = makeRepo();
+    withConfig(r, { commitTrailers: ['Co-Authored-By'] }, () => {
+      const out = pick(r, {
+        slots: 'app',
+        max: 1,
+        trailer: [
+          'Co-Authored-By: Test <t@example.com>',
+          'Claude-Session: https://x.test/s',
+        ],
+      });
+      assert.equal(out.ok, true, out.problem);
+    });
+    const body = r.g(r.integration, 'log', '-1', '--format=%B');
+    assert.match(body, /Co-Authored-By: Test <t@example.com>/);
+    assert.doesNotMatch(body, /Claude-Session/);
+  });
+
+  it('gitEnv reaches every git command it runs', () => {
+    const r = makeRepo();
+    withConfig(r, { gitEnv: { TZ: 'Pacific/Kiritimati' } }, () => {
+      assert.equal(pick(r, { slots: 'app', max: 1 }).ok, true);
+    });
+    assert.match(r.g(r.integration, 'log', '-1', '--format=%ai'), /\+1400$/);
+  });
+
+  it('redactPaths takes local paths out of what agents write into the queue', () => {
+    const r = makeRepo();
+    const home = homedir();
+    withConfig(r, { redactPaths: true }, () => {
+      pick(r, { slots: 'app', max: 1 });
+      startItem(r, 'app', 'A02');
+      const prepared = rebase(r, 'app', 'A02');
+      const spec = {
+        ...SPEC('A02'),
+        fields: {
+          Decisions: [`kept ${r.auto}/app/notes.txt and ${r.project}/app.txt`],
+          Summary: `read ${home}/.npmrc`,
+        },
+        forOwner: [`look at ${r.auto}/integration`],
+      };
+      const out = land(r, 'app', prepared.onto, spec, { 'verify-passed': true });
+      assert.equal(out.landed, true, JSON.stringify(out));
+    });
+    const queue = readFileSync(join(r.integration, QUEUE_REL), 'utf8');
+    assert.match(queue, /kept <worktree-root>\/app\/notes\.txt and <project>\/app\.txt/);
+    assert.match(queue, /read ~\/\.npmrc/);
+    assert.match(queue, /A02: look at <worktree-root>\/integration/);
+    assert.ok(!queue.includes(r.auto) && !queue.includes(home));
+  });
+
+  it('redactPaths keeps a local path in the diff or a message off the trunk', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    landItem(r, 'app', 'A02', 'notes.txt', `log at ${r.auto}/app/out.log\n`);
+    const out = withConfig(r, { redactPaths: true }, () => finishMerge(r));
+    assert.equal(out.merged, false);
+    assert.match(out.mergeProblem, /redactPaths: .* names the worktree root/);
+    assert.equal(r.g(r.project, 'rev-parse', 'dev'), r.baseline);
+
+    const clean = makeRepo();
+    pick(clean, { slots: 'app', max: 1 });
+    landItem(clean, 'app', 'A02');
+    const ok = withConfig(clean, { redactPaths: true }, () => finishMerge(clean));
+    assert.equal(ok.merged, true, ok.mergeProblem);
+  });
+
+  it('preMergeCheck runs in the integration worktree, and a failure keeps the trunk', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    landItem(r, 'app', 'A02');
+    const failed = withConfig(
+      r,
+      { preMergeCheck: 'test -f app.txt && echo "not today" >&2 && exit 3' },
+      () => finishMerge(r),
+    );
+    assert.equal(failed.merged, false);
+    assert.match(failed.mergeProblem, /preMergeCheck .* failed \(3\): not today/);
+    assert.equal(r.g(r.project, 'rev-parse', 'dev'), r.baseline);
+    const passed = withConfig(r, { preMergeCheck: 'test -f app.txt' }, () =>
+      finishMerge(r),
+    );
+    assert.equal(passed.merged, true, passed.mergeProblem);
   });
 });

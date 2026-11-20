@@ -127,10 +127,33 @@ const SLOT_COUNTS = {
 const MAX_ITEMS = (args && args.maxItems) || Infinity;
 const ALLOW_DEPLOY = Boolean(args && args.allowDeploy);
 const MERGE_TO_TRUNK = Boolean(args && args.mergeToTrunk);
-const TRAILER =
+const TRAILER_GIVEN =
   (args && args.commitTrailer) ||
   'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>';
-const TRAILER_LINES = TRAILER.split('\n').filter((l) => l.trim());
+// Config commitTrailers keeps only the attribution lines with those keys (config.mjs
+// keepTrailers); unset, every line the session gave.
+const TRAILER_KEYS = Array.isArray(P.commitTrailers)
+  ? P.commitTrailers.map((k) => k.toLowerCase())
+  : null;
+const TRAILER_LINES = TRAILER_GIVEN.split('\n')
+  .filter((l) => l.trim())
+  .filter((l) => {
+    if (!TRAILER_KEYS) return true;
+    const key = /^([\w-]+):/.exec(l.trim());
+    return Boolean(key) && TRAILER_KEYS.includes(key[1].toLowerCase());
+  });
+const TRAILER = TRAILER_KEYS ? TRAILER_LINES.join('\n') : TRAILER_GIVEN;
+// Config gitEnv: the environment every commit is made with (config.mjs gitEnvLine). queue-tool
+// applies it itself; an agent that commits is told, in one sentence, only when it is set.
+const GIT_ENV = Object.entries(P.gitEnv || {})
+  .map(
+    ([k, v]) =>
+      `${k}=${/^[\w@%+=:,./-]*$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`}`,
+  )
+  .join(' ');
+const GIT_ENV_NOTE = GIT_ENV
+  ? ` Run every git command that makes a commit here (commit, amend, rebase) with ${GIT_ENV} set: \`${GIT_ENV} git …\`.`
+  : '';
 
 const IMPLEMENT_ROUNDS = 3; // an item still unfinished after this is too big: park it
 const FIX_ROUNDS = 2; // fix → gate cycles before an item is parked for review
@@ -1306,7 +1329,7 @@ const prepareLandPrompt = (
 ) => `Prepare queue item ${item.id} to land: check its plan, commit it on ${slot.branch}, and rebase
 it onto auto/integration. This commit is authorized: the queue-runner exception in CLAUDE.md §
 "Working with this user" (slot branch and auto/integration only; never ${NEVER_BRANCHES};
-never push). Don't
+never push).${GIT_ENV_NOTE} Don't
 touch auto/integration itself: the runner fast-forwards it next.${
   attempt > 1
     ? `
@@ -1398,7 +1421,7 @@ const resolvePrompt = (
 and committed on ${slot.branch}. While it was in review another slot landed changes to the same
 files on auto/integration, so its rebase conflicted in: ${files.join(', ')}.
 Rewriting ${slot.branch} is authorized: the queue-runner exception in CLAUDE.md § "Working with
-this user" (slot branch only; never auto/integration, never ${NEVER_BRANCHES}, never push).
+this user" (slot branch only; never auto/integration, never ${NEVER_BRANCHES}, never push).${GIT_ENV_NOTE}
 
 ${WORKTREE_RULES(slot, setup)}
 
@@ -2571,7 +2594,7 @@ ${TRAILER}
 Queue-Runner: wrap-up
    Edit nothing else; if the tree has other changes, skip the commit and report them. This
    commit is authorized: the queue-runner exception in CLAUDE.md § "Working with this user"
-   (auto/integration only; never ${NEVER_BRANCHES}; never push).
+   (auto/integration only; never ${NEVER_BRANCHES}; never push).${GIT_ENV_NOTE}
 
 2. FINISH. Then run this, and put the JSON it prints in "finish", unchanged:
 

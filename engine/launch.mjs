@@ -23,13 +23,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { loadConfig } from './config.mjs';
+import { keepTrailers, loadConfig } from './config.mjs';
 import {
   configure,
   countStatuses,
   lintQueue,
   loadHooks,
   parseQueue,
+  trunkGuards,
 } from './queue-tool.mjs';
 
 export const RUNNER = fileURLToPath(new URL('./queue-run.js', import.meta.url));
@@ -125,8 +126,12 @@ export function parseRunArgs(text, config) {
   return { ok: !problems.length, args, updates, problems };
 }
 
-function git(repo, argv) {
-  const r = spawnSync('git', ['-C', repo, ...argv], { encoding: 'utf8' });
+// `env` is the config's gitEnv, over the inherited environment.
+function git(repo, argv, env) {
+  const r = spawnSync('git', ['-C', repo, ...argv], {
+    encoding: 'utf8',
+    ...(env && Object.keys(env).length ? { env: { ...process.env, ...env } } : {}),
+  });
   return {
     ok: r.status === 0,
     out: (r.stdout || '').trim(),
@@ -181,7 +186,11 @@ export function inProgressItems(repo, project) {
       }
     }
   };
-  const shown = git(repo, ['show', `${INTEGRATION_BRANCH}:${project.queue}`]);
+  const shown = git(
+    repo,
+    ['show', `${INTEGRATION_BRANCH}:${project.queue}`],
+    project.gitEnv,
+  );
   if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
   const integrationQueue = join(project.worktreeRoot, 'integration', project.queue);
   if (existsSync(integrationQueue)) {
@@ -242,18 +251,18 @@ export async function preflight(
   const parsed = parseRunArgs(argsText, project);
   if (!parsed.ok) return stop('arguments', { problems: parsed.problems });
   const { args, updates } = parsed;
-  const attribution = trailers
-    .flatMap((t) => String(t).split('\n'))
-    .filter((l) => l.trim());
+  const g = (argv) => git(repo, argv, project.gitEnv);
+  // The session's attribution lines, as many as the config's commitTrailers keeps.
+  const attribution = keepTrailers(trailers, project.commitTrailers);
 
   // 1. A queue, a checkout on the trunk, and no run already working in it.
   if (!existsSync(join(project.root, project.queue))) {
     return stop('no-queue', { problem: `no ${project.queue}` });
   }
-  if (!git(repo, ['rev-parse', '--is-inside-work-tree']).ok) {
+  if (!g(['rev-parse', '--is-inside-work-tree']).ok) {
     return stop('not-a-repo', { problem: `${repo} is not a git checkout` });
   }
-  const branch = git(repo, ['symbolic-ref', '--short', 'HEAD']);
+  const branch = g(['symbolic-ref', '--short', 'HEAD']);
   if (!branch.ok || branch.out !== project.trunk) {
     return stop('not-on-trunk', {
       problem: `the checkout is on ${branch.ok ? branch.out : 'a detached HEAD'}, not ${project.trunk}`,
@@ -271,19 +280,19 @@ export async function preflight(
     notes.push(`launched over in-progress items (--force): ${list}`);
   }
 
-  const has = (ref) => git(repo, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]).ok;
+  const has = (ref) => g(['rev-parse', '-q', '--verify', `${ref}^{commit}`]).ok;
   const isAncestor = (ref, of = project.trunk) =>
-    git(repo, ['merge-base', '--is-ancestor', ref, of]).ok;
+    g(['merge-base', '--is-ancestor', ref, of]).ok;
 
   // 2. Plan edits first: an uncommitted QUEUE.md makes git refuse the fast-forward below (the run
   // edits the same file), which would read as a diverged trunk. Committed before the trunk moves.
-  const dirty = git(repo, ['status', '--porcelain', '--', project.planDir]).raw;
+  const dirty = g(['status', '--porcelain', '--', project.planDir]).raw;
   const planFiles = dirty
     .split('\n')
     .filter(Boolean)
     .map((l) => l.slice(3));
   const integrationAhead = has(INTEGRATION_BRANCH)
-    ? git(repo, ['rev-list', '--count', `${project.trunk}..${INTEGRATION_BRANCH}`]).out
+    ? g(['rev-list', '--count', `${project.trunk}..${INTEGRATION_BRANCH}`]).out
     : '0';
   const ahead = Number(integrationAhead) || 0;
   // The trunk could fast-forward to the run's work before this preflight committed anything.
@@ -299,9 +308,9 @@ export async function preflight(
     if (dryRun) notes.push(`would commit ${planFiles.length} plan files`);
     else {
       // By pathspec, so a file the owner staged elsewhere stays out of this commit.
-      const add = git(repo, ['add', '--', project.planDir]);
+      const add = g(['add', '--', project.planDir]);
       const commit = add.ok
-        ? git(repo, [
+        ? g([
             'commit',
             '-q',
             '-m',
@@ -318,8 +327,8 @@ export async function preflight(
   }
 
   // 3. What the trunk's remote holds, fetched.
-  const remotes = git(repo, ['remote']).out.split('\n').filter(Boolean);
-  const upstream = git(repo, [
+  const remotes = g(['remote']).out.split('\n').filter(Boolean);
+  const upstream = g([
     'rev-parse',
     '--abbrev-ref',
     '--symbolic-full-name',
@@ -340,7 +349,7 @@ export async function preflight(
       notes.push(`would fetch ${remote}`);
       continue;
     }
-    const fetched = git(repo, ['fetch', remote]);
+    const fetched = g(['fetch', remote]);
     if (!fetched.ok) return stop('fetch-failed', { problem: fetched.err });
     notes.push(`fetched ${remote}`);
   }
@@ -349,6 +358,11 @@ export async function preflight(
   // merge commit on the trunk before it would leave the two diverged. After this preflight's own
   // plan commit the trunk can't fast-forward, so it merges instead.
   if (ahead) {
+    // What the config asks of anything reaching the trunk (redactPaths, preMergeCheck).
+    const guard = dryRun
+      ? ''
+      : trunkGuards(repo, project.trunk, join(project.worktreeRoot, 'integration'));
+    if (guard) return stop('pre-merge-check', { problem: guard });
     const merging = couldFastForward && (committedPlans || (dryRun && planFiles.length));
     if (dryRun) {
       notes.push(
@@ -357,17 +371,17 @@ export async function preflight(
           : `would fast-forward ${project.trunk} by ${ahead} commits`,
       );
     } else if (merging) {
-      const merge = git(repo, ['merge', '--no-edit', INTEGRATION_BRANCH]);
+      const merge = g(['merge', '--no-edit', INTEGRATION_BRANCH]);
       if (!merge.ok) {
-        const inProgress = git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
-        if (inProgress) git(repo, ['merge', '--abort']);
+        const inProgress = g(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
+        if (inProgress) g(['merge', '--abort']);
         return stop('merge-failed', {
           problem: `merging ${INTEGRATION_BRANCH} into ${project.trunk} after the plan commit did not complete${inProgress ? ' (aborted)' : ''}: ${merge.err}`,
         });
       }
       moved.push(`merged ${INTEGRATION_BRANCH} into ${project.trunk} (${ahead} commits)`);
     } else {
-      const ff = git(repo, ['merge', '--ff-only', INTEGRATION_BRANCH]);
+      const ff = g(['merge', '--ff-only', INTEGRATION_BRANCH]);
       if (!ff.ok) {
         return stop('trunk-diverged', {
           problem: `${project.trunk} can't fast-forward to ${INTEGRATION_BRANCH}: ${ff.err}`,
@@ -391,10 +405,10 @@ export async function preflight(
       notes.push(`would merge ${ref} into ${project.trunk}`);
       continue;
     }
-    const merge = git(repo, ['merge', '--no-edit', ref]);
+    const merge = g(['merge', '--no-edit', ref]);
     if (!merge.ok) {
-      const inProgress = git(repo, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
-      if (inProgress) git(repo, ['merge', '--abort']);
+      const inProgress = g(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
+      if (inProgress) g(['merge', '--abort']);
       return stop('merge-failed', {
         problem: `merging ${ref} into ${project.trunk} did not complete${inProgress ? ' (aborted)' : ''}: ${merge.err}`,
       });

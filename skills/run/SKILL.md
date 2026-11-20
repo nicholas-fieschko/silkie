@@ -45,9 +45,9 @@ It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more i
   again, with the same heredoc, plus `--force`; the new run resumes those items. Never pass
   `--force` on your own judgment.
 - **`not-on-trunk`**, **`trunk-diverged`**, **`fetch-failed`**, **`merge-failed`**,
-  **`plan-commit-failed`**, **`config`**, **`no-queue`**, **`not-a-repo`**: report the `problem`
-  in git's words and the files it names, and what `moved` lists, which is then ahead of its
-  upstream and unpushed. Do not launch. A merge that didn't complete is the owner's to make;
+  **`pre-merge-check`**, **`plan-commit-failed`**, **`config`**, **`no-queue`**,
+  **`not-a-repo`**: report the `problem` in git's words and the files it names, and what
+  `moved` lists, which is then ahead of its upstream and unpushed. Do not launch. A merge that didn't complete is the owner's to make;
   don't try it another way.
 - **`uncommitted-plans`**: the run refuses to start over uncommitted edits under the plan folder,
   since only commits on the trunk reach it, and git would not move the trunk over them. Ask the

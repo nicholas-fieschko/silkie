@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { resolveConfig, RUN_ARG_WORDS } from './config.mjs';
+import { gitEnvLine, keepTrailers, resolveConfig, RUN_ARG_WORDS } from './config.mjs';
 
 const minimal = (over = {}) => ({
   worktreeRoot: '/tmp/auto',
@@ -57,6 +57,39 @@ describe('the project config', () => {
     }
   });
 
+  it('leaves the identity keys unset unless given, and takes them when they are', () => {
+    const c = resolve();
+    for (const k of ['commitTrailers', 'gitEnv', 'redactPaths', 'preMergeCheck']) {
+      assert.equal(c[k], undefined, k);
+    }
+    const given = resolve({
+      commitTrailers: ['Co-Authored-By'],
+      gitEnv: { TZ: 'UTC' },
+      redactPaths: true,
+      preMergeCheck: 'npm run check:paths',
+    });
+    assert.deepEqual(given.commitTrailers, ['Co-Authored-By']);
+    assert.equal(given.preMergeCheck, 'npm run check:paths');
+  });
+
+  it('keeps the attribution lines whose key commitTrailers lists, every line when unset', () => {
+    const lines = ['Co-Authored-By: A <a@x.test>\nClaude-Session: https://x.test', ''];
+    assert.deepEqual(keepTrailers(lines, ['co-authored-by']), [
+      'Co-Authored-By: A <a@x.test>',
+    ]);
+    assert.deepEqual(keepTrailers(lines, undefined), [
+      'Co-Authored-By: A <a@x.test>',
+      'Claude-Session: https://x.test',
+    ]);
+    assert.deepEqual(keepTrailers(lines, []), []);
+  });
+
+  it('writes gitEnv as a shell prefix, quoting what needs it', () => {
+    assert.equal(gitEnvLine({ TZ: 'UTC' }), 'TZ=UTC');
+    assert.equal(gitEnvLine({ A: "it's $x" }), `A='it'\\''s $x'`);
+    assert.equal(gitEnvLine(undefined), '');
+  });
+
   it('keeps what the project gives over the defaults', () => {
     const c = resolve({
       text: { ownerDecides: 'pricing' },
@@ -79,6 +112,15 @@ describe('the project config', () => {
       /text keys not understood: netwrok/,
     ],
     ['no trunk', { trunk: '' }, /needs trunk/],
+    [
+      'a trailer key written as a whole line',
+      { commitTrailers: ['Co-Authored-By: someone'] },
+      /commitTrailers is a list of trailer keys/,
+    ],
+    ['a gitEnv value that is not a string', { gitEnv: { TZ: 0 } }, /gitEnv maps/],
+    ['a gitEnv name a shell could not set', { gitEnv: { 'A-B': 'x' } }, /gitEnv maps/],
+    ['redactPaths as a word', { redactPaths: 'yes' }, /redactPaths is a boolean/],
+    ['an empty preMergeCheck', { preMergeCheck: '' }, /preMergeCheck is a command/],
     [
       'a relative worktreeRoot, which each reader would place differently',
       { worktreeRoot: 'site-auto' },

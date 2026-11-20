@@ -94,7 +94,13 @@ const TOP = {
   postMerge: 'array',
   landHooks: 'array',
   refresh: 'object',
+  commitTrailers: 'array', // the attribution trailer keys commits keep; default: every line
+  gitEnv: 'object', // environment for every git command the engine runs, and agents commit with
+  redactPaths: 'boolean', // local paths out of agent text and out of what reaches the trunk
+  preMergeCheck: 'string', // run in the integration worktree before the trunk fast-forwards
 };
+const GIT_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const TRAILER_KEY = /^[A-Za-z][\w-]*$/;
 
 export function resolveConfig(raw, { root } = {}) {
   if (!raw || typeof raw !== 'object')
@@ -222,11 +228,59 @@ export function resolveConfig(raw, { root } = {}) {
   }
   if (c.devices) checkDevices(c.devices);
   checkTemplates(c);
+  checkIdentity(c);
   return c;
 }
 
 const expandHome = (path) =>
   path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path;
+
+// The opt-in identity keys: unset, a run behaves as it always has.
+function checkIdentity(c) {
+  if (c.commitTrailers) {
+    if (!c.commitTrailers.every((k) => typeof k === 'string' && TRAILER_KEY.test(k))) {
+      throw new Error(
+        'config commitTrailers is a list of trailer keys, such as Co-Authored-By (no colon)',
+      );
+    }
+  }
+  if (c.gitEnv) {
+    for (const [k, v] of Object.entries(c.gitEnv)) {
+      if (!GIT_ENV_NAME.test(k) || typeof v !== 'string') {
+        throw new Error(
+          `config gitEnv maps variable names to strings, such as { TZ: 'UTC' } (got ${k})`,
+        );
+      }
+    }
+  }
+  if (c.preMergeCheck === '') {
+    throw new Error('config preMergeCheck is a command; leave it out for none');
+  }
+}
+
+// The attribution lines a commit keeps: those whose key the config's commitTrailers lists, or
+// every line when it lists none.
+export function keepTrailers(lines, keys) {
+  const all = []
+    .concat(lines || [])
+    .flatMap((l) => String(l).split('\n'))
+    .filter((l) => l.trim());
+  if (!Array.isArray(keys)) return all;
+  const allowed = keys.map((k) => k.toLowerCase());
+  return all.filter((l) => {
+    const m = /^([\w-]+):/.exec(l.trim());
+    return Boolean(m) && allowed.includes(m[1].toLowerCase());
+  });
+}
+
+// What a prompt names as the environment to commit with: "TZ=UTC LANG=C"; empty when unset.
+export const gitEnvLine = (env) =>
+  Object.entries(env || {})
+    .map(
+      ([k, v]) =>
+        `${k}=${/^[\w@%+=:,./-]*$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`}`,
+    )
+    .join(' ');
 
 // What each template's prompt supplies (`render` in queue-run.js). A name outside it would
 // throw while an item's prompt is built, mid-run; here it stops `config`, before Setup.

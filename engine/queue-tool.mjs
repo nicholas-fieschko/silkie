@@ -18,10 +18,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { loadConfig } from './config.mjs';
+import { keepTrailers, loadConfig } from './config.mjs';
 
 const INTEGRATION_BRANCH = 'auto/integration';
 
@@ -47,6 +48,11 @@ let VERIFY_EXEMPT;
 let POST_MERGE;
 let LAND_HOOKS; // [{ file, onLand }]
 let REFRESH; // { file, command, cwd } or null
+// The opt-in identity keys (config.mjs): unset, each changes nothing.
+let GIT_ENV; // extra environment for every git command, or null
+let TRAILER_KEYS; // the attribution keys commits keep, or null for every line
+let REDACT; // [[path, placeholder]] longest first, or null
+let PRE_MERGE_CHECK; // a command, or null
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -72,6 +78,10 @@ export function configure(config, hooks = {}) {
     step,
   }));
   REFRESH = config.refresh || null;
+  GIT_ENV = config.gitEnv && Object.keys(config.gitEnv).length ? config.gitEnv : null;
+  TRAILER_KEYS = Array.isArray(config.commitTrailers) ? config.commitTrailers : null;
+  REDACT = config.redactPaths ? redactions(config) : null;
+  PRE_MERGE_CHECK = config.preMergeCheck || null;
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -87,6 +97,35 @@ export async function loadHooks(config) {
     hooks[module] = await import(pathToFileURL(join(config.root, module)).href);
   }
   return hooks;
+}
+
+// The local paths that config redactPaths keeps out of the queue: the worktree root, the
+// project's checkout and the home folder, the longest first, since the first two sit in the third.
+function redactions(config) {
+  const strip = (p) => String(p || '').replace(/\/+$/, '');
+  return [
+    [strip(config.worktreeRoot), '<worktree-root>'],
+    [strip(config.root), '<project>'],
+    [strip(homedir()), '~'],
+  ]
+    .filter(([path]) => path && path !== '/')
+    .sort((a, b) => b[0].length - a[0].length);
+}
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A path where it is one: not the start of a longer name (/Users/sam in /Users/samuel).
+const pathRe = (path) => new RegExp(`${escapeRe(path)}(?![\\w.-])`, 'g');
+
+// Agent text with the local paths replaced, when the config asks; anything else as it is.
+export function redact(value) {
+  if (!REDACT) return value;
+  if (typeof value === 'string') {
+    return REDACT.reduce((t, [path, to]) => t.replace(pathRe(path), to), value);
+  }
+  if (Array.isArray(value)) return value.map(redact);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v)]));
+  }
+  return value;
 }
 
 const laneById = (id) => LANES.find((l) => l.id === id);
@@ -772,11 +811,15 @@ export function mergeQueueText(base, ours, theirs) {
 
 // ============ GIT ============
 
+// Config gitEnv, over the inherited environment; unset, git inherits it as it is.
+const gitEnv = () => (GIT_ENV ? { env: { ...process.env, ...GIT_ENV } } : {});
+
 const git = (cwd, args) =>
   execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
+    ...gitEnv(),
   }).trimEnd();
 
 function tryGit(cwd, args) {
@@ -892,6 +935,7 @@ function mergeTrunk(repo, trailers = []) {
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
             maxBuffer: 64 * 1024 * 1024,
+            ...gitEnv(),
           });
         } catch {
           return null;
@@ -1195,7 +1239,9 @@ export function restoreParked(slotDir, id, partialWork) {
 function readSpec(readStdin) {
   const raw = readStdin();
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
-  return JSON.parse(raw);
+  // Everything an agent writes into the queue comes through a spec: summaries, problems,
+  // Unmet, For <owner>, Decisions, planner drafts, park reasons.
+  return redact(JSON.parse(raw));
 }
 
 const parseVars = (pairs) =>
@@ -1668,6 +1714,48 @@ function postMergeSteps(files) {
   );
 }
 
+// What must hold before the trunk takes auto/integration, when the config asks (redactPaths,
+// preMergeCheck): no local path added by what it would take, and the check passing in the
+// integration worktree. The first problem, in a line for the owner, or '' when none.
+const PRE_MERGE_TIMEOUT_MS = 600_000;
+export function trunkGuards(repo, trunk, checkDir) {
+  if (REDACT) {
+    const added = lines(git(repo, ['diff', `${trunk}...${INTEGRATION_BRANCH}`]))
+      .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+      .join('\n');
+    const messages = git(repo, ['log', '--format=%B', `${trunk}..${INTEGRATION_BRANCH}`]);
+    // The project's checkout is under the home folder, which this already looks for.
+    const leaks = REDACT.filter(([, to]) => to !== '<project>')
+      .filter(([path]) => pathRe(path).test(added) || pathRe(path).test(messages))
+      .map(([, to]) => (to === '~' ? 'the home folder' : 'the worktree root'));
+    if (leaks.length) {
+      return `redactPaths: what ${trunk} would take names ${[...new Set(leaks)].join(' and ')} (in its diff or commit messages): remove it, then merge`;
+    }
+  }
+  if (PRE_MERGE_CHECK) {
+    if (!checkDir || !existsSync(checkDir)) {
+      return `preMergeCheck: no integration worktree to run "${PRE_MERGE_CHECK}" in`;
+    }
+    try {
+      execFileSync('sh', ['-c', PRE_MERGE_CHECK], {
+        cwd: checkDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: PRE_MERGE_TIMEOUT_MS,
+        maxBuffer: 64 * 1024 * 1024,
+        ...gitEnv(),
+      });
+    } catch (e) {
+      const last = String(e.stderr || e.stdout || e.message || '')
+        .trim()
+        .split('\n')
+        .slice(-1)[0];
+      return `preMergeCheck "${PRE_MERGE_CHECK}" failed (${e.status ?? e.signal ?? 'error'})${last ? `: ${last}` : ''}: fix it on ${INTEGRATION_BRANCH}, then merge`;
+    }
+  }
+  return '';
+}
+
 function cmdFinish(o, trailers) {
   const { repo } = o;
   const project = o['project-checkout'];
@@ -1741,6 +1829,8 @@ function cmdFinish(o, trailers) {
       mergeProblem = ffProblem;
     } else if (tryGit(project, ['symbolic-ref', '--short', 'HEAD']).out !== TRUNK) {
       mergeProblem = `${project} is not on ${TRUNK}`;
+    } else if ((mergeProblem = trunkGuards(repo, TRUNK, repo))) {
+      // the owner reads why in the run's merge steps
     } else {
       // git refuses on its own when the fast-forward would overwrite an uncommitted file.
       const ff = tryGit(project, ['merge', '--ff-only', INTEGRATION_BRANCH]);
@@ -1881,7 +1971,8 @@ export function run(argv, readStdin = () => '') {
         `unknown command "${command}"; one of ${Object.keys(COMMANDS).join(', ')}`,
       );
     if (!o.repo) throw new Error('--repo is required');
-    return fn(o, o.trailer, readStdin);
+    const trailers = TRAILER_KEYS ? keepTrailers(o.trailer, TRAILER_KEYS) : o.trailer;
+    return fn(o, trailers, readStdin);
   } catch (e) {
     return { ok: false, problem: String(e.message || e).trim() };
   }
