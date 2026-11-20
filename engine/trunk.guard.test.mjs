@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
-const FILES = ['queue-tool.mjs', 'queue-run.js', 'config.mjs'];
+const FILES = ['queue-tool.mjs', 'queue-run.js', 'config.mjs', 'launch.mjs'];
 const BRANCHES = new Set(['main', 'master', 'dev', 'develop', 'staging']);
 
 // A line's words, with camelCase and CONSTANT_CASE split into their parts: mergeMain,

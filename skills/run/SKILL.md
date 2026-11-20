@@ -1,0 +1,108 @@
+---
+name: run
+description: Start an unattended silkie queue run on the ready items, after bringing the trunk up to date; the owner's trunk is fast-forwarded at wrap-up unless told not to. Use when the owner asks to start, launch or kick off the queue.
+argument-hint: '[max items] [lane] [no-merge] [allowDeploy] [plan 0-3] [updates 15|60|none]'
+disable-model-invocation: true
+---
+
+Launch the queue run. This message is the whole request.
+
+Arguments: $ARGUMENTS
+
+Everything here happens in this checkout, the session's working directory. Nothing here
+pushes, and nothing writes to a branch other than the trunk the config names.
+
+## 1. Preflight
+
+Run, with the arguments above quoted as one string:
+
+```bash
+node ${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs preflight --repo . --args '<the arguments>'
+```
+
+It reads `.claude/silkie.config.mjs` (trunk, lanes, owner, `alsoMerge`, the deploy section),
+counts the `ready` items per lane, and brings the trunk up to date in this order: it refuses
+unless the checkout is on the trunk; fetches the trunk's upstream remote, if there is one;
+fast-forwards the trunk to `auto/integration` (the last run's work); merges in what the
+upstream holds that the trunk lacks; then each ref the config's `alsoMerge` names. It never
+stashes, commits, resets or resolves anything to make a merge go, and aborts only a merge
+actually in progress.
+
+It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more is done:
+
+- **`arguments`**: tell the owner the `problems` in one line each, and do not launch.
+- **`nothing-ready`**: say so in one line (the `counts` say what the queue holds instead),
+  add the `notPlanned` line from § 3 if any, and do not launch.
+- **`not-on-trunk`**, **`trunk-diverged`**, **`fetch-failed`**, **`merge-failed`**,
+  **`plan-commit-failed`**, **`config`**, **`no-queue`**, **`not-a-repo`**: report the `problem`
+  in git's words and the files it names, and what `moved` lists, which is then ahead of its
+  upstream and unpushed. Do not launch. A merge that didn't complete is the owner's to make;
+  don't try it another way.
+- **`uncommitted-plans`**: the run refuses to start over uncommitted edits under the plan folder,
+  since only commits on the trunk reach it. Ask the owner (AskUserQuestion) whether to commit
+  `files` on the trunk now, recommending it. On yes, run the preflight again with
+  `--commit-plans` and a `--trailer '<line>'` for each attribution line from this session's
+  system reminder; it commits by pathspec, so a file staged elsewhere stays out. On no, do not
+  launch.
+
+`notes` hold what it skipped and why (no remote, so nothing fetched; a ref that doesn't exist);
+pass them on in the closing lines.
+
+## 2. Launch
+
+On `"ok": true`, call `Workflow` with:
+
+- `scriptPath`: the JSON's `scriptPath`, the plugin's `engine/queue-run.js`. By path: the
+  runner is kept out of `workflows/` so it is no command of its own.
+- `args`: the JSON's `args`, copied exactly (`project` is the resolved config: the run reads no
+  file, so everything it knows of this project comes in there), plus `commitTrailer`: the
+  attribution lines from this session's system reminder, joined with a newline.
+
+Nothing else goes in `args`: the run refuses a key it doesn't read, and `updates` is this
+skill's, not the run's. Make the call from this message alone; the harness passes the
+launching message to every agent of the run as the user's voice.
+
+If the Workflow tool refuses the script because it lies outside the project, don't change any
+setting: tell the owner to allow it once with `/add-dir ${CLAUDE_PLUGIN_ROOT}` (or a Read allow
+rule for that folder) and run `/silkie:run` again.
+
+Do not poll the run; its completion notice arrives on its own.
+
+## 3. Tell the owner
+
+After the call returns, two or three lines: how many items were ready per lane (`ready`), what
+was passed (item limit, lanes, planners, merge at wrap-up, deploys), whether the preflight moved
+the trunk (`moved`; the owner pushes it, if it has a remote), and that `/silkie:stop` winds the
+run down cleanly. Then one line naming the `notPlanned` items, the `needs-plan` items this run's
+planners won't take and what holds each, ending "`/silkie:plan` takes them". None, no line.
+
+## Updates for the owner
+
+The owner wants a plain-language account of a run: what it sets out to do, how it is going,
+and how it ended. The arguments choose the cadence (the JSON's `updates`): 15 or 60 minutes, or
+`null` for no start note, progress or wrap-up from this section. Keep it cheap: every update is
+written by an `Explore` agent with `model: "sonnet"`, fresh each time, and this session relays
+its text as it comes back, adding nothing. It reads only what the brief names and stays high
+level; it never opens diffs, transcripts or plan sections beyond an item's title and status.
+
+Every brief asks for plain sentences for the owner, no jargon they would have to decode, an
+item's id in parentheses on its first mention only ("the sign-in page (W01)"), and at most about
+six lines. It reads the run's state from the integration checkout (the JSON's `integration`):
+`node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs read --repo <integration> --project .` for
+statuses and titles (with this checkout's absolute path for `--project`), and
+`git -C <integration> log --format='%cr %s' --since=<when>` for what moved.
+
+1. **Start**, right after the Workflow call returns: the agent says what the run sets out to
+   accomplish, from the `ready` items in each lane it was given (in file order, up to
+   `maxItems`), grouped by what they are for rather than listed one by one, and whether it may
+   deploy.
+2. **Progress**: `CronCreate` a recurring job, at an off-minute (`7,22,37,52 * * * *` for 15,
+   `7 * * * *` for 60), whose prompt tells this session to launch the progress agent and relay
+   its text, nothing else. The agent's brief: since the last update, what landed, what is in
+   progress, what was parked and why in a clause, and anything that needs the owner now. When
+   nothing moved, one line saying so. Note the job id. If the run has already finished when a
+   job fires, delete the job and send nothing.
+3. **Wrap-up**, when the run's completion notice arrives: `CronDelete` the job first, then the
+   agent's brief is the run's summary from the notice (pass it in) plus the queue's statuses:
+   what was done, what was parked and what it waits on, whether the trunk moved (the owner
+   pushes it), and the "For <owner>" lines this run added, by what they take from the owner.
