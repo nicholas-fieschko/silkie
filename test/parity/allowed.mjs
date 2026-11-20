@@ -1,0 +1,71 @@
+// The deliberate differences between the configured runner's agent calls and the extracted
+// copy's, each with its reason. `normalize` rewrites a recorded call so that only these are
+// forgiven; anything else the parity check reports is a regression. The rewrites take the
+// extracted copy's words to the configured runner's, so they change nothing on that side.
+
+// Words an agent reads that named P2P's owner or AWS, now the engine's own.
+const RENAMES = [
+  // The implementer's and planner's result fields, and queue-tool's spec keys.
+  ['forNick', 'forOwner'],
+  ['waitingOnNick', 'waitingOnOwner'],
+  // Setup's check of whatever the project deploys with (P2P: the dev AWS profile).
+  ['awsDevReady', 'deployReady'],
+  ['\n5. AWS: ', '\n5. Deploys: '],
+  // P2P's refresh-fingerprint became the generic `refresh` of a configured file, and verify's
+  // timeout is described without P2P's output line ("VERIFY FAIL timeout") and flag.
+  ["queue-tool.mjs' refresh-fingerprint --repo", "queue-tool.mjs' refresh --repo"],
+  [
+    'The last full verify you ran still ended \\"VERIFY FAIL timeout\\" after its --resume runs.',
+    'The last full verify you ran was still cut short by its deadline after its resumes.',
+  ],
+  // Pronouns: the owner is named, never guessed at.
+  [
+    "Nick isn't available. He reads every plan\nafter the run,",
+    "Nick isn't available, and reads every\nplan after the run,",
+  ],
+  [
+    'so he can answer and approve in one read.',
+    'so Nick can answer and approve in one read.',
+  ],
+  ['judged as if he accepts each proposal:', 'judged as if each proposal is accepted:'],
+  [
+    'would overwrite his uncommitted edits; the JSON says so.',
+    "would overwrite uncommitted edits in Nick's checkout; the JSON says so.",
+  ],
+];
+const renamed = (text) => RENAMES.reduce((t, [from, to]) => t.split(from).join(to), text);
+
+// The land result's `runtimeMove` became the generic `landNotes` (a project's land hooks: P2P's
+// runtime move is one, test/fixtures/p2p/.claude/queue/runtime-move.mjs).
+const DROPPED_SCHEMA_KEYS = new Set(['runtimeMove', 'landNotes']);
+function dropKeys(schema) {
+  if (Array.isArray(schema)) return schema.map(dropKeys);
+  if (!schema || typeof schema !== 'object') return schema;
+  return Object.fromEntries(
+    Object.entries(schema)
+      .filter(([k]) => !DROPPED_SCHEMA_KEYS.has(k))
+      .map(([k, v]) => [k, dropKeys(v)]),
+  );
+}
+const strip = (opts) => {
+  if (!opts || !opts.schema) return opts;
+  return { ...opts, schema: JSON.parse(renamed(JSON.stringify(dropKeys(opts.schema)))) };
+};
+
+// Not a difference at all: which slots a pick lists as busy, and which items it excludes as
+// finished, depend on which stub's timer fired first. `parity.mjs --self` (the extracted copy
+// against itself) differs in exactly these on 2 to 4 picks a run (2026-11-18), so they are left
+// out; the scheduling tests hold what the pick decides.
+const withoutTiming = (prompt) => prompt.replace(/ --(busy|exclude) '[^']*'/g, '');
+
+// Every queue-tool command now names the checkout its config comes from, the owner's, which is
+// where `config` read the runner's; the extracted copy had nothing to name.
+const withoutProject = (prompt) => prompt.replace(/ --project '[^']*'/g, '');
+
+export function normalize(call) {
+  return {
+    label: call.label,
+    prompt: withoutProject(withoutTiming(renamed(call.prompt))),
+    opts: strip(call.opts),
+  };
+}

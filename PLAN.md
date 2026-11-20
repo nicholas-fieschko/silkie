@@ -1,0 +1,235 @@
+# silkie: generalize brainstorm → plan → run beyond P2P
+
+Drafted 2026-11-18 with the owner in P2P's checkout, moved here once the repo existed. The name is
+`silkie` (owner, 2026-11-19: a household spirit that does the work overnight; it was
+`queue-engine` until then).
+
+## Goal
+
+Pull the queue system (the runner, its tool, the planning and launch commands) out of P2P into
+a plugin that any project installs, add a `/brainstorm` interview skill upstream of planning, and
+cut the ceremony, without disrupting P2P runs, so that other projects can use it too.
+
+## Decisions so far (owner, 2026-11-18)
+
+1. **Its own repo, installed as a Claude Code plugin** in each project (a local marketplace),
+   versioned, with its tests (`test:runner` today) moving with it. Not `~/.claude` (unversioned
+   per project: a change made for one project changes another mid-run), not a copied template.
+2. **`plan-session` and `review-plans` merge into one `/plan`**, which opens with a single
+   picture of the queue and routes each item from there.
+3. **`/brainstorm` turns an idea into queue items**: it sits upstream of `/plan`, and its output
+   is decisions with attribution, a feature plan and `needs-plan` items, or a recorded "don't
+   build". For a new project it bootstraps the constitution, spec, milestones and config.
+4. **Plan approved; phase 0 (extract) done, phase 1 approved (owner, 2026-11-18).** The repo is `~/dev/silkie`.
+5. Pain points to address along the way: mainly ceremony; also token and time cost, parks, and
+   visibility of state ("a great system so far, but improvements are possible on all").
+
+## What is generic today, and what is P2P
+
+Generic, and moving close to as-is: `queue-tool.mjs` (parse, pick order, lock, `mergeQueueText`,
+park, land, `next-id`, reconcile), the item pipeline (pick → implement → review → verify → fix →
+gate → prepare-land → land), the plan slot and the `planned` gate, adversarial verification,
+per-stage model pinning, the resume and stop semantics.
+
+P2P coupling, by place:
+
+| Where                                   | What                                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `queue-run.js:64-79`                    | `PROJECT`, `AUTO` (`p2p-auto`), `QUEUE_REL`, `PLAN_DIR_REL`, `TRUNK`, `DEV_ACCOUNT`, `DEV_PROFILE`      |
+| `makeSlot`, `LANE_INDEX`, `SLOT_COUNTS` | lanes `app`/`platform` hard-coded; Metro and emulator ports; `p2p-auto-<slot>` device names             |
+| `WORKTREE_RULES`                        | Xcode workspace and scheme, CocoaPods guard, `apps/mobile`, AVDs, Metro, `references/` for specs        |
+| `verifyQuick`, `verifyFull`             | `scripts/verify.mjs --slot --quick --since`                                                             |
+| `reviewersFor`, `GATE_TYPE`, visual QA  | `rn-*` agents, platform lenses naming DSQL, Cognito, "decisions doc topic 6"; `qa-capture.mjs`, Maestro |
+| `deployRules`                           | the dev AWS account and profile                                                                         |
+| `queue-tool.mjs` landing                | fingerprint `runtimeMove` (A137); the `references/` verify exemption                                    |
+| vocabulary                              | the owner's and collaborators' names, "For <owner>", "Waiting on <owner>", decisions doc, release train |
+| `.claude/commands/*`                    | all of the above, plus `aws sts` preflight, `origin/main` merge-back, `/review-plans`'s owner flag      |
+
+Stays in P2P: `release.md`, `design-update`, the `rn-*`, `product-gate` and `visual-qa` agents,
+`scripts/verify.mjs`, the QA capture scripts, and the P2P config and prompt fragments below.
+
+## Target shape
+
+```
+~/dev/silkie/
+  .claude-plugin/plugin.json
+  skills/brainstorm/  skills/plan/  skills/run/  skills/stop/
+  agents/finding-verifier.md        # generic; default reviewer lenses as prompt files
+  engine/queue-run.js  engine/queue-tool.mjs  engine/devices/ios-android.mjs
+  engine/*.test.mjs  test/fixtures/<sample project>/
+  PLAN.md  PROGRESS.md
+```
+
+### The project config
+
+`.claude/queue.config.mjs` in each project (JS, so a prompt fragment can be a file or a
+function of the slot). A sketch, with P2P's values:
+
+```js
+export default {
+  queue: 'plan/expense-tracker-epic/QUEUE.md',
+  planDir: 'plan/expense-tracker-epic/',
+  verifyReadsInPlan: ['plan/expense-tracker-epic/references/'],
+  worktreeRoot: '~/dev/p2p-auto',
+  trunk: 'dev',
+  alsoMerge: ['origin/main'], // brought in by /run before launch
+  owner: { name: '<owner>' }, // "For <owner>", "Waiting on <owner>"
+  collaborators: [
+    {
+      name: 'Elisabeth',
+      topics: 'program content, survey wording',
+      ask: 'decisions doc § For Elisabeth',
+    },
+  ],
+  settled: ['plan/expense-tracker-epic/references/platform-stack-decisions.md'],
+  lanes: {
+    app: {
+      describe: 'the Expo app',
+      slots: 2,
+      environment: '.claude/queue/env-app.md',
+      devices: {
+        provider: 'ios-android',
+        workspace: 'apps/mobile/ios/Plan2Prosper.xcworkspace',
+        scheme: 'Plan2Prosper',
+        metroBase: 8091,
+      },
+      reviewers: [
+        { key: 'staff-eng', agent: 'rn-staff-engineer' },
+        { key: 'tests', agent: 'rn-test-reviewer' },
+        { key: 'product', agent: 'product-gate', when: 'userFacing' },
+        { key: 'visual-qa', agent: 'visual-qa', when: 'touchedUi' },
+      ],
+      gate: { agent: 'rn-staff-engineer' },
+    },
+    platform: {
+      describe: 'API, CDK, Portal',
+      slots: 1,
+      environment: '.claude/queue/env-platform.md',
+      reviewers: [
+        { key: 'staff-eng', lens: '.claude/queue/lens-backend.md' },
+        { key: 'security', lens: '.claude/queue/lens-security.md' } /* … */,
+      ],
+    },
+  },
+  verify: {
+    quick: 'node scripts/verify.mjs --slot {slot} --quick',
+    full: 'node scripts/verify.mjs --slot {slot} --since {since}',
+  },
+  deploy: {
+    rules: '.claude/queue/deploy-dev.md',
+    preflight:
+      'aws sts get-caller-identity --profile p2p-dev-app --query Account --output text',
+    expect: '416392610810',
+  },
+  onLand: ['node scripts/runtime-move.mjs'], // prints owner lines; was runtimeMove (A137)
+};
+```
+
+**A workflow script has no file access**, so the config can't be read from inside the run.
+`/run` runs `queue-tool config --repo .`, which loads the config, inlines the fragment files,
+validates it, and prints the resolved JSON; the session passes that as `args.project`. Not
+through a Haiku relay: prompt text that large is what a relay mangles (the `echoed` probe of
+2026-11-07). The run still refuses keys it doesn't read, for the config as for args.
+
+### The skills
+
+- **`/brainstorm [new | <idea>]`** (§ below).
+- **`/plan [ids | folder | --for-<owner>]`**: one entry point for what `plan-session` and
+  `review-plans` do. It opens with the state of the queue in one table: waiting on approval
+  (`planned`), blocked on a question, `needs-plan` by what holds it (the five groups of
+  `plan-session` § 1), running, parked (`needs-review`), and the size of For `<owner>`. The owner
+  picks; each item then ends approved (`ready`), split, decided, deferred, dropped or still
+  waiting, with the readiness review, the in-session redraft and mid-run commits as today. The
+  shared rules (each plan stands alone, attribution, what is the owner's to decide) are written
+  once instead of cross-referenced between two files.
+- **`/run [args]`**: today's `start-queue` steps, with branch names, merges and the deploy
+  preflight from the config; progress updates as now.
+- **`/stop`**: the stop file, under the config's worktree root.
+
+A status-only view is `/plan`'s opening table; no separate command until that proves too slow.
+
+### `/brainstorm`
+
+Two modes, one technique.
+
+- **`new`**: vision, who it is for, what the first useful release is, non-goals, constraints
+  (money, law, platforms), stack, risks. Writes `constitution.md`, a spec, `milestones.md`,
+  the config skeleton and a first batch of `needs-plan` items.
+- **feature**: an idea in an existing project. Ends in a feature `PLAN.md` with attributed
+  decisions and `needs-plan` items, or a recorded "don't build" with the reason.
+
+The technique:
+
+- Rounds of up to four questions, each with a recommendation; free-text dumps welcome.
+- What a source can settle (a vendor's terms, a library's maturity, a price) goes to research
+  agents, and comes back cited, rather than being asked.
+- A scope-cut pass before anything is written: the smallest version that is useful, and what
+  waits (the owner asks for this; they tend to over-engineer).
+- A devil's-advocate read of the result by a fresh agent before it becomes items.
+- **Resumable**: an `ideas/inbox.md` where the owner drops thoughts between sessions, read at the
+  start of each, and a session log so a long brainstorm survives across days.
+
+### What the plugin system allows (Claude Code docs, read 2026-11-18)
+
+- **Agent types.** A plugin's agent is `<plugin>:<name>` (`silkie:finding-verifier`); a
+  project's `.claude/agents/` keep their plain names, since a name can't hold `:`. So the
+  config names every agent type in full, and the engine's own default reviewers are
+  `<plugin>:<name>`. Not documented: whether a Workflow's `agent({ agentType })` takes the
+  scoped name. Setup's probes already check every type the run will use, so the first
+  `maxItems: 1` run answers it, and fails before touching git if not.
+- **Skills, not commands** (`skills/<name>/SKILL.md`; commands are the older format).
+  `disable-model-invocation`, `argument-hint` and `$ARGUMENTS` all work there.
+- **The plugin root** is `${CLAUDE_PLUGIN_ROOT}`, substituted anywhere in a skill's body, but
+  not set in the Bash tool's environment. So `/run` writes
+  `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js` as the `scriptPath` and
+  `node ${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs …` in its commands. A script outside the
+  working directory needs a Read allow rule (or `/add-dir`) before a Workflow may run it.
+- **The runner stays out of `workflows/`.** A plugin's `workflows/` become `/<plugin>:<name>`
+  commands, which is the bare-`/queue-run` launch that `.claude/` already avoids (2026-11-13).
+- **Install.** `--plugin-dir` and a local-path marketplace load the folder in place, so an edit
+  reaches the next session (or `/reload-plugins`) with no version bump; a plugin from a git
+  or other source is copied to `~/.claude/plugins/cache/` and changes only on a version bump
+  and an update. `enabledPlugins` in a project's `.claude/settings.json` scopes it to that
+  project.
+- **So P2P runs a pinned copy, and only the engine's own work runs in place** (the owner,
+  2026-11-18): P2P installs a version from the engine repo through a git marketplace, so
+  an edit made for the new project reaches P2P only when P2P takes a new version, after its
+  own `maxItems: 1` run (decision 1's point). Developing the engine and the new project use
+  `--plugin-dir ~/dev/silkie`.
+
+## Phases
+
+Each phase leaves P2P working. Runs in progress always use P2P's own copy until phase 3.
+
+0. **Repo and probes.** Create the repo; move `.claude/queue/` across with its history (`git
+subtree split`). Check what the plugin system allows, before designing around it: how a
+   plugin's agent types are named (the runner and Setup's probes name `finding-verifier`), how
+   a skill finds its plugin's root for `scriptPath`, and whether a project's own agents stay
+   addressable beside a plugin's. Done when the moved tests pass in the new repo.
+1. **Config.** Replace every row of the coupling table with config. Add a sample project under
+   `test/fixtures/` (one lane, no devices, a trivial verify) and run the tests against it.
+   **Parity test**: render every prompt the runner builds (each stage, lane and reviewer, with
+   and without devices and deploy) with P2P's config through the old script and the new, and
+   require identical text, deliberate changes listed. Done when parity holds and the fixture
+   project's tests pass.
+2. **Skills.** `/run` and `/stop` as straight ports; `/plan` as the merge; `/brainstorm` new.
+3. **Switch P2P.** Install the plugin, write `queue.config.mjs` and the fragments, point the
+   docs (`CLAUDE.md`, `.claude/queue/CLAUDE.md` moved into the plugin's docs) at it. A
+   `maxItems: 1` run, then a normal one; then delete P2P's copy of the runner and commands.
+   What P2P sees change, all deliberate (phase 1's review, 2026-11-18):
+   - its config moves from `test/fixtures/p2p/` into P2P, with the land hook and the two guards
+     the engine skips (the `plan/` read scan, the pod-install guard);
+   - `/run` passes `allowDeploy` (`allowDevDeploy` is refused as an unknown argument) and
+     `project` (the `config` output);
+   - the run's result says `forOwnerRemoved` and `landNotes` where it said `forNickRemoved` and
+     `runtimeMove`; the landing log prints the Runtime line in full;
+   - agents return `forOwner`/`waitingOnOwner`, and Setup `deployReady`;
+   - the setup check probes agent types by their names in the config: `finding-verifier`
+     becomes the plugin's `silkie:finding-verifier` once the plugin ships it.
+4. **A second project.** `/brainstorm new` on it, which is also the skill's first real test.
+
+## Open
+
+- Whether `/review-plans`'s owner flag becomes `/plan --for-<owner>` or its own skill.
+- Whether the device provider is worth building generically before a second mobile project
+  needs it, or stays a P2P-side module the config points at (smallest version: the latter).

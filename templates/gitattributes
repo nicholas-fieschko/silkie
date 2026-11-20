@@ -1,0 +1,3 @@
+# Progress notes are append-only, and parallel slots append to the same one: union keeps both
+# sides' lines rather than conflicting.
+plan/features/*/PROGRESS.md merge=union

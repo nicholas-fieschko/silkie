@@ -1,0 +1,8 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "silkie",
+  "version": "0.1.0",
+  "description": "Brainstorm, plan and run a queue of agent-built work items: unattended slots implement, review, adversarially verify, fix and land each ready item while the owner sleeps.",
+  "author": { "name": "silkie maintainers" },
+  "skills": ["./skills/"]
+}

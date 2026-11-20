@@ -1,0 +1,1 @@
+- every decision settled, by CLAUDE.md, the feature's PLAN.md or the spec;

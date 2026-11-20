@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { resolveConfig } from './config.mjs';
+
+const minimal = (over = {}) => ({
+  worktreeRoot: '/tmp/auto',
+  queue: 'plan/QUEUE.md',
+  planDir: 'plan/',
+  trunk: 'main',
+  owner: 'Sam',
+  lanes: [{ id: 'web', prefix: 'W' }],
+  verify: { quick: 'npm test', full: 'npm test' },
+  ...over,
+});
+const resolve = (over) => resolveConfig(minimal(over), { root: '/home/sam/site' });
+
+describe('the project config', () => {
+  it('fills what a small project leaves out: heading, slots, reviewers, wording, verifier', () => {
+    const c = resolve();
+    assert.equal(c.root, '/home/sam/site');
+    assert.deepEqual(
+      c.lanes.map((l) => [l.heading, l.slots, l.reviewers.map((r) => r.key)]),
+      [['Web lane', 1, ['staff-eng', 'tests', 'product']]],
+    );
+    assert.match(c.text.network, /waits for \{\{owner\}\}/);
+    assert.match(c.verify.finish, /\{\{verifyQuick\}\}/);
+    assert.equal(c.verify.sinceNote, '');
+    assert.equal(c.verifier, 'finding-verifier');
+    assert.deepEqual([c.devices, c.deploy, c.protectedBranches], [null, null, []]);
+  });
+
+  it('keeps what the project gives over the defaults', () => {
+    const c = resolve({
+      text: { ownerDecides: 'pricing' },
+      verify: { quick: 'q', full: 'f', rules: 'R' },
+    });
+    assert.equal(c.text.ownerDecides, 'pricing');
+    assert.equal(c.verify.rules, 'R');
+    assert.match(c.text.timeLimits, /TIME LIMITS/, 'the rest of the text still defaults');
+  });
+
+  for (const [why, over, problem] of [
+    [
+      'a key it does not read, which would change nothing silently',
+      { lane: [] },
+      /keys not understood: lane/,
+    ],
+    [
+      'a text key it does not read',
+      { text: { netwrok: 'x' } },
+      /text keys not understood: netwrok/,
+    ],
+    ['no trunk', { trunk: '' }, /needs trunk/],
+    ['a plan folder without its slash', { planDir: 'plan' }, /planDir ends with/],
+    [
+      'a lane id that looks like a numbered slot',
+      { lanes: [{ id: 'web-2', prefix: 'W' }] },
+      /lane id not understood/,
+    ],
+    ['a lane without a prefix', { lanes: [{ id: 'web' }] }, /needs a prefix/],
+    [
+      'two lanes sharing a prefix, whose ids would collide',
+      {
+        lanes: [
+          { id: 'web', prefix: 'W' },
+          { id: 'worker', prefix: 'W' },
+        ],
+      },
+      /share the prefix W/,
+    ],
+    [
+      'no verify commands',
+      { verify: { quick: 'npm test' } },
+      /verify\.quick and verify\.full/,
+    ],
+    [
+      'a value of the wrong type, which would be spread into letters',
+      { protectedBranches: 'main' },
+      /protectedBranches is a array/,
+    ],
+    [
+      'a lane with no reviewers, whose every item would land unreviewed',
+      { lanes: [{ id: 'web', prefix: 'W', reviewers: [] }] },
+      /has no reviewers/,
+    ],
+    [
+      'a reviewer prompt with no {{context}}, which would review nothing',
+      { lanes: [{ id: 'web', prefix: 'W', reviewers: [{ key: 'r', prompt: 'look' }] }] },
+      /has no \{\{context\}\}/,
+    ],
+    [
+      'a placeholder its prompt never supplies, which would throw mid-run',
+      { verify: { quick: 'npm test{{since}}', full: 'npm test' } },
+      /verify\.quick names \{\{since\}\}/,
+    ],
+    [
+      'a text placeholder nobody fills',
+      { text: { network: 'ask {{boss}}' } },
+      /text\.network names \{\{boss\}\}/,
+    ],
+    [
+      'devices missing what a slot prompt needs',
+      {
+        devices: { prefix: 'x-', metroBase: 1, emulatorBase: 2, rules: 'r', setup: 's' },
+      },
+      /devices\.ios\.withSim is a string/,
+    ],
+    [
+      'a deploy rule that reaches agents as "undefined"',
+      { deploy: { name: 'n', allowed: 'a', denied: 'd' } },
+      /deploy needs setup/,
+    ],
+    [
+      'a visual reviewer with no devices to look on',
+      {
+        lanes: [
+          {
+            id: 'web',
+            prefix: 'W',
+            reviewers: [{ key: 'v', when: 'visual', prompt: '{{context}}' }],
+          },
+        ],
+      },
+      /devices\.visualQa is not set/,
+    ],
+  ]) {
+    it(`refuses ${why}`, () => {
+      assert.throws(() => resolve(over), problem);
+    });
+  }
+});
+
+describe('the queue-tool CLI', () => {
+  const tool = fileURLToPath(new URL('./queue-tool.mjs', import.meta.url));
+  const cli = (...args) => {
+    const r = spawnSync(process.execPath, [tool, ...args], { encoding: 'utf8' });
+    return JSON.parse(r.stdout);
+  };
+  const configFile = (dir, lanes) => {
+    mkdirSync(join(dir, '.claude'), { recursive: true });
+    writeFileSync(
+      join(dir, '.claude/silkie.config.mjs'),
+      `export default ${JSON.stringify({
+        worktreeRoot: '/tmp/auto',
+        queue: 'QUEUE.md',
+        planDir: 'plan/',
+        trunk: 'main',
+        owner: 'Sam',
+        lanes,
+        verify: { quick: 'q', full: 'f' },
+      })};`,
+    );
+  };
+
+  it('reads the config from --project, not from the worktree it works in', () => {
+    const root = mkdtempSync(join(tmpdir(), 'queue-cli-'));
+    try {
+      const project = join(root, 'project');
+      const integration = join(root, 'integration');
+      configFile(project, [{ id: 'web', prefix: 'W' }]);
+      // auto/integration from before the config existed, as P2P's is at the switch
+      mkdirSync(integration, { recursive: true });
+      writeFileSync(
+        join(integration, 'QUEUE.md'),
+        '## Web lane\n\n### W01 · One\n- Status: ready\n',
+      );
+      const out = cli('read', '--repo', integration, '--project', project);
+      assert.equal(out.ok, true, out.problem);
+      assert.deepEqual(
+        out.items.map((i) => [i.id, i.lane]),
+        [['W01', 'web']],
+      );
+      // and a config committed differently in the worktree is not the one used
+      configFile(integration, [{ id: 'api', prefix: 'P' }]);
+      assert.equal(
+        cli('read', '--repo', integration, '--project', project).items[0].lane,
+        'web',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses in `config` what a run would only fail on later: a land hook that is missing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'queue-cli-'));
+    try {
+      mkdirSync(join(root, '.claude'), { recursive: true });
+      writeFileSync(
+        join(root, '.claude/silkie.config.mjs'),
+        `export default ${JSON.stringify({
+          worktreeRoot: '/tmp/auto',
+          queue: 'QUEUE.md',
+          planDir: 'plan/',
+          trunk: 'main',
+          owner: 'Sam',
+          lanes: [{ id: 'web', prefix: 'W' }],
+          verify: { quick: 'q', full: 'f' },
+          landHooks: [{ file: 'x.json', module: 'missing-hook.mjs' }],
+        })};`,
+      );
+      const out = cli('config', '--repo', root);
+      assert.equal(out.ok, false);
+      assert.match(out.problem, /missing-hook\.mjs/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,0 +1,4 @@
+# Progress notes are append-only logs, and queue-run slots working in parallel append to the same
+# one: A41 and A52 both wrote features/22-follow-ups/PROGRESS.md, and A52's landing stopped on
+# the conflict. union keeps both sides' lines rather than conflicting.
+plan/expense-tracker-epic/features/*/PROGRESS.md merge=union

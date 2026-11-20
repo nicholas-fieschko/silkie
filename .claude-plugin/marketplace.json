@@ -1,0 +1,11 @@
+{
+  "name": "silkie",
+  "owner": { "name": "silkie maintainers" },
+  "plugins": [
+    {
+      "name": "silkie",
+      "source": "./",
+      "description": "Brainstorm, plan and run a queue of agent-built work items."
+    }
+  ]
+}

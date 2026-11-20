@@ -1,0 +1,137 @@
+# Progress
+
+## 2026-11-18: phase 0, extraction
+
+- Repo created at `~/dev/queue-engine` (working name) from P2P `dev` at d271861e with
+  `git filter-repo`, following both homes the files have had (`.claude/workflows/` until
+  2026-11-13, then `.claude/queue/`): 61 commits, the first "Add work queue and queue-run
+  workflow". `git subtree split` kept only the 10 since the move. Layout: `engine/` holds the
+  runner, the tool and their tests; `docs/queue-notes.md` is P2P's `.claude/queue/CLAUDE.md`
+  as it stood, still in P2P's terms (phase 1 rewrites it as the engine's docs).
+- `npm test`: 258 tests, 256 pass, 2 skipped, 0 fail (Node 24.22).
+  - 64 tests copied P2P's `.gitattributes` (the `union` driver for `PROGRESS.md`): now
+    `test/fixtures/gitattributes`, a copy of P2P's, until phase 1 derives it from the config.
+  - Skipped as P2P-side guards, still run by P2P's own copy: the scan that P2P's
+    `apps packages infra` read nothing under `plan/` but `references/`, and the pod-install
+    guard that runs P2P's `check-cocoapods.ts`. Both move back into P2P in phase 3.
+- P2P untouched: its `.claude/queue/` still runs every queue run until phase 3.
+- Plugin capabilities read from the Claude Code docs: PLAN.md § What the plugin system
+  allows. Open: whether a Workflow's `agentType` takes a scoped `<plugin>:<name>`, which the
+  first live run's Setup probes settle; and the owner's call on P2P running a pinned copy.
+
+Next: phase 1 (config, fixture project, prompt-parity test).
+
+## 2026-11-18: phase 1, stage A (exact parity)
+
+- `engine/config.mjs` loads and checks `.claude/queue.config.mjs`. queue-tool configures itself
+  from `--repo` (`configure()` sets live bindings, so importers see the values); `config`
+  prints the resolved config with `tool` set to its own path, for `/run` to pass as
+  `args.project`. Land hooks replace the fingerprint code: P2P's runtime move is
+  `test/fixtures/p2p/.claude/queue/runtime-move.mjs`, returning a field and owner lines
+  (`landNotes` on the land result, where `runtimeMove` was).
+- The runner takes everything P2P-specific from `args.project`: `render()` fills `{{name}}`
+  templates and throws on one a prompt doesn't supply. P2P's fixture config
+  (`test/fixtures/p2p/.claude/queue.config.mjs`) carries 26 fragments under
+  `queue/prompts/`, cut from the frozen copy by a script (template-literal source to template
+  text, every `${…}` mapped or it failed), not retyped.
+- **Parity** (`npm run parity`, in `npm run verify`): runs `engine/queue-run.test.mjs` on
+  `test/parity/queue-run.baseline.js` (the runner as extracted, 3cada81) and on the configured
+  one, recording every agent call, keyed by test line. 101 runs, 2190 calls identical. Set
+  aside, in `test/parity/allowed.mjs`: the land schema's `runtimeMove`→`landNotes`, and timing
+  noise measured with `--self` (the copy against itself): a pick's `--busy`/`--exclude` and the
+  number of picks. Shown to fail: one word changed in one fragment fails 351 calls. Every
+  fragment is reached by some test (the AVD one needed a new test, `slot devices`).
+- Pronouns stay as P2P had them ("He reads every plan") until stage B rewords them.
+
+Next, stage B: engine defaults for every text key, a sample project (one lane, no devices,
+no deploys) whose prompts carry nothing of P2P, deliberate renames (`awsDevReady`, `forNick`)
+as listed differences, the trunk guard generalized to "the engine names no project branch",
+config validation tests, and docs/queue-notes.md rewritten as the engine's docs.
+
+## 2026-11-18: phase 1, stage B (the engine on its own)
+
+- Engine wording for every text key (`engine/prompts/`) and default reviewer lenses; the config
+  refuses text and top-level keys it doesn't read, a lane prefix used twice, and a `visual`
+  reviewer without `devices.visualQa` (`engine/config.test.mjs`).
+- Agent-facing names generalized: `forOwner`, `waitingOnOwner`, `deployReady`, `allowDeploy`;
+  pronouns name the owner. Each is a listed rename in `test/parity/allowed.mjs`; the harness
+  answers the extracted copy in its old names, so parity still covers every scenario (101 runs,
+  2190 calls).
+- `test/fixtures/sample` (one lane `web`, owner Sam, trunk `main`, nothing else) and
+  `engine/sample-project.test.mjs`: every stage runs, and no prompt or schema holds a P2P word
+  (the owner's name, Elisabeth, iOS, simulator, dev, staging, apps/mobile, …). It found two leaks, both
+  fixed: "a dev server" in the default wording, and the setup schema's device fields.
+- The trunk guard now holds the engine to naming no project branch in code.
+- README.md: layout and the config reference.
+
+## 2026-11-18: phase 1 review, and its fixes
+
+A fresh reviewer read 3cada81..HEAD for what parity can't see. Eight findings, each checked
+against the code before fixing:
+
+1. **Fixed.** queue-tool loaded its config from `--repo` (auto/integration): P2P's existing
+   integration worktree has none, so the first pick after the switch would fail, and the tool
+   and the runner could read different lanes. Every tool command now passes `--project
+<owner's checkout>`, where `config` read the runner's (a flag after the command, so P2P's
+   `node …/queue-tool.mjs *` allow rule still matches). Test: `engine/config.test.mjs` § the
+   queue-tool CLI.
+2. **Fixed.** `config` now configures queue-tool and loads the land hooks, so a bad pattern or a
+   missing hook stops `/run` before Setup.
+3. **Fixed.** Config values are type-checked; `devices` and `deploy` shapes are checked; every
+   text is rendered (`touchedUi`, `userFacing`, `resolveCollide` weren't).
+4. **Fixed.** Every template's placeholders are checked against what its prompt supplies when
+   the config loads; a reviewer prompt needs `{{context}}`.
+5. **Fixed.** A lane with `reviewers: []` is refused.
+6. **Fixed.** "For <owner>" lines in the reconcile note, the `p2p-queue-rebase.json` state file
+   (now `queue-engine-rebase.json`), and the dead `AVD_CONFIG`.
+7. **Fixed.** The owner's name is escaped in the legacy-subject pattern.
+8. **Recorded** in PLAN.md phase 3: what P2P sees change at the switch.
+
+`npm run verify`: 270 pass, 2 skipped, parity 101 runs, 2190 calls (the new `--project` flag
+listed in `allowed.mjs`).
+
+Phase 1 done. Next: phase 2 (the skills: `/run`, `/stop`, the merged `/plan`, `/brainstorm`).
+
+## 2026-11-19: P2P's landing improvements folded in
+
+P2P's queue moved on after the extraction (cdbec1b9, 3a2e05c2, cb34d307, to P2P `dev` at
+cb34d307). All of it is in the engine:
+
+- **Generic, as P2P wrote it:** at most two landing verifies at once (`LANDING_VERIFIES`), each
+  logging its seconds (`verifySeconds`); the `land-retry` status: a landing that failed for a
+  reason outside the change (a verify past its deadline, three lost races, a prepare-land that
+  died) parks with its outcome on record, and the next pick restores `wip/<id>` and lands it
+  without building or reviewing it again, once; `removeField`.
+- **Made config:** the 6.9" slot simulator (`devices.simulator`); verify's `--resume` and its
+  timeout line (`verify.resumes`, `verify.landing`; the engine's default has no resume);
+  `refresh-fingerprint` became `refresh`, a generated file a landing must carry current
+  (`refresh: { file, command, cwd, title }`; P2P's is the production fingerprint), with any
+  runtime move reported through the land hook.
+- P2P's tests came across with them; the stub harness got the same two changes. The parity
+  baseline is now P2P's runner at cb34d307, and its fragments were re-cut from it by the same
+  script: they differ from the old ones in exactly the simulator text. Parity: 117 runs, 2581
+  calls identical, with `refresh-fingerprint`→`refresh` and the timeout description listed.
+  `npm run verify`: 297 pass, 2 skipped.
+
+## 2026-11-19: named silkie
+
+The owner named it `silkie`, after the household spirit that does the work overnight (from the
+brownie direction; "silkie-smooth-system" was too long). The repo moved to `~/dev/silkie`, the
+package and README took the name, a project's config is `.claude/silkie.config.mjs`, and the
+rebase record in a slot's git dir is `silkie-rebase.json`. Commands will be `/silkie:run`,
+`/silkie:plan` and so on. Entries above keep the name they were written under.
+
+## 2026-11-19: packaged, with /silkie:brainstorm
+
+- The repo is a Claude Code plugin (`.claude-plugin/plugin.json`) and its own local marketplace
+  (`.claude-plugin/marketplace.json`); `claude plugin validate .` passes, and
+  `claude --plugin-dir ~/dev/silkie plugin details silkie` lists the skill (about 110 tokens a
+  session, 3.2k when invoked). A throwaway `claude plugin init demo` scaffolded into
+  `~/.claude/skills/demo`, where it would auto-load; removed at once.
+- `skills/brainstorm/SKILL.md`, ahead of phase 2's other skills because a second project needs
+  it first: new-project and feature modes, a resumable session log, research by background
+  agents, a scope cut and a devil's-advocate read before anything is written, then the
+  constitution, spec, decisions, milestones, config, queue, `.gitattributes` and `CLAUDE.md`.
+- `templates/` (queue, config, `.gitattributes`), and `engine/templates.test.mjs`: filled as
+  the skill fills them, the config loads, the queue parses and `next-id` continues it.
+- Not yet tried on a real project: the new project's first session is its test.

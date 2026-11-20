@@ -1,0 +1,1912 @@
+#!/usr/bin/env node
+// Deterministic QUEUE.md and git operations for queue-run.js. A workflow script has no file or
+// shell access, so each of these used to be a model reading or hand-editing a 1,600-line file
+// under the run's lock. An agent now runs one command and returns the JSON it prints.
+//
+//   node queue-tool.mjs <read|pick|apply|park|rebase|land|plan-changes|finish|next-id> --repo <integration> …
+//
+// Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { loadConfig } from './config.mjs';
+
+const INTEGRATION_BRANCH = 'auto/integration';
+
+// The project's config (config.mjs) sets these before any command runs: the CLI loads it from
+// --repo, and a test calls configure() with a fixture's. They are live bindings, so an importer
+// sees the configured values.
+export let QUEUE_REL;
+let PLAN_DIR_REL;
+// The branch the owner commits on and a run fast-forwards. Nothing here writes to any other
+// branch of the project's but the runner's own (auto/*, wip/*).
+export let TRUNK;
+let OWNER;
+let FOR_NICK;
+let WAITING;
+let LIST_SECTIONS;
+let LANES; // [{ id, prefix, heading }]
+let ID_ALT; // the lanes' prefixes as a regex alternation
+let ID_MENTION;
+let LEGACY_RUNNER_SUBJECT;
+export let VERIFIED_PLAN_DIRS;
+export let VERIFIED_PLAN_FILES;
+let VERIFY_EXEMPT;
+let POST_MERGE;
+let LAND_HOOKS; // [{ file, onLand }]
+let REFRESH; // { file, command, cwd } or null
+
+// `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
+// synchronous, so nothing is imported once a command has started.
+export function configure(config, hooks = {}) {
+  QUEUE_REL = config.queue;
+  PLAN_DIR_REL = config.planDir;
+  TRUNK = config.trunk;
+  OWNER = config.owner;
+  FOR_NICK = `For ${OWNER} (non-blocking)`;
+  WAITING = `Waiting on ${OWNER}`;
+  LIST_SECTIONS = new Set([WAITING, FOR_NICK]);
+  LANES = config.lanes.map(({ id, prefix, heading }) => ({ id, prefix, heading }));
+  ID_ALT = LANES.map((l) => l.prefix).join('|');
+  ID_MENTION = new RegExp(`\\b(${ID_ALT})(\\d{2,})(?=[a-z]?\\d?\\b)`, 'g');
+  LEGACY_RUNNER_SUBJECT = new RegExp(
+    `^queue: (?:(?:${ID_ALT})\\d+\\w* (?:in progress|done|done-partial|blocked|needs-review)\\b|tidy For ${OWNER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} after run$)`,
+  );
+  VERIFIED_PLAN_DIRS = config.verifiedInPlan.dirs;
+  VERIFIED_PLAN_FILES = config.verifiedInPlan.files;
+  VERIFY_EXEMPT = config.verifiedInPlan.exempt || PLAN_DIR_REL;
+  POST_MERGE = config.postMerge.map(({ match, step }) => ({
+    match: match ? new RegExp(match) : null,
+    step,
+  }));
+  REFRESH = config.refresh || null;
+  LAND_HOOKS = config.landHooks.map(({ file, module }) => {
+    const mod = hooks[module];
+    if (!mod || typeof mod.onLand !== 'function') {
+      throw new Error(`land hook ${module} is not loaded or exports no onLand`);
+    }
+    return { file, onLand: mod.onLand };
+  });
+}
+
+export async function loadHooks(config) {
+  const hooks = {};
+  for (const { module } of config.landHooks) {
+    hooks[module] = await import(pathToFileURL(join(config.root, module)).href);
+  }
+  return hooks;
+}
+
+const laneById = (id) => LANES.find((l) => l.id === id);
+
+// done-partial first: `done\b` also matches "done-partial". `planned` is the plan slot's
+// output: a plan nobody has read yet, so nothing builds from it until Nick sets `ready`.
+// `land-retry` is finished, reviewed work whose landing failed for a reason outside the change
+// (a verify deadline, landing races): the next pick lands it again without rebuilding it.
+const STATUS_RE =
+  /^(done-partial|done|ready|planned|needs-plan|blocked|in-progress|needs-review|land-retry)\b/;
+// A land retry in progress: its slot holds the parked item commit, not an implementer's work.
+export const LANDING_AGAIN = 'landing again';
+const UNBLOCKS = new Set(['done', 'done-partial']);
+
+// A slot is one worker in a lane: "app", "app-2", "platform". queue-run.js names them; the lane
+// is the id without its number.
+export const laneOf = (slot) => slot.replace(/-\d+$/, '');
+
+// ============ PARSING ============
+
+function rawItems(lines) {
+  const items = [];
+  let section = '';
+  let current = null;
+  let field = null;
+  const close = (end) => {
+    if (!current) return;
+    let last = end - 1;
+    while (last > current.start && lines[last].trim() === '') last--;
+    items.push({ ...current, end, last });
+    current = null;
+  };
+  lines.forEach((line, n) => {
+    if (line.startsWith('## ')) {
+      close(n);
+      section = line.slice(3).trim();
+      return;
+    }
+    const heading = /^### (\S+) · (.*)$/.exec(line);
+    if (heading) {
+      close(n);
+      current = {
+        id: heading[1],
+        title: heading[2].trim(),
+        section,
+        start: n,
+        fields: {},
+      };
+      field = null;
+      return;
+    }
+    if (!current) return;
+    const f = /^- ([A-Z][\w ]*?):(?: (.*))?$/.exec(line);
+    if (f) {
+      field = f[1];
+      if (!(field in current.fields)) current.fields[field] = f[2] || '';
+      else field = null; // a repeated field: keep the first, don't extend it
+    } else if (field && line.startsWith('  ')) {
+      current.fields[field] += ` ${line.trim()}`;
+    } else {
+      field = null;
+    }
+  });
+  close(lines.length);
+  return items.filter((i) => /lane$/i.test(i.section));
+}
+
+// Ids carry a letter and then a number for sub-items (A18a2, A19b1), not only a letter (P33b):
+// with `[a-z]?\b` those failed to match and their dependencies silently vanished.
+const parseDepends = (value) =>
+  (value || '')
+    .replace(/\([^)]*\)/g, '')
+    .match(new RegExp(`\\b(?:${ID_ALT})\\d+(?:[a-z]\\d*)?\\b`, 'g')) || [];
+
+const parsePlanFiles = (value) => [
+  ...new Set(
+    ((value || '').match(/\b(?:features|references)\/[\w./-]+\.md\b/g) || []).map(
+      (p) => PLAN_DIR_REL + p,
+    ),
+  ),
+];
+
+export function parseQueue(text) {
+  return rawItems(text.split('\n')).map((raw) => {
+    const statusText = (raw.fields.Status || '').trim();
+    const match = STATUS_RE.exec(statusText);
+    const status = match ? match[1] : 'unknown';
+    const lane =
+      (raw.fields.Lane || '').trim().split(/\s/)[0] ||
+      (LANES.find((l) => l.heading === raw.section) || LANES[0]).id;
+    const slotMatch = /^in-progress\s*\(([^)]+)\)/.exec(statusText);
+    return {
+      id: raw.id,
+      title: raw.title,
+      lane,
+      status,
+      statusText,
+      // "in-progress" with no slot predates slots: the lane's first slot holds it.
+      slot: status === 'in-progress' ? (slotMatch ? slotMatch[1].trim() : lane) : null,
+      dependsOn: parseDepends(raw.fields['Depends on']),
+      planFiles: parsePlanFiles(raw.fields.Plan),
+      // The plan slot leaves this when an item needs a stage-planning session, so the next run
+      // doesn't plan it again.
+      planNote: Boolean((raw.fields['Planning note'] || '').trim()),
+      priorityText: (raw.fields.Priority || '').trim(),
+      high: /^high\b/.test((raw.fields.Priority || '').trim()),
+      // What a land retry records once it lands: `done`, or `done-partial: unmet …`.
+      landAs: (raw.fields['Land as'] || '').trim(),
+      partialWork: (raw.fields['Partial work'] || '').trim(),
+      landingAgain: status === 'in-progress' && statusText.includes(`) ${LANDING_AGAIN}`),
+    };
+  });
+}
+
+// A hand edit the parser can't read leaves an item silently never picked, so picks report these.
+export function lintQueue(text) {
+  const problems = [];
+  let section = '';
+  for (const line of text.split('\n')) {
+    if (line.startsWith('## ')) section = line.slice(3).trim();
+    else if (
+      /lane$/i.test(section) &&
+      line.startsWith('### ') &&
+      !/^### (\S+) · (.*)$/.test(line)
+    ) {
+      problems.push(`heading not "### <id> · <title>": ${line}`);
+    }
+  }
+  for (const item of parseQueue(text)) {
+    if (item.status === 'unknown') {
+      problems.push(
+        `${item.id}: status not understood: "${item.statusText || '(missing)'}"`,
+      );
+    }
+    if (item.priorityText && !item.high) {
+      problems.push(`${item.id}: priority not understood: "${item.priorityText}"`);
+    }
+    if (!laneById(item.lane)) {
+      problems.push(`${item.id}: lane not understood: "${item.lane}"`);
+    }
+  }
+  for (const id of duplicateIds(parseQueue(text))) {
+    problems.push(`${id}: two items share this id`);
+  }
+  return problems;
+}
+
+// Two sessions numbering follow-ups at once can both take the next id, and git merges the two
+// blocks without a conflict (A54, 2026-10-29). Every status edit finds the first, so the second
+// would be silently skipped or overwritten.
+export const duplicateIds = (items) => [
+  ...new Set(items.map((i) => i.id).filter((id, n, all) => all.indexOf(id) !== n)),
+];
+
+export function itemBlock(text, id) {
+  const lines = text.split('\n');
+  const item = rawItems(lines).find((i) => i.id === id);
+  return item ? lines.slice(item.start, item.last + 1).join('\n') : null;
+}
+
+// The plan slot reads an item's block at the pick and writes its plan minutes later. A rescope
+// Nick committed in between changes the hash, and the plan is dropped rather than written over it.
+export const blockHash = (text, id) =>
+  createHash('sha1')
+    .update(itemBlock(text, id) || '')
+    .digest('hex')
+    .slice(0, 12);
+
+export function countStatuses(items) {
+  const counts = {};
+  items.forEach((i) => (counts[i.status] = (counts[i.status] || 0) + 1));
+  return counts;
+}
+
+// ============ SCHEDULING ============
+
+// High-priority items first, then the rest, each in file order. An unlanded dependency of a
+// high item, direct or through others, counts as high itself: otherwise marking the last item
+// of a chain high would lift nothing, since the chain's head is what can start.
+export function pickOrder(items) {
+  const landed = new Set(items.filter((i) => UNBLOCKS.has(i.status)).map((i) => i.id));
+  const index = new Map(items.map((i) => [i.id, i]));
+  const high = new Set();
+  const lift = (id) => {
+    if (high.has(id) || landed.has(id) || !index.has(id)) return;
+    high.add(id);
+    index.get(id).dependsOn.forEach(lift);
+  };
+  items.filter((i) => i.high).forEach((i) => lift(i.id));
+  return [
+    ...items.filter((i) => high.has(i.id)),
+    ...items.filter((i) => !high.has(i.id)),
+  ];
+}
+
+// Resumes first: an in-progress item goes back to the slot whose worktree holds its work, and a
+// high priority never displaces it. Then a land retry in the slot's lane: finished, reviewed
+// work that only has to land, so it goes before anything new. Then, per free slot, the first
+// ready item in its lane, in pickOrder, whose dependencies landed.
+// A free slot with leftover work and no in-progress item gets nothing: starting a new item on
+// top of someone else's changes would mix them.
+// A plan slot takes the first needs-plan item in planLanes whose dependencies landed: it plans
+// against the code on auto/integration, where an unlanded dependency's files don't exist yet.
+// It builds nothing, so max, which counts builds, doesn't apply.
+export function assignSlots(
+  items,
+  {
+    slots,
+    planSlots = [],
+    planLanes = LANES.map((l) => l.id),
+    busy = [],
+    exclude = [],
+    dirty = [],
+    max = Infinity,
+  },
+) {
+  const landed = new Set(items.filter((i) => UNBLOCKS.has(i.status)).map((i) => i.id));
+  const ordered = pickOrder(items);
+  const taken = new Set(exclude);
+  const assignments = [];
+  const skippedDirty = [];
+  const brief = (i) => ({ id: i.id, title: i.title, lane: i.lane });
+  const retry = (i) => ({ landRetry: true, landAs: i.landAs || 'done' });
+  for (const slot of slots) {
+    if (busy.includes(slot) || assignments.length >= max) continue;
+    const resumed = items.find(
+      (i) => i.status === 'in-progress' && i.slot === slot && !taken.has(i.id),
+    );
+    if (resumed) {
+      taken.add(resumed.id);
+      assignments.push({
+        slot,
+        ...brief(resumed),
+        resumed: true,
+        ...(resumed.landingAgain ? retry(resumed) : {}),
+      });
+      continue;
+    }
+    if (dirty.includes(slot)) {
+      skippedDirty.push(slot);
+      continue;
+    }
+    const again = ordered.find(
+      (i) => i.lane === laneOf(slot) && i.status === 'land-retry' && !taken.has(i.id),
+    );
+    if (again) {
+      taken.add(again.id);
+      assignments.push({
+        slot,
+        ...brief(again),
+        resumed: false,
+        ...retry(again),
+        partialWork: again.partialWork,
+      });
+      continue;
+    }
+    const next = ordered.find(
+      (i) =>
+        i.lane === laneOf(slot) &&
+        i.status === 'ready' &&
+        !taken.has(i.id) &&
+        i.dependsOn.every((d) => landed.has(d)),
+    );
+    if (next) {
+      taken.add(next.id);
+      assignments.push({ slot, ...brief(next), resumed: false });
+    }
+  }
+  for (const slot of planSlots) {
+    if (busy.includes(slot)) continue;
+    const next = ordered.find(
+      (i) =>
+        i.status === 'needs-plan' &&
+        !i.planNote &&
+        planLanes.includes(i.lane) &&
+        !taken.has(i.id) &&
+        i.dependsOn.every((d) => landed.has(d)),
+    );
+    if (next) {
+      taken.add(next.id);
+      assignments.push({ slot, ...brief(next), resumed: false, plan: true });
+    }
+  }
+  const known = new Set(slots);
+  const orphaned = items
+    .filter((i) => i.status === 'in-progress' && !known.has(i.slot))
+    .map((i) => ({ id: i.id, slot: i.slot }));
+  const waiting = ordered
+    .filter(
+      (i) =>
+        i.status === 'ready' &&
+        !taken.has(i.id) &&
+        i.dependsOn.every((d) => landed.has(d)),
+    )
+    .map((i) => i.id);
+  return { assignments, skippedDirty, orphaned, waiting };
+}
+
+// ============ EDITING ============
+
+const oneLine = (s) =>
+  String(s)
+    .replace(/\s*\n\s*/g, ' ')
+    .trim();
+
+function renderField(name, value) {
+  if (Array.isArray(value))
+    return [`- ${name}:`, ...value.map((v) => `  - ${oneLine(v)}`)];
+  return [`- ${name}: ${oneLine(value)}`];
+}
+
+export function setField(text, id, name, value) {
+  const lines = text.split('\n');
+  const matches = rawItems(lines).filter((i) => i.id === id);
+  if (!matches.length) throw new Error(`no item ${id} in ${QUEUE_REL}`);
+  // The first of two would be a guess, and on 2026-10-29 it was the wrong one.
+  if (matches.length > 1) throw new Error(`two items share the id ${id} in ${QUEUE_REL}`);
+  const [item] = matches;
+  const rendered = renderField(name, value);
+  const at = lines.findIndex(
+    (l, n) => n > item.start && n <= item.last && l.startsWith(`- ${name}:`),
+  );
+  if (at === -1) {
+    lines.splice(item.last + 1, 0, ...rendered);
+  } else {
+    let end = at + 1;
+    while (end <= item.last && lines[end].startsWith('  ')) end++;
+    lines.splice(at, end - at, ...rendered);
+  }
+  return lines.join('\n');
+}
+
+export function removeField(text, id, name) {
+  const lines = text.split('\n');
+  const item = rawItems(lines).find((i) => i.id === id);
+  if (!item) throw new Error(`no item ${id} in ${QUEUE_REL}`);
+  const at = lines.findIndex(
+    (l, n) => n > item.start && n <= item.last && l.startsWith(`- ${name}:`),
+  );
+  if (at === -1) return text;
+  let end = at + 1;
+  while (end <= item.last && lines[end].startsWith('  ')) end++;
+  lines.splice(at, end - at);
+  return lines.join('\n');
+}
+
+function appendToSection(text, prefix, newLines) {
+  if (!newLines.length) return text;
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l.startsWith(`## ${prefix}`));
+  if (start === -1) throw new Error(`no "## ${prefix}" section in ${QUEUE_REL}`);
+  let end = lines.findIndex((l, n) => n > start && l.startsWith('## '));
+  if (end === -1) end = lines.length;
+  let last = end - 1;
+  while (last > start && lines[last].trim() === '') last--;
+  lines.splice(last + 1, 0, ...newLines);
+  return lines.join('\n');
+}
+
+function insertBlock(lines, at, block) {
+  const before = at > 0 && lines[at - 1].trim() !== '' ? [''] : [];
+  const after = at < lines.length && lines[at].trim() !== '' ? [''] : [];
+  lines.splice(at, 0, ...before, ...block, ...after);
+}
+
+// An id a plan names is taken even with no entry: features/28 reserved P58 and P59 for deferred
+// items, and a follow-up numbered from the entries alone took both (2026-11-10). So the next id
+// is past every mention, in the queue's prose and in `reserved` (planIds), entry or not.
+export const nextId = (sources, lane) => {
+  const { prefix } = laneById(lane);
+  return `${prefix}${String(highestMentioned(sources, prefix) + 1).padStart(2, '0')}`;
+};
+const highestMentioned = (sources, prefix) =>
+  Math.max(
+    0,
+    ...sources.flatMap((s) =>
+      [...s.matchAll(ID_MENTION)].filter((m) => m[1] === prefix).map((m) => Number(m[2])),
+    ),
+  );
+
+function addFollowUps(text, fromId, followUps, reserved = []) {
+  const added = [];
+  let after = fromId;
+  for (const up of followUps) {
+    const lines = text.split('\n');
+    const items = rawItems(lines);
+    const id = nextId([text, ...reserved], up.lane);
+    const block = [
+      `### ${id} · ${oneLine(up.title)}`,
+      '- Status: needs-plan',
+      `- Lane: ${up.lane}`,
+      `- Plan: (stage planning) proposed by ${fromId}: ${oneLine(up.why)}`,
+      `- Depends on: ${up.dependsOn && up.dependsOn.length ? up.dependsOn.join(', ') : '—'}`,
+      `- Scope: ${oneLine(up.scope)}`,
+      `- Done when: ${oneLine(up.doneWhen)}`,
+    ];
+    const anchor = items.find((i) => i.id === after);
+    const sameLane =
+      anchor && parseQueue(text).find((i) => i.id === after).lane === up.lane;
+    let at;
+    if (sameLane) {
+      at = anchor.end;
+    } else {
+      const heading = `## ${laneById(up.lane).heading}`;
+      const start = lines.findIndex((l) => l.startsWith(heading));
+      if (start === -1) throw new Error(`no "${heading}" section in ${QUEUE_REL}`);
+      at = lines.findIndex((l, n) => n > start && l.startsWith('## '));
+      if (at === -1) at = lines.length;
+      while (at > start + 1 && lines[at - 1].trim() === '') at--;
+    }
+    insertBlock(lines, at, block);
+    text = lines.join('\n');
+    added.push(id);
+    if (sameLane) after = id;
+  }
+  return { text, added };
+}
+
+const substitute = (value, vars) =>
+  typeof value === 'string'
+    ? value.replace(/\{(\w+)\}/g, (whole, k) => (k in vars ? vars[k] : whole))
+    : Array.isArray(value)
+      ? value.map((v) => substitute(v, vars))
+      : value && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.entries(value).map(([k, v]) => [k, substitute(v, vars)]),
+          )
+        : value;
+
+// spec: { id, status?, fields?: { Name: string | string[] }, removeFields?: [Name], forOwner?: [], waitingOnOwner?: [],
+// followUps?: [{ title, lane, why, scope, doneWhen, dependsOn }], expectBlock? }. "{name}" placeholders in any
+// string take vars (the landed sha, the wip branch).
+export function applySpec(text, rawSpec, vars = {}, reserved = []) {
+  const spec = substitute(rawSpec, vars);
+  const { id } = spec;
+  if (spec.expectBlock && blockHash(text, id) !== spec.expectBlock) {
+    throw Object.assign(
+      new Error(`${id}'s entry changed on ${TRUNK} since it was picked`),
+      {
+        stale: true,
+      },
+    );
+  }
+  if (spec.status) text = setField(text, id, 'Status', spec.status);
+  for (const name of spec.removeFields || []) text = removeField(text, id, name);
+  for (const [name, value] of Object.entries(spec.fields || {})) {
+    if (value !== null && value !== undefined && value !== '') {
+      text = setField(text, id, name, value);
+    }
+  }
+  const forOwner = (spec.forOwner || []).filter(Boolean);
+  if (forOwner.length) {
+    text = appendToSection(
+      text,
+      FOR_NICK,
+      forOwner.map((l) => `- ${id}: ${oneLine(l)}`),
+    );
+    text = setField(text, id, `For ${OWNER}`, `see ## ${FOR_NICK}`);
+  }
+  const waiting = (spec.waitingOnOwner || []).filter(Boolean);
+  text = appendToSection(
+    text,
+    WAITING,
+    waiting.map((l) => `- ${id}: ${oneLine(l)}`),
+  );
+  const ups = addFollowUps(text, id, spec.followUps || [], reserved);
+  return { text: ups.text, added: ups.added };
+}
+
+// ============ MERGING QUEUE.md ============
+//
+// git merges QUEUE.md line by line, so the run's status edit and Nick's edit to the next item,
+// or two lines appended at the end of For Nick, conflict although they don't touch each other.
+// Merged item by item and field by field instead, a change made on one side only is simply
+// taken. What both sides changed differently (the same field, an item added twice under one
+// id, a change against a deletion) is a real conflict, returned for Nick to settle.
+
+const blankTail = (ls) => {
+  let end = ls.length;
+  while (end > 0 && ls[end - 1].trim() === '') end--;
+  return end;
+};
+
+const uniqueKeys = (units) => {
+  const seen = new Map();
+  return units.map((u) => {
+    const n = (seen.get(u.key) || 0) + 1;
+    seen.set(u.key, n);
+    return n === 1 ? u : { ...u, key: `${u.key}#${n}` };
+  });
+};
+
+// Chunks in file order: the preamble, each "## " heading with the text under it, each item, and
+// each bullet of the two list sections, which both sides append to. A chunk remembers the blank
+// lines before it and what preceded it, so a merge writes the file back as each side wrote it.
+function queueChunks(text) {
+  const chunks = [];
+  let section = '';
+  let current = null;
+  const open = (key, kind, line) => {
+    current = { key, kind, lines: [line] };
+    chunks.push(current);
+  };
+  for (const line of text.split('\n')) {
+    const item = /^### (\S+) · /.exec(line);
+    if (line.startsWith('## ')) {
+      section = line.slice(3).trim();
+      open(`S:${section}`, 'S', line);
+    } else if (item) {
+      open(`I:${item[1]}`, 'I', line);
+    } else if (LIST_SECTIONS.has(section) && line.startsWith('- ')) {
+      open(`B:${section}:${line}`, 'B', line);
+    } else if (current) {
+      current.lines.push(line);
+    } else {
+      open('P', 'P', line);
+    }
+  }
+  let blanksBefore = 0;
+  const keyed = uniqueKeys(
+    chunks.map((c) => {
+      const end = blankTail(c.lines);
+      const chunk = {
+        key: c.key,
+        kind: c.kind,
+        id: c.kind === 'I' ? c.key.slice(2) : null,
+        text: c.lines.slice(0, end).join('\n'),
+        blanksBefore,
+      };
+      blanksBefore = c.lines.length - end;
+      return chunk;
+    }),
+  );
+  return keyed.map((c, n) => ({ ...c, after: n ? keyed[n - 1].key : null }));
+}
+
+// A chunk beside the neighbour it had keeps its own spacing; one that moved gets the file's usual
+// spacing: bullets on consecutive lines, a blank line around everything else. The file ends as
+// the trunk's copy does.
+const separator = (prev, c) =>
+  c.after === prev.key ? c.blanksBefore : c.kind === 'B' && prev.kind === 'B' ? 0 : 1;
+const renderChunks = (chunks, endOf) =>
+  chunks
+    .map((c, n) => (n === 0 ? '' : '\n'.repeat(separator(chunks[n - 1], c) + 1)) + c.text)
+    .join('') + '\n'.repeat(endOf.split('\n').length - blankTail(endOf.split('\n')));
+
+function fieldUnits(text) {
+  const units = [];
+  text.split('\n').forEach((line, n) => {
+    const field = n === 0 ? null : /^- ([A-Z][\w ]*?):/.exec(line);
+    if (n === 0) units.push({ key: 'heading', lines: [line] });
+    else if (field) units.push({ key: `F:${field[1]}`, lines: [line] });
+    else units[units.length - 1].lines.push(line);
+  });
+  return uniqueKeys(units.map((u) => ({ key: u.key, text: u.lines.join('\n') })));
+}
+
+const clip = (s) =>
+  s === undefined ? '(absent)' : s.length > 400 ? `${s.slice(0, 400)}…` : s;
+
+// Three-way merge of keyed units, in the trunk's order: file order is pick order, Nick moves
+// items to reprioritize, and the run never moves one. A unit only the run added goes after its
+// nearest predecessor on the run's side. mergeBoth settles a unit both sides changed.
+function mergeOrdered(base, ours, theirs, mergeBoth, describe, conflicts) {
+  const B = new Map(base.map((u) => [u.key, u]));
+  const O = new Map(ours.map((u) => [u.key, u]));
+  const T = new Map(theirs.map((u) => [u.key, u]));
+  const result = [];
+  for (const t of theirs) {
+    const o = O.get(t.key);
+    const b = B.get(t.key);
+    if (!o) {
+      if (b && t.text !== b.text) {
+        conflicts.push({
+          where: describe(t),
+          why: `deleted by the run, changed on ${TRUNK}`,
+          base: clip(b.text),
+          run: '(deleted)',
+          trunk: clip(t.text),
+        });
+      } else if (!b) {
+        result.push(t);
+      }
+      continue;
+    }
+    if (o.text === t.text || (b && t.text === b.text)) result.push(o);
+    else if (b && o.text === b.text) result.push(t);
+    else result.push(mergeBoth(b, o, t));
+  }
+  ours.forEach((o, n) => {
+    if (T.has(o.key)) return;
+    const b = B.get(o.key);
+    if (b) {
+      if (o.text !== b.text) {
+        conflicts.push({
+          where: describe(o),
+          why: `changed by the run, deleted on ${TRUNK}`,
+          base: clip(b.text),
+          run: clip(o.text),
+          trunk: '(deleted)',
+        });
+      }
+      return;
+    }
+    let at = 0;
+    for (let k = n - 1; k >= 0; k--) {
+      const i = result.findIndex((r) => r.key === ours[k].key);
+      if (i !== -1) {
+        at = i + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, o);
+  });
+  return result;
+}
+
+export function mergeQueueText(base, ours, theirs) {
+  const conflicts = [];
+  const resolved = [];
+  const versions = { base, [INTEGRATION_BRANCH]: ours, [TRUNK]: theirs };
+  for (const [name, text] of Object.entries(versions)) {
+    for (const id of duplicateIds(parseQueue(text))) {
+      conflicts.push({
+        where: id,
+        why: `two items share this id on ${name}`,
+      });
+    }
+  }
+  if (conflicts.length) return { text: null, conflicts, resolved };
+
+  const describeChunk = (c) =>
+    c.kind === 'I'
+      ? c.id
+      : c.kind === 'B'
+        ? `a "${c.key.split(':')[1]}" line: ${c.text.slice(0, 80)}`
+        : c.kind === 'S'
+          ? `the "${c.key.slice(2)}" section's text`
+          : 'the preamble';
+  const bothChanged = (where, b, o, t) =>
+    conflicts.push({
+      where,
+      why: b ? 'changed differently on both sides' : 'added on both sides',
+      base: clip(b && b.text),
+      run: clip(o.text),
+      trunk: clip(t.text),
+    });
+  const mergeBoth = (b, o, t) => {
+    if (o.kind !== 'I' || !b) {
+      bothChanged(describeChunk(o), b, o, t);
+      return o;
+    }
+    const fieldName = (f) =>
+      `${o.id} · ${f.key === 'heading' ? 'heading' : f.key.slice(2)}`;
+    const before = conflicts.length;
+    const fields = mergeOrdered(
+      fieldUnits(b.text),
+      fieldUnits(o.text),
+      fieldUnits(t.text),
+      (fb, fo, ft) => {
+        bothChanged(fieldName(fo), fb, fo, ft);
+        return fo;
+      },
+      fieldName,
+      conflicts,
+    );
+    if (conflicts.length === before)
+      resolved.push(`${o.id}: both sides edited it, different fields`);
+    return { ...o, text: fields.map((f) => f.text).join('\n') };
+  };
+  const merged = mergeOrdered(
+    queueChunks(base),
+    queueChunks(ours),
+    queueChunks(theirs),
+    mergeBoth,
+    describeChunk,
+    conflicts,
+  );
+  return conflicts.length
+    ? { text: null, conflicts, resolved }
+    : { text: renderChunks(merged, theirs), conflicts, resolved };
+}
+
+// ============ GIT ============
+
+const git = (cwd, args) =>
+  execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+  }).trimEnd();
+
+function tryGit(cwd, args) {
+  try {
+    return { ok: true, out: git(cwd, args) };
+  } catch (e) {
+    return {
+      ok: false,
+      out: String(e.stdout || ''),
+      err: String(e.stderr || e.message).trim(),
+    };
+  }
+}
+
+const isAncestor = (cwd, a, b) => tryGit(cwd, ['merge-base', '--is-ancestor', a, b]).ok;
+const lines = (s) => s.split('\n').filter(Boolean);
+
+function assertClean(cwd, what) {
+  const dirty = git(cwd, ['status', '--porcelain']);
+  if (dirty)
+    throw new Error(`${what} has uncommitted changes: ${lines(dirty).join(', ')}`);
+}
+
+const readQueueFile = (repo) => readFileSync(`${repo}/${QUEUE_REL}`, 'utf8');
+
+// Every plan document's text, for the ids it names (addFollowUps).
+export const planIds = (repo) =>
+  readdirSync(`${repo}/${PLAN_DIR_REL}`, { recursive: true })
+    .filter((f) => String(f).endsWith('.md'))
+    .map((f) => readFileSync(`${repo}/${PLAN_DIR_REL}${f}`, 'utf8'));
+const writeQueueFile = (repo, text) => writeFileSync(`${repo}/${QUEUE_REL}`, text);
+
+// Marks the runner's status commits structurally. Nick writes "queue: …" subjects on the trunk
+// too (edf1cc5 "queue: drop stale stop notes; A03a ready; …" rewrote item plans), so the
+// subject alone can't tell his edits from the runner's.
+export const RUNNER_TRAILER = 'Queue-Runner: queue-tool';
+
+function commitQueue(repo, subject, trailers) {
+  git(repo, ['add', QUEUE_REL]);
+  if (tryGit(repo, ['diff', '--cached', '--quiet']).ok) return null;
+  git(repo, ['commit', '-m', subject, '-m', [...trailers, RUNNER_TRAILER].join('\n')]);
+  return git(repo, ['rev-parse', '--short', 'HEAD']);
+}
+
+// Changes verify can see. Under plan/ that is references/, which
+// outcome-instruments.parity.test.ts reads, and constitution.md, whose bundle figure
+// bundle-budget.test.ts pins, and features/32's proposal.json, which
+// expense-type.parity.test.ts compares the catalog with; the rest (the queue, plans, PROGRESS notes) is prose no test
+// opens, and queue-tool.test.mjs fails if code starts reading it. Exempting it keeps a
+// stage-planning commit on the trunk from re-verifying every item in flight.
+export const affectsVerify = (files) =>
+  files.filter(
+    (f) =>
+      !f.startsWith(VERIFY_EXEMPT) ||
+      VERIFIED_PLAN_DIRS.some((d) => f.startsWith(d)) ||
+      VERIFIED_PLAN_FILES.includes(f),
+  );
+
+// Commits are separated by \x1e and fields by \x1f, so a body can hold anything.
+function commitsIn(cwd, range, paths = [], options = []) {
+  const out = git(cwd, [
+    'log',
+    '--no-merges',
+    ...options,
+    '--format=%H%x1f%h%x1f%ct%x1f%s%x1f%B%x1e',
+    range,
+    ...(paths.length ? ['--', ...paths] : []),
+  ]);
+  return out
+    .split('\x1e')
+    .map((c) => c.replace(/^\n/, ''))
+    .filter(Boolean)
+    .map((c) => {
+      const [sha, short, time, subject, body] = c.split('\x1f');
+      return { sha, short, time: Number(time), subject, body };
+    });
+}
+
+// The runner's own commits: status edits, which carry the trailer, and item commits, whose body
+// has "Queue item <id>.". Runs before the trailer used "queue: …" subjects with free-form
+// endings that only a pattern can tell from Nick's, so the pattern is trusted only for commits
+// older than the first trailered one.
+const ITEM_MARKER = /^Queue item \S+\.$/m;
+export const isRunnerCommit = (c, legacyBefore = Infinity) =>
+  /^Queue-Runner: /m.test(c.body) ||
+  ITEM_MARKER.test(c.body) ||
+  (c.time < legacyBefore && LEGACY_RUNNER_SUBJECT.test(c.subject));
+
+function legacyCutoff(repo) {
+  const times = lines(
+    git(repo, ['log', '--all', '--format=%ct', '--grep=^Queue-Runner: ']),
+  );
+  return times.length ? Number(times[times.length - 1]) : Infinity;
+}
+
+// Every status write merges the trunk first, as a pick does, so the run's edit lands on top of a
+// newer one of Nick's (his answer under Waiting on Nick, a rescope's last line). A conflict
+// confined to QUEUE.md is merged item by item; anything that leaves is Nick's to settle, and the
+// merge is aborted so auto/integration stays as it was.
+function mergeTrunk(repo, trailers = []) {
+  const merge = tryGit(repo, ['merge', '--no-edit', TRUNK]);
+  if (merge.ok) return { ok: true, resolved: [] };
+  const files = lines(tryGit(repo, ['diff', '--name-only', '--diff-filter=U']).out);
+  let queue = [];
+  // Anything that throws in here still aborts the merge below: a merge left in progress would
+  // fail every later status write on a dirty tree.
+  try {
+    if (files.length === 1 && files[0] === QUEUE_REL) {
+      // Untrimmed, unlike git(): the merge keeps the file's own ending.
+      const stage = (n) => {
+        try {
+          return execFileSync('git', ['-C', repo, 'show', `:${n}:${QUEUE_REL}`], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            maxBuffer: 64 * 1024 * 1024,
+          });
+        } catch {
+          return null;
+        }
+      };
+      const stages = [1, 2, 3].map(stage);
+      if (stages.every((x) => x !== null)) {
+        const m = mergeQueueText(...stages);
+        if (!m.conflicts.length) {
+          writeQueueFile(repo, m.text);
+          git(repo, ['add', QUEUE_REL]);
+          const how = m.resolved.length ? `; ${m.resolved.join('; ')}` : '';
+          git(repo, [
+            'commit',
+            '-m',
+            `Merge ${TRUNK} into ${INTEGRATION_BRANCH}`,
+            '-m',
+            `${QUEUE_REL} merged item by item, each side's changes taken${how}.`,
+            '-m',
+            [...trailers, RUNNER_TRAILER].join('\n'),
+          ]);
+          return { ok: true, resolved: [`${QUEUE_REL} merged item by item${how}`] };
+        }
+        queue = m.conflicts;
+      }
+    }
+  } catch (e) {
+    queue = [
+      {
+        where: QUEUE_REL,
+        why: `the item-by-item merge failed: ${String(e.message || e)}`,
+      },
+    ];
+  }
+  tryGit(repo, ['merge', '--abort']);
+  return {
+    ok: false,
+    problem: `${TRUNK} does not merge into auto/integration: ${files.join(', ') || merge.err.split('\n')[0]}`,
+    conflict: { files, queue },
+  };
+}
+
+const itemMarker = (id) =>
+  new RegExp(`^Queue item ${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.$`, 'm');
+
+// The item's "in progress" commit marks the queue and plans it was picked against. Anchoring on
+// a commit rather than a sha held in memory makes a resumed item compare against its original
+// pick, not this run's.
+function inProgressAnchor(repo, id) {
+  const prefix = `queue: ${id} in progress`;
+  const out = git(repo, ['log', '--format=%H%x1f%s', '-F', `--grep=${prefix}`, 'HEAD']);
+  const hit = lines(out)
+    .map((l) => l.split('\x1f'))
+    .find(([, subject]) => subject === prefix || subject.startsWith(`${prefix} (`));
+  return hit ? hit[0] : null;
+}
+
+function landedCommit(repo, id, anchor) {
+  const marker = itemMarker(id);
+  return commitsIn(repo, `${anchor}..HEAD`).find((c) => marker.test(c.body)) || null;
+}
+
+// ============ COMMANDS ============
+
+const list = (v) =>
+  v
+    ? String(v)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+function cmdRead(o) {
+  const items = parseQueue(readQueueFile(o.repo));
+  return { ok: true, items, counts: countStatuses(items) };
+}
+
+// For an item added by hand (/review-plans, stage planning): the same rule as a follow-up, over
+// this checkout's queue and plans and auto/integration's queue, which a run may have added to.
+function cmdNextId(o) {
+  if (!laneById(o.lane))
+    throw new Error(`--lane ${LANES.map((l) => l.id).join('|')} is required`);
+  const integration = tryGit(o.repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
+  const sources = [readQueueFile(o.repo), ...planIds(o.repo)];
+  if (integration.ok) sources.push(integration.out);
+  return { ok: true, id: nextId(sources, o.lane) };
+}
+
+// The plan slot reads a detached checkout of auto/integration, refreshed at each plan pick, so a
+// file a planner leaves behind never dirties the worktree every status write needs clean.
+function refreshPlanTree(repo, dir) {
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  if (!existsSync(dir)) {
+    git(repo, ['worktree', 'prune']);
+    git(repo, ['worktree', 'add', '--detach', dir, head]);
+    return;
+  }
+  if (!tryGit(dir, ['rev-parse', '--is-inside-work-tree']).ok) {
+    throw new Error(`${dir} exists but is not a git worktree`);
+  }
+  git(dir, ['checkout', '-q', '--force', '--detach', head]);
+  git(dir, ['clean', '-fdq']);
+}
+
+function cmdPick(o, trailers) {
+  const repo = o.repo;
+  assertClean(repo, 'auto/integration');
+  // Nick edits plans and answers on the trunk while a run is going; a pick never reads a stale one.
+  // One that can't merge starts nothing and hands Nick the conflict.
+  const merged = mergeTrunk(repo, trailers);
+  if (!merged.ok) {
+    return { ok: false, problem: merged.problem, trunkConflict: merged.conflict };
+  }
+  // Before the reconcile, whose status edit would land on whichever of the two came first.
+  const dupes = duplicateIds(parseQueue(readQueueFile(repo)));
+  if (dupes.length) {
+    return {
+      ok: false,
+      problem: `two items share an id in ${QUEUE_REL}: ${dupes.join(', ')}; renumber one on ${TRUNK}`,
+    };
+  }
+  const uncommittedPlanFiles = o['project-checkout']
+    ? lines(
+        git(o['project-checkout'], ['status', '--porcelain', '--', PLAN_DIR_REL]),
+      ).map((l) => l.slice(3))
+    : [];
+
+  // An item can land and lose its status edit (an agent dying between the two, a killed run).
+  // Left in-progress, the next pick would "resume" work that is already on auto/integration.
+  const reconciled = [];
+  for (const item of parseQueue(readQueueFile(repo))) {
+    if (item.status !== 'in-progress') continue;
+    const anchor = inProgressAnchor(repo, item.id);
+    const landed = anchor && landedCommit(repo, item.id, anchor);
+    if (!landed) continue;
+    let text = setField(readQueueFile(repo), item.id, 'Status', `done ${landed.short}`);
+    text = setField(
+      text,
+      item.id,
+      'Note',
+      `landed as ${landed.short}, but the run stopped before recording its outcome: Decisions, Unmet and For ${OWNER} lines from that run are missing (see the commit and the item's PROGRESS.md)`,
+    );
+    writeQueueFile(repo, text);
+    commitQueue(repo, `queue: ${item.id} done ${landed.short} (reconciled)`, trailers);
+    reconciled.push({ id: item.id, sha: landed.short });
+  }
+
+  const stop = Boolean(o['stop-file'] && existsSync(o['stop-file']));
+  const slots = list(o.slots);
+  const busy = list(o.busy);
+  const dirty = [];
+  const dirtyWhy = {};
+  for (const slot of slots) {
+    if (busy.includes(slot)) continue;
+    const dir = `${o.auto}/${slot}`;
+    if (!existsSync(dir)) {
+      dirty.push(slot);
+      dirtyWhy[slot] = 'worktree missing';
+      continue;
+    }
+    const changes = git(dir, ['status', '--porcelain']);
+    const ahead = Number(
+      git(dir, ['rev-list', '--count', `${INTEGRATION_BRANCH}..HEAD`]),
+    );
+    if (changes || ahead) {
+      dirty.push(slot);
+      dirtyWhy[slot] = changes
+        ? `uncommitted changes: ${lines(changes).slice(0, 5).join(', ')}`
+        : `${ahead} commit(s) auto/integration lacks`;
+    }
+  }
+  const queueText = readQueueFile(repo);
+  const items = parseQueue(queueText);
+  const plan = assignSlots(items, {
+    slots,
+    planSlots: list(o['plan-slots']),
+    planLanes: o['plan-lanes'] ? list(o['plan-lanes']) : undefined,
+    busy,
+    exclude: list(o.exclude),
+    dirty,
+    max: o.max === undefined ? Infinity : Number(o.max),
+  });
+  let assignments = stop ? [] : plan.assignments;
+  // Each plan slot reads its own checkout, `<plan-root>/<slot>`, reset only when that slot is
+  // handed an item: a planner still busy in another plan slot keeps its tree. A broken checkout
+  // idles its own plan slot, never the builds or the other planners picked beside it.
+  let planTreeProblem = '';
+  if (o['plan-root']) {
+    const broken = new Set();
+    for (const a of assignments.filter((x) => x.plan)) {
+      try {
+        refreshPlanTree(repo, `${o['plan-root']}/${a.slot}`);
+      } catch (e) {
+        broken.add(a.slot);
+        planTreeProblem ||= `${a.slot}: ${String(e.message || e).split('\n')[0]}`;
+      }
+    }
+    assignments = assignments.filter((a) => !broken.has(a.slot));
+  }
+  for (const a of assignments.filter((x) => x.plan)) {
+    a.blockHash = blockHash(queueText, a.id);
+  }
+  // A land retry's slot gets the parked work back before its status says so. One that can't
+  // goes to needs-review, so the next pick doesn't try the same restore again.
+  const landRetryProblems = [];
+  for (const a of assignments.filter((x) => x.landRetry && !x.resumed)) {
+    try {
+      restoreParked(`${o.auto}/${a.slot}`, a.id, a.partialWork);
+    } catch (e) {
+      const why = String(e.message || e).split('\n')[0];
+      writeQueueFile(
+        repo,
+        setField(
+          readQueueFile(repo),
+          a.id,
+          'Status',
+          `needs-review: its land retry could not restore its work (${why})`,
+        ),
+      );
+      commitQueue(repo, `queue: ${a.id} needs-review`, trailers);
+      landRetryProblems.push({ id: a.id, why });
+      a.dropped = true;
+    }
+  }
+  assignments = assignments.filter((a) => !a.dropped);
+  for (const a of assignments) delete a.partialWork;
+  for (const a of assignments.filter((x) => !x.resumed && !x.plan)) {
+    writeQueueFile(
+      repo,
+      setField(
+        readQueueFile(repo),
+        a.id,
+        'Status',
+        `in-progress (${a.slot})${a.landRetry ? ` ${LANDING_AGAIN}` : ''}`,
+      ),
+    );
+    // A retry's own subject keeps the item's original "in progress" commit as the anchor
+    // plan-changes reads from, so a rescope while it sat parked still parks it.
+    a.commit = commitQueue(
+      repo,
+      a.landRetry
+        ? `queue: ${a.id} ${LANDING_AGAIN} (${a.slot})`
+        : `queue: ${a.id} in progress (${a.slot})`,
+      trailers,
+    );
+  }
+  return {
+    ok: true,
+    stop,
+    assignments,
+    // The agent relaying this answer runs on a small model: the script checks the list it
+    // copied against this count, so a dropped assignment stops the run instead of idling a slot.
+    assigned: assignments.length,
+    reconciled,
+    orphaned: plan.orphaned,
+    dirtySlots: plan.skippedDirty.map((slot) => ({ slot, why: dirtyWhy[slot] })),
+    waiting: plan.waiting,
+    malformed: lintQueue(queueText),
+    ...(landRetryProblems.length ? { landRetryProblems } : {}),
+    uncommittedPlanFiles,
+    mergedTrunk: merged.resolved,
+    ...(planTreeProblem ? { planTreeProblem } : {}),
+  };
+}
+
+// A land retry's work comes back as it was parked: the item commit on its old base, which
+// prepare-land rebases and verifies like any other. Work parked before it was committed (an
+// agent that died preparing) comes back uncommitted, for prepare-land's commit step.
+export function restoreParked(slotDir, id, partialWork) {
+  const branch = (/^(wip\/\S+)/.exec(partialWork || '') || [])[1];
+  if (!branch)
+    throw new Error(`Partial work names no wip branch ("${partialWork || ''}")`);
+  if (!tryGit(slotDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).ok) {
+    throw new Error(`${branch} does not exist`);
+  }
+  assertClean(slotDir, 'the slot');
+  git(slotDir, ['reset', '-q', '--hard', branch]);
+  const marker = itemMarker(id);
+  const commits = commitsIn(slotDir, `${INTEGRATION_BRANCH}..HEAD`);
+  const itemCommit = commits.find((c) => marker.test(c.body));
+  if (!itemCommit) {
+    git(slotDir, [
+      'reset',
+      '-q',
+      '--soft',
+      git(slotDir, ['merge-base', 'HEAD', INTEGRATION_BRANCH]),
+    ]);
+    return { branch, committed: false };
+  }
+  // A park on top of the item commit saves leftovers as `wip: <id> (parked)`; folded in, the
+  // slot holds one item commit, as a landing expects.
+  if (commits[0].sha !== itemCommit.sha) {
+    git(slotDir, ['reset', '-q', '--soft', itemCommit.sha]);
+    git(slotDir, ['commit', '-q', '--amend', '--no-edit', '--no-verify']);
+  }
+  return { branch, committed: true };
+}
+
+// Only the commands that take a spec touch stdin: reading it when nothing is piped in would
+// block on a shell that leaves stdin open.
+function readSpec(readStdin) {
+  const raw = readStdin();
+  if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
+  return JSON.parse(raw);
+}
+
+const parseVars = (pairs) =>
+  Object.fromEntries(
+    pairs.map((p) => {
+      const at = p.indexOf('=');
+      return [p.slice(0, at), p.slice(at + 1)];
+    }),
+  );
+
+// A trunk that won't merge doesn't stop a status write: the item's outcome is recorded on
+// auto/integration, and the next pick, which can't merge either, stops the run for Nick.
+function cmdApply(o, trailers, readStdin) {
+  const spec = readSpec(readStdin);
+  assertClean(o.repo, 'auto/integration');
+  return writeStatus(o.repo, spec, parseVars(o.var || []), trailers);
+}
+
+function writeStatus(repo, spec, vars, trailers) {
+  const merged = mergeTrunk(repo, trailers);
+  // A plan was drafted against the entry at the pick. Unless the trunk merged, a rescope there can't
+  // be seen, so the plan isn't written; a status write goes ahead either way.
+  if (spec.expectBlock && !merged.ok) {
+    return {
+      ok: false,
+      stale: true,
+      problem: `${TRUNK} did not merge, so ${spec.id}'s entry can't be checked against it`,
+    };
+  }
+  let edit;
+  try {
+    edit = applySpec(readQueueFile(repo), spec, vars, planIds(repo));
+  } catch (e) {
+    if (e.stale) return { ok: false, stale: true, problem: e.message };
+    throw e;
+  }
+  const { text, added } = edit;
+  writeQueueFile(repo, text);
+  const commit = commitQueue(
+    repo,
+    substitute(spec.subject || `queue: ${spec.id}`, vars),
+    trailers,
+  );
+  return {
+    ok: true,
+    commit,
+    added,
+    ...(merged.ok ? {} : { trunkNotMerged: merged.problem }),
+  };
+}
+
+// Untracked files that must never reach a wip commit. .env and *.key are ignored already, so
+// this catches what .gitignore doesn't name.
+const SECRET_FILE =
+  /(^|\/)(\.env(\.(?!example$|sample$|test$)[\w.-]+)?|credentials(\.json)?|[^/]+\.(pem|p8|p12|jks|keystore|key))$/i;
+
+function moveOut(from, to) {
+  mkdirSync(dirname(to), { recursive: true });
+  try {
+    renameSync(from, to);
+  } catch {
+    cpSync(from, to);
+    rmSync(from);
+  }
+}
+
+// Under the lock: save everything the slot holds that auto/integration lacks to a wip branch,
+// reset the slot, and record the item's status, in one process. This was an agent following
+// five git steps, and it stopped four runs: the permission classifier refused its
+// `reset --hard` twice (2026-10-30, 2026-11-05) and the agent died twice, each leaving
+// QUEUE.md saying in-progress over a slot nobody could trust.
+// The work is committed on the slot branch and the wip branch is made to point at it, so the
+// worktree never sits on a wip branch for a stopped run to be found on.
+function cmdPark(o, trailers, readStdin) {
+  const spec = readSpec(readStdin);
+  const { repo, branch } = o;
+  const slotDir = o['slot-dir'];
+  if (!slotDir || !branch) throw new Error('--slot-dir and --branch are required');
+  // Whatever would stop the status write stops the park before the slot changes: an item left
+  // in-progress over its own work resumes on the next run, and a reset slot under it doesn't.
+  assertClean(repo, 'auto/integration');
+  applySpec(readQueueFile(repo), spec, { wip: 'wip/check' });
+
+  const gitDir = git(slotDir, ['rev-parse', '--absolute-git-dir']);
+  if (existsSync(`${gitDir}/rebase-merge`) || existsSync(`${gitDir}/rebase-apply`)) {
+    git(slotDir, ['rebase', '--abort']);
+  }
+  if (existsSync(`${gitDir}/MERGE_HEAD`)) git(slotDir, ['merge', '--abort']);
+  const checkedOut = tryGit(slotDir, ['symbolic-ref', '--short', 'HEAD']).out;
+  if (checkedOut !== branch) {
+    throw new Error(`${slotDir} is on ${checkedOut || 'a detached HEAD'}, not ${branch}`);
+  }
+
+  const secrets = lines(
+    git(slotDir, ['ls-files', '--others', '--exclude-standard']),
+  ).filter((f) => SECRET_FILE.test(f));
+  if (secrets.length && !o.auto) {
+    throw new Error(
+      `untracked files that look secret (${secrets.join(', ')}) and no --auto to move them to`,
+    );
+  }
+  const quarantined = secrets.map((f) => {
+    const to = `${o.auto}/quarantine/${spec.id}/${f}`;
+    moveOut(`${slotDir}/${f}`, to);
+    return to;
+  });
+
+  let saved = 'nothing to save';
+  const dirty = git(slotDir, ['status', '--porcelain']);
+  const ahead = Number(
+    git(slotDir, ['rev-list', '--count', `${INTEGRATION_BRANCH}..HEAD`]),
+  );
+  if (dirty || ahead) {
+    if (dirty) {
+      git(slotDir, ['add', '-A']);
+      // Parked work is often red, which is why it is parked: no hook gets to refuse the save.
+      git(slotDir, [
+        'commit',
+        '--no-verify',
+        '-m',
+        `wip: ${spec.id} (parked)`,
+        ...(trailers.length ? ['-m', trailers.join('\n')] : []),
+      ]);
+    }
+    const sha = git(slotDir, ['rev-parse', 'HEAD']);
+    // Never onto a wip branch an earlier park left: that one holds work too.
+    const taken = (name) =>
+      tryGit(slotDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`]).ok;
+    let name = `wip/${spec.id}`;
+    for (let n = 2; taken(name); n++) name = `wip/${spec.id}-${n}`;
+    git(slotDir, ['branch', name, sha]);
+    if (git(slotDir, ['rev-parse', name]) !== sha) {
+      throw new Error(
+        `${name} does not hold ${sha.slice(0, 7)}; ${branch} was not reset`,
+      );
+    }
+    saved = name;
+  }
+  assertClean(slotDir, branch);
+  git(slotDir, ['reset', '-q', '--hard', INTEGRATION_BRANCH]);
+  const record = rebaseRecordPath(slotDir);
+  if (existsSync(record)) rmSync(record);
+
+  const where = { saved, ...(quarantined.length ? { quarantined } : {}) };
+  try {
+    const written = writeStatus(
+      repo,
+      spec,
+      { wip: saved === 'nothing to save' ? 'none (nothing to save)' : saved },
+      trailers,
+    );
+    return { ...written, ...where };
+  } catch (e) {
+    return {
+      ok: false,
+      ...where,
+      problem: `${branch} is reset and its work is on ${saved}, but the status write failed: ${String(e.message || e).trim()}`,
+    };
+  }
+}
+
+// The deterministic half of "did Nick change this item's plan since it was picked?": commits on
+// the trunk since the pick, minus the runner's own, that touch the item's queue block or its plan
+// files. Whether a plan-file commit touches this item's section needs reading, so those are
+// listed for the agent to judge rather than counted as changes.
+function planChanges(repo, id) {
+  const anchor = inProgressAnchor(repo, id);
+  if (!anchor)
+    return { ok: false, problem: `no "queue: ${id} in progress" commit on HEAD` };
+  const picked = git(repo, ['merge-base', anchor, TRUNK]);
+  const item = parseQueue(git(repo, ['show', `${TRUNK}:${QUEUE_REL}`])).find(
+    (i) => i.id === id,
+  );
+  if (!item) return { ok: false, problem: `${id} is not in ${QUEUE_REL} on ${TRUNK}` };
+  const paths = [QUEUE_REL, ...item.planFiles];
+  const cutoff = legacyCutoff(repo);
+  const commits = commitsIn(repo, `${picked}..${TRUNK}`, paths).filter(
+    (c) => !isRunnerCommit(c, cutoff),
+  );
+  const blockCommits = [];
+  const planFileCommits = [];
+  for (const c of commits) {
+    const files = lines(
+      git(repo, [
+        'diff-tree',
+        '--no-commit-id',
+        '--name-only',
+        '-r',
+        c.sha,
+        '--',
+        ...paths,
+      ]),
+    );
+    if (files.includes(QUEUE_REL)) {
+      const before = tryGit(repo, ['show', `${c.sha}^:${QUEUE_REL}`]);
+      const after = git(repo, ['show', `${c.sha}:${QUEUE_REL}`]);
+      if (itemBlock(before.ok ? before.out : '', id) !== itemBlock(after, id)) {
+        blockCommits.push({ sha: c.short, subject: c.subject });
+      }
+    }
+    const planFiles = files.filter((f) => f !== QUEUE_REL);
+    if (planFiles.length) {
+      planFileCommits.push({ sha: c.short, subject: c.subject, files: planFiles });
+    }
+  }
+  return {
+    ok: true,
+    picked: picked.slice(0, 7),
+    planFiles: item.planFiles,
+    blockChanged: blockCommits.length > 0,
+    blockCommits,
+    planFileCommits,
+  };
+}
+
+const cmdPlanChanges = (o) => planChanges(o.repo, o.id);
+
+function slotOnBranch(slotDir, branch) {
+  const checkedOut = tryGit(slotDir, ['symbolic-ref', '--short', 'HEAD']).out;
+  if (checkedOut !== branch) {
+    throw new Error(`${slotDir} is on ${checkedOut || 'a detached HEAD'}, not ${branch}`);
+  }
+  assertClean(slotDir, branch);
+}
+
+const hasItemCommit = (cwd, range, id) =>
+  commitsIn(cwd, range).some((c) => itemMarker(id).test(c.body));
+
+// Outside the lock: rebase the slot's committed item onto auto/integration and say whether
+// verify has to run again. The base is read here, before the rebase. A shell variable doesn't
+// survive between an agent's Bash calls, and a base recomputed after the rebase is the new head,
+// which would skip verify over another slot's code.
+// rebase leaves what it found for land to check, so an agent that skips the verify it asked for
+// can't land: the record says verify was needed, and land wants --verify-passed.
+const rebaseRecordPath = (slotDir) =>
+  `${git(slotDir, ['rev-parse', '--absolute-git-dir'])}/silkie-rebase.json`;
+function readRebaseRecord(slotDir) {
+  try {
+    return JSON.parse(readFileSync(rebaseRecordPath(slotDir), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function cmdRebase(o) {
+  const before = readRebaseRecord(o['slot-dir']);
+  const result = rebaseSlot(o);
+  // A conflict resolved by hand since the last call leaves the slot already on `onto`, which
+  // reads as "nothing moved". What that call found still holds: verify has to see the result.
+  if (result.ok && before && before.onto === result.onto && before.needsVerify) {
+    result.needsVerify = true;
+  }
+  const path = rebaseRecordPath(o['slot-dir']);
+  if (result.ok && (result.conflict !== 'files' || result.kept)) {
+    writeFileSync(
+      path,
+      JSON.stringify({ onto: result.onto, needsVerify: result.needsVerify }),
+    );
+  } else if (existsSync(path)) {
+    rmSync(path);
+  }
+  return result;
+}
+
+function rebaseSlot(o) {
+  const { branch, id } = o;
+  const slotDir = o['slot-dir'];
+  slotOnBranch(slotDir, branch);
+  if (!hasItemCommit(slotDir, `${INTEGRATION_BRANCH}..${branch}`, id)) {
+    return {
+      ok: false,
+      problem: `no "Queue item ${id}." commit on ${branch} that auto/integration lacks: commit the item first`,
+    };
+  }
+  const base = git(slotDir, ['merge-base', branch, INTEGRATION_BRANCH]);
+  const onto = git(slotDir, ['rev-parse', INTEGRATION_BRANCH]);
+  if (base === onto) {
+    return { ok: true, rebased: false, base, onto, changedUnder: [], needsVerify: false };
+  }
+  const changedUnder = affectsVerify(
+    lines(git(slotDir, ['diff', '--name-only', base, onto])),
+  );
+  const rebase = tryGit(slotDir, ['rebase', onto]);
+  if (!rebase.ok) {
+    const conflicts = lines(
+      tryGit(slotDir, ['diff', '--name-only', '--diff-filter=U']).out,
+    );
+    if (conflicts.length === 1 && conflicts[0] === 'package-lock.json') {
+      // Left in progress for the agent, whose npm install re-resolves this item's package.json.
+      return {
+        ok: true,
+        rebased: false,
+        conflict: 'lockfile',
+        base,
+        onto,
+        changedUnder,
+        needsVerify: true,
+      };
+    }
+    // --keep-conflict leaves it in progress for the agent that resolves it, as the lockfile's is.
+    const kept = Boolean(o['keep-conflict']);
+    if (!kept) tryGit(slotDir, ['rebase', '--abort']);
+    return {
+      ok: true,
+      rebased: false,
+      conflict: 'files',
+      ...(kept ? { kept } : {}),
+      files: conflicts,
+      base,
+      onto,
+      changedUnder,
+      needsVerify: true,
+    };
+  }
+  return {
+    ok: true,
+    rebased: true,
+    base,
+    onto,
+    changedUnder: changedUnder.slice(0, 20),
+    needsVerify: changedUnder.length > 0,
+  };
+}
+
+// Under the lock: check the plan again, fast-forward auto/integration to the slot, and record the
+// outcome, all in one process, so no dead agent can fall between landing and saying so.
+// prepare-land's plan check ran outside the lock, minutes earlier; a rescope Nick committed
+// since then must not land. The slot was verified on --verified-at: if auto/integration has
+// moved since only by status edits, the slot is rebased here, and anything else sends the item
+// back to prepare-land, which verifies again.
+function cmdLand(o, trailers, readStdin) {
+  const spec = readSpec(readStdin);
+  const { repo, branch } = o;
+  const slotDir = o['slot-dir'];
+  if (!o['verified-at']) {
+    throw new Error(
+      '--verified-at is required: the auto/integration commit the slot was verified on',
+    );
+  }
+  assertClean(repo, 'auto/integration');
+  slotOnBranch(slotDir, branch);
+  if (!hasItemCommit(repo, `HEAD..${branch}`, spec.id)) {
+    return {
+      ok: false,
+      problem: `no "Queue item ${spec.id}." commit on ${branch} that auto/integration lacks`,
+    };
+  }
+  // As in apply: a trunk that won't merge doesn't hold the landing up. planChanges reads the
+  // trunk itself, so a rescope there still parks the item.
+  mergeTrunk(repo, trailers);
+  // A spec that can't apply has to fail before anything changes, not after the fast-forward.
+  applySpec(readQueueFile(repo), spec, { sha: '0000000' });
+  const notLanded = (why) => ({ ok: true, landed: false, moved: true, why });
+
+  const plan = planChanges(repo, spec.id);
+  if (!plan.ok) return { ok: false, problem: plan.problem };
+  if (plan.blockChanged) {
+    return {
+      ok: true,
+      landed: false,
+      planChanged: true,
+      why: `its queue entry changed on ${TRUNK}: ${plan.blockCommits.map((c) => `${c.sha} ${c.subject}`).join('; ')}`,
+    };
+  }
+  const judged = list(o['plan-judged']);
+  const unjudged = plan.planFileCommits.filter(
+    (c) => !judged.some((j) => j.startsWith(c.sha) || c.sha.startsWith(j)),
+  );
+  if (unjudged.length) {
+    return notLanded(
+      `plan files changed on ${TRUNK} after the plan check: ${unjudged.map((c) => `${c.sha} ${c.subject}`).join('; ')}`,
+    );
+  }
+
+  const head = git(repo, ['rev-parse', 'HEAD']);
+  const verified = tryGit(repo, [
+    'rev-parse',
+    '--verify',
+    `${o['verified-at']}^{commit}`,
+  ]);
+  if (!verified.ok) return notLanded(`--verified-at ${o['verified-at']} is not a commit`);
+  const record = readRebaseRecord(slotDir);
+  if (!record || record.onto !== verified.out) {
+    return {
+      ok: false,
+      problem: `no \`queue-tool rebase\` record for ${verified.out.slice(0, 7)}: rebase before landing`,
+    };
+  }
+  if (record.needsVerify && !o['verify-passed']) {
+    return {
+      ok: false,
+      problem:
+        'the rebase brought in changes verify has to see, and verify was not reported green',
+    };
+  }
+  if (git(repo, ['merge-base', branch, 'HEAD']) !== verified.out) {
+    return notLanded(
+      `${branch} is not based on ${verified.out.slice(0, 7)}, where it was verified`,
+    );
+  }
+  if (verified.out !== head) {
+    const changed = affectsVerify(
+      lines(git(repo, ['diff', '--name-only', verified.out, head])),
+    );
+    if (changed.length) {
+      return notLanded(
+        `auto/integration gained changes verify hasn't seen: ${changed.slice(0, 10).join(', ')}`,
+      );
+    }
+    const rebase = tryGit(slotDir, ['rebase', head]);
+    if (!rebase.ok) {
+      tryGit(slotDir, ['rebase', '--abort']);
+      return notLanded(
+        `rebasing over status edits conflicted: ${rebase.err.split('\n')[0]}`,
+      );
+    }
+  }
+  // A land hook records what a landing changed in one file (P2P: a production runtime move),
+  // never a reason to stop: the change is the item's to make.
+  const notes = LAND_HOOKS.map((h) =>
+    h.onLand(showFile(repo, 'HEAD', h.file), showFile(repo, branch, h.file)),
+  ).filter(Boolean);
+  const ff = tryGit(repo, ['merge', '--ff-only', branch]);
+  if (!ff.ok) return notLanded(ff.err.split('\n')[0]);
+  const sha = git(repo, ['rev-parse', '--short', 'HEAD']);
+  const recorded = notes.length
+    ? {
+        ...spec,
+        fields: Object.assign({}, spec.fields, ...notes.map((n) => n.fields || {})),
+        forOwner: [...(spec.forOwner || []), ...notes.flatMap((n) => n.ownerLines || [])],
+      }
+    : spec;
+  const runtime = notes.length
+    ? { landNotes: notes.flatMap((n) => n.ownerLines || []) }
+    : {};
+  try {
+    const { text, added } = applySpec(
+      readQueueFile(repo),
+      recorded,
+      { sha },
+      planIds(repo),
+    );
+    writeQueueFile(repo, text);
+    const commit = commitQueue(repo, substitute(spec.subject, { sha }), trailers);
+    return { ok: true, landed: true, sha, queueCommit: commit, added, ...runtime };
+  } catch (e) {
+    // Landed, with the outcome unrecorded. A clean tree lets the next pick reconcile it.
+    tryGit(repo, ['reset', '-q', '--', QUEUE_REL]);
+    tryGit(repo, ['checkout', '--', QUEUE_REL]);
+    return {
+      ok: true,
+      landed: true,
+      sha,
+      queueProblem: String(e.message || e),
+      ...runtime,
+    };
+  }
+}
+
+const showFile = (repo, rev, file) => {
+  const shown = tryGit(repo, ['show', `${rev}:${file}`]);
+  return shown.ok ? shown.out : null;
+};
+
+// What the owner runs after the trunk takes these files: each config step whose pattern a file
+// matches, in config order. A step with no pattern always applies (P2P's last, `npm run verify`).
+function postMergeSteps(files) {
+  return POST_MERGE.filter(({ match }) => !match || files.some((f) => match.test(f))).map(
+    ({ step }) => step,
+  );
+}
+
+function cmdFinish(o, trailers) {
+  const { repo } = o;
+  const project = o['project-checkout'];
+  let stopRemoved = false;
+  if (o['stop-file'] && existsSync(o['stop-file'])) {
+    rmSync(o['stop-file']);
+    stopRemoved = true;
+  }
+  const items = parseQueue(readQueueFile(repo));
+  const done = new Set(items.filter((i) => UNBLOCKS.has(i.status)).map((i) => i.id));
+  const staleWip = lines(
+    git(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/wip/']),
+  ).filter((b) => done.has(b.replace(/^wip\//, '').replace(/-\d+$/, '')));
+
+  // Nick's commits on the trunk since the last pick. Queue answers merge here so it can still
+  // fast-forward; anything else is his to merge and verify.
+  let ffPossible = true;
+  let ffProblem = '';
+  let mergedTrunk = false;
+  let trunkConflict = null;
+  if (!isAncestor(repo, TRUNK, 'HEAD')) {
+    const base = git(repo, ['merge-base', TRUNK, 'HEAD']);
+    const fromTrunk = affectsVerify(
+      lines(git(repo, ['diff', '--name-only', base, TRUNK, '--'])),
+    );
+    if (fromTrunk.length) {
+      ffPossible = false;
+      ffProblem = `${TRUNK} has commits auto/integration lacks (${fromTrunk.slice(0, 5).join(', ')}): merge, then run verify`;
+    } else {
+      assertClean(repo, 'auto/integration');
+      const merge = mergeTrunk(repo, trailers);
+      if (merge.ok) {
+        mergedTrunk = true;
+      } else {
+        ffPossible = false;
+        ffProblem = `${TRUNK}'s plan edits conflict with auto/integration: ${merge.conflict.files.join(', ')}`;
+        trunkConflict = merge.conflict;
+      }
+    }
+  }
+  // A pick merges the trunk whole, code included, and nothing verifies that merge until the next
+  // item lands on top of it. The trunk fast-forwards only to a tree that verify has seen.
+  if (ffPossible) {
+    const lastLanded = commitsIn(repo, `${TRUNK}..HEAD`, [], ['--first-parent']).find(
+      (c) => ITEM_MARKER.test(c.body),
+    );
+    const since = lastLanded ? lastLanded.sha : git(repo, ['merge-base', TRUNK, 'HEAD']);
+    const unverified = affectsVerify(
+      lines(git(repo, ['diff', '--name-only', since, 'HEAD'])),
+    );
+    if (unverified.length) {
+      ffPossible = false;
+      ffProblem = `auto/integration has changes no verify has run on since ${lastLanded ? lastLanded.short : TRUNK}, merged from ${TRUNK} at a pick (${unverified.slice(0, 5).join(', ')}): merge, then run verify`;
+    }
+  }
+  const from = git(repo, ['rev-parse', '--short', TRUNK]);
+  const to = git(repo, ['rev-parse', '--short', 'HEAD']);
+  const changed =
+    from === to ? [] : lines(git(repo, ['diff', '--name-only', TRUNK, 'HEAD', '--']));
+  const runnerChanged = changed.filter(
+    (f) =>
+      f.startsWith('.claude/queue/') ||
+      f.startsWith('.claude/workflows/') ||
+      f.startsWith('.claude/agents/'),
+  );
+
+  let merged = false;
+  let mergeProblem = '';
+  if (o.merge && from !== to) {
+    if (!ffPossible) {
+      mergeProblem = ffProblem;
+    } else if (tryGit(project, ['symbolic-ref', '--short', 'HEAD']).out !== TRUNK) {
+      mergeProblem = `${project} is not on ${TRUNK}`;
+    } else {
+      // git refuses on its own when the fast-forward would overwrite an uncommitted file.
+      const ff = tryGit(project, ['merge', '--ff-only', INTEGRATION_BRANCH]);
+      if (ff.ok) merged = true;
+      else mergeProblem = ff.err.split('\n').slice(0, 6).join(' ');
+    }
+  }
+  return {
+    ok: true,
+    merged,
+    mergeProblem,
+    ffPossible,
+    ffProblem,
+    mergedTrunkPlanEdits: mergedTrunk,
+    from,
+    to,
+    upToDate: from === to,
+    postMerge: from === to ? [] : postMergeSteps(changed),
+    runnerChanged,
+    staleWip,
+    counts: countStatuses(items),
+    stopRemoved,
+    ...(trunkConflict ? { trunkConflict } : {}),
+  };
+}
+
+// prepare-land runs this after the rebase and before the full verify, when the project names a
+// generated file that a landing must carry current (config `refresh`; P2P's production
+// fingerprint, which nothing earlier regenerated: A201a2, A143b and A72d parked on a stale copy).
+// The command runs from the file's `cwd`; a changed copy is folded into the item commit, and a
+// land hook on that file reports what the change means, as at every landing.
+const REFRESH_TIMEOUT_MS = 300_000;
+
+function cmdRefresh(o) {
+  const { branch, id } = o;
+  const slotDir = o['slot-dir'];
+  if (!slotDir || !branch || !id)
+    throw new Error('--slot-dir, --branch and --id are required');
+  if (!REFRESH)
+    return { ok: true, refreshed: false, skipped: 'the project names no refresh' };
+  slotOnBranch(slotDir, branch);
+  const [head] = commitsIn(slotDir, 'HEAD^!');
+  if (!head || !itemMarker(id).test(head.body)) {
+    return {
+      ok: false,
+      problem: `HEAD is not the "Queue item ${id}." commit: commit and rebase the item first`,
+    };
+  }
+  const cwd = join(slotDir, REFRESH.cwd || '.');
+  if (!existsSync(cwd)) {
+    return { ok: true, refreshed: false, skipped: `no ${REFRESH.cwd} in this checkout` };
+  }
+  const command = o.command || REFRESH.command;
+  const restore = () => {
+    for (const l of lines(git(slotDir, ['status', '--porcelain']))) {
+      const file = l.slice(3);
+      if (l.startsWith('??'))
+        rmSync(`${slotDir}/${file}`, { recursive: true, force: true });
+      else tryGit(slotDir, ['checkout', '--', file]);
+    }
+  };
+  const before = showFile(slotDir, 'HEAD', REFRESH.file);
+  try {
+    execFileSync('sh', ['-c', command], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: REFRESH_TIMEOUT_MS,
+    });
+  } catch (e) {
+    restore();
+    const why = String(e.stderr || e.message || e)
+      .trim()
+      .split('\n')
+      .slice(-1)[0];
+    return { ok: false, problem: `the refresh command failed: ${why}` };
+  }
+  const changed = lines(git(slotDir, ['status', '--porcelain'])).map((l) => l.slice(3));
+  const others = changed.filter((f) => f !== REFRESH.file);
+  if (others.length) {
+    restore();
+    return {
+      ok: false,
+      problem: `the refresh command changed files besides ${REFRESH.file}: ${others.slice(0, 5).join(', ')}`,
+    };
+  }
+  if (!changed.length) return { ok: true, refreshed: false };
+  const after = readFileSync(`${slotDir}/${REFRESH.file}`, 'utf8');
+  const notes = LAND_HOOKS.filter((h) => h.file === REFRESH.file)
+    .map((h) => h.onLand(before, after))
+    .filter(Boolean)
+    .flatMap((n) => n.ownerLines || []);
+  git(slotDir, ['add', '--', REFRESH.file]);
+  git(slotDir, ['commit', '-q', '--amend', '--no-edit', '--no-verify']);
+  return { ok: true, refreshed: true, ...(notes.length ? { landNotes: notes } : {}) };
+}
+
+const COMMANDS = {
+  read: cmdRead,
+  pick: cmdPick,
+  apply: cmdApply,
+  park: cmdPark,
+  rebase: cmdRebase,
+  land: cmdLand,
+  'plan-changes': cmdPlanChanges,
+  finish: cmdFinish,
+  'next-id': cmdNextId,
+  refresh: cmdRefresh,
+};
+const REPEATED = new Set(['trailer', 'var']);
+const BOOLEAN = new Set(['merge', 'verify-passed', 'keep-conflict']);
+
+export function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  const o = { trailer: [], var: [] };
+  for (let n = 0; n < rest.length; n++) {
+    const flag = /^--([\w-]+)$/.exec(rest[n]);
+    if (!flag) throw new Error(`unexpected argument: ${rest[n]}`);
+    const name = flag[1];
+    if (BOOLEAN.has(name)) {
+      o[name] = true;
+      continue;
+    }
+    const value = rest[++n];
+    if (value === undefined) throw new Error(`--${name} needs a value`);
+    if (REPEATED.has(name)) o[name].push(value);
+    else o[name] = value;
+  }
+  return { command, o };
+}
+
+export function run(argv, readStdin = () => '') {
+  try {
+    const { command, o } = parseArgs(argv);
+    const fn = COMMANDS[command];
+    if (!fn)
+      throw new Error(
+        `unknown command "${command}"; one of ${Object.keys(COMMANDS).join(', ')}`,
+      );
+    if (!o.repo) throw new Error('--repo is required');
+    return fn(o, o.trailer, readStdin);
+  } catch (e) {
+    return { ok: false, problem: String(e.message || e).trim() };
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const argv = process.argv.slice(2);
+  let result;
+  try {
+    const { command, o } = parseArgs(argv);
+    if (!o.repo) throw new Error('--repo is required');
+    // The config comes from the owner's checkout (--project), the one `config` read for the
+    // runner, never from auto/integration or a slot: those hold the committed copy as of their
+    // last merge, so the tool and the runner would read different lanes, and an item that lands
+    // a config change would change the tool mid-run.
+    const config = await loadConfig(o.project || o.repo);
+    // Configured here for `config` too, so a bad pattern or land hook stops /run before Setup.
+    configure(config, await loadHooks(config));
+    result =
+      command === 'config'
+        ? { ok: true, config: { ...config, tool: fileURLToPath(import.meta.url) } }
+        : run(argv, () => readFileSync(0, 'utf8'));
+  } catch (e) {
+    result = { ok: false, problem: String(e.message || e).trim() };
+  }
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  process.exitCode = result.ok ? 0 : 1;
+}

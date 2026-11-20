@@ -1,0 +1,279 @@
+// The project config: everything that makes a run one project's rather than another's. A project
+// keeps it at .claude/silkie.config.mjs as a default export; queue-tool loads it, and `/run` passes
+// the resolved object to queue-run.js as `args.project`, since a workflow script can't read files.
+//
+// The resolved object is plain JSON: prompt text is strings, which a project's config module may
+// read from its own fragment files. `{{name}}` placeholders in a template are filled by the runner
+// (`render` in queue-run.js), and one it doesn't know fails the run rather than reaching an agent.
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// The engine's own wording, for a project that doesn't give its own.
+const engineText = (name) =>
+  readFileSync(new URL(`./prompts/${name}.md`, import.meta.url), 'utf8').replace(
+    /\n$/,
+    '',
+  );
+const TEXT_DEFAULTS = () => ({
+  timeLimits: engineText('time-limits'),
+  network: engineText('network'),
+  implementDecisions: engineText('implement-decisions'),
+  ownerDecides: engineText('owner-decides'),
+  planSettled: engineText('plan-settled'),
+  planSources: engineText('plan-sources'),
+  noDeploys: engineText('no-deploys'),
+  planTiming: '',
+  resolveGenerated: '',
+  resolveCollide: '',
+  touchedUi: 'Rendered UI changed.',
+  userFacing: 'Behavior a user of the product would notice.',
+});
+const TEXT_KEYS = Object.keys(TEXT_DEFAULTS());
+// A lane that names no reviewers gets these, on the default agent with a lens each.
+const DEFAULT_REVIEWERS = () => [
+  {
+    key: 'staff-eng',
+    batch: true,
+    prompt: `{{context}}\n\n${engineText('lens-staff-eng')}`,
+  },
+  { key: 'tests', batch: true, prompt: `{{context}}\n\n${engineText('lens-tests')}` },
+  {
+    key: 'product',
+    when: 'userFacing',
+    prompt: `{{context}}\n\n${engineText('lens-product')}`,
+  },
+];
+
+export const CONFIG_REL = '.claude/silkie.config.mjs';
+
+export async function loadConfig(root) {
+  const file = join(root, CONFIG_REL);
+  if (!existsSync(file)) throw new Error(`no ${CONFIG_REL} in ${root}`);
+  const mod = await import(pathToFileURL(file).href);
+  return resolveConfig(mod.default, { root: resolve(root) });
+}
+
+const LANE_ID = /^[a-z][a-z0-9]*$/; // no trailing "-<n>": that suffix numbers a lane's slots
+const PREFIX = /^[A-Z]+$/;
+
+const TOP = {
+  root: 'string', // the project's checkout; the session passes its own
+  tool: 'string', // queue-tool.mjs as installed; `config` fills it in
+  verifier: 'string', // the agent type that tries to refute each finding
+  worktreeRoot: 'string',
+  protectedBranches: 'array',
+  devices: 'object',
+  queue: 'string',
+  planDir: 'string',
+  trunk: 'string',
+  owner: 'string',
+  verifiedInPlan: 'object',
+  lanes: 'array',
+  verify: 'object',
+  deploy: 'object',
+  text: 'object',
+  postMerge: 'array',
+  landHooks: 'array',
+  refresh: 'object',
+};
+
+export function resolveConfig(raw, { root } = {}) {
+  if (!raw || typeof raw !== 'object')
+    throw new Error('the config must export an object');
+  const unknown = Object.keys(raw).filter((k) => !(k in TOP));
+  if (unknown.length) {
+    throw new Error(
+      `config keys not understood: ${unknown.join(', ')}; it takes ${Object.keys(TOP).join(', ')}`,
+    );
+  }
+  for (const [key, type] of Object.entries(TOP)) {
+    const v = raw[key];
+    if (v === undefined || v === null) continue;
+    const ok =
+      type === 'array' ? Array.isArray(v) : typeof v === type && !Array.isArray(v);
+    if (!ok) throw new Error(`config ${key} is a ${type}`);
+  }
+  const c = { ...raw, root: raw.root || root };
+  for (const key of ['root', 'worktreeRoot', 'queue', 'planDir', 'trunk', 'owner']) {
+    if (typeof c[key] !== 'string' || !c[key]) throw new Error(`config needs ${key}`);
+  }
+  if (!c.planDir.endsWith('/')) throw new Error('config planDir ends with "/"');
+  if (!Array.isArray(c.lanes) || !c.lanes.length) throw new Error('config needs lanes');
+  const seen = { id: new Set(), prefix: new Set() };
+  c.lanes = c.lanes.map((lane) => {
+    if (!LANE_ID.test(lane.id || ''))
+      throw new Error(`lane id not understood: ${lane.id}`);
+    if (!PREFIX.test(lane.prefix || ''))
+      throw new Error(`lane ${lane.id} needs a prefix (A, P)`);
+    for (const k of ['id', 'prefix']) {
+      if (seen[k].has(lane[k])) throw new Error(`two lanes share the ${k} ${lane[k]}`);
+      seen[k].add(lane[k]);
+    }
+    return {
+      heading: `${lane.id[0].toUpperCase()}${lane.id.slice(1)} lane`,
+      slots: 1,
+      reviewers: DEFAULT_REVIEWERS(),
+      ...lane,
+    };
+  });
+  if (!c.verify || !c.verify.quick || !c.verify.full) {
+    throw new Error('config needs verify.quick and verify.full');
+  }
+  c.verify = {
+    rules: engineText('verify-rules'),
+    finish: engineText('verify-finish'),
+    landing: engineText('verify-landing'),
+    sinceNote: '',
+    resumes: 0,
+    ...c.verify,
+  };
+  const unknownText = Object.keys(c.text || {}).filter((k) => !TEXT_KEYS.includes(k));
+  if (unknownText.length) {
+    throw new Error(
+      `text keys not understood: ${unknownText.join(', ')}; it takes ${TEXT_KEYS.join(', ')}`,
+    );
+  }
+  c.text = { ...TEXT_DEFAULTS(), ...(c.text || {}) };
+  for (const lane of c.lanes) {
+    // A lane with no reviewer would land every item unreviewed.
+    if (!Array.isArray(lane.reviewers) || !lane.reviewers.length) {
+      throw new Error(
+        `lane ${lane.id} has no reviewers: leave reviewers out for the engine's`,
+      );
+    }
+    for (const r of lane.reviewers) {
+      if (!r.key || !r.prompt)
+        throw new Error(`lane ${lane.id}: a reviewer needs key and prompt`);
+      if (!r.prompt.includes('{{context}}')) {
+        throw new Error(
+          `lane ${lane.id}: reviewer ${r.key}'s prompt has no {{context}}, so no item`,
+        );
+      }
+      placeholders(`lane ${lane.id} reviewer ${r.key}`, r.prompt, [
+        'context',
+        ...(r.when === 'visual' ? ['visualQa'] : []),
+      ]);
+      if (r.when && !['userFacing', 'visual'].includes(r.when)) {
+        throw new Error(
+          `lane ${lane.id}: reviewer ${r.key}: when is userFacing or visual`,
+        );
+      }
+      if (r.when === 'visual' && !(c.devices && c.devices.visualQa)) {
+        throw new Error(
+          `lane ${lane.id}: reviewer ${r.key} is visual, and devices.visualQa is not set`,
+        );
+      }
+    }
+  }
+  c.verifiedInPlan = { dirs: [], files: [], ...(c.verifiedInPlan || {}) };
+  c.postMerge = c.postMerge || [];
+  c.landHooks = c.landHooks || [];
+  c.deploy = c.deploy || null;
+  c.devices = c.devices || null;
+  c.verifier = c.verifier || 'finding-verifier';
+  c.protectedBranches = c.protectedBranches || [];
+  if (!c.protectedBranches.every((b) => typeof b === 'string' && b)) {
+    throw new Error('config protectedBranches is a list of branch names');
+  }
+  if (c.deploy) {
+    for (const k of ['name', 'allowed', 'denied', 'setup']) {
+      if (typeof c.deploy[k] !== 'string') throw new Error(`config deploy needs ${k}`);
+      placeholders(`deploy.${k}`, c.deploy[k], []);
+    }
+  }
+  if (c.devices) checkDevices(c.devices);
+  checkTemplates(c);
+  return c;
+}
+
+// What each template's prompt supplies (`render` in queue-run.js). A name outside it would
+// throw while an item's prompt is built, mid-run; here it stops `config`, before Setup.
+const SLOT = 'slot.';
+const SIM = 'sim.';
+function placeholders(where, text, allowed) {
+  for (const [, name] of String(text).matchAll(/\{\{([\w.]+)\}\}/g)) {
+    const ok = allowed.some((a) => (a.endsWith('.') ? name.startsWith(a) : name === a));
+    if (!ok) {
+      throw new Error(
+        `${where} names {{${name}}}; it can use ${allowed.map((a) => (a.endsWith('.') ? `${a}*` : a)).join(', ') || 'none'}`,
+      );
+    }
+  }
+}
+function checkTemplates(c) {
+  const v = c.verify;
+  placeholders('verify.quick', v.quick, [SLOT]);
+  placeholders('verify.full', v.full, [SLOT, 'since']);
+  placeholders('verify.rules', v.rules, ['owner', SLOT]);
+  placeholders('verify.finish', v.finish, ['verifyQuick', 'verifyFull']);
+  placeholders('verify.sinceNote', v.sinceNote, []);
+  placeholders('verify.landing', v.landing, ['resumes']);
+  if (!Number.isInteger(v.resumes) || v.resumes < 0) {
+    throw new Error(
+      'config verify.resumes is a count of --resume runs (0 when verify has none)',
+    );
+  }
+  if (c.refresh) {
+    for (const k of ['file', 'command']) {
+      if (typeof c.refresh[k] !== 'string' || !c.refresh[k])
+        throw new Error(`config refresh needs ${k}`);
+    }
+  }
+  for (const [k, text] of Object.entries(c.text)) {
+    if (typeof text !== 'string') throw new Error(`config text.${k} is a string`);
+    placeholders(`text.${k}`, text, [
+      'owner',
+      'ownerDecides',
+      ...(k === 'timeLimits' ? [SLOT] : []),
+    ]);
+  }
+}
+function checkDevices(d) {
+  const need = {
+    prefix: 'string',
+    metroBase: 'number',
+    emulatorBase: 'number',
+    rules: 'string',
+    setup: 'string',
+  };
+  for (const [k, type] of Object.entries(need)) {
+    if (typeof d[k] !== type) throw new Error(`config devices.${k} is a ${type}`);
+  }
+  for (const [k, cases] of [
+    ['ios', ['withSim', 'none']],
+    ['android', ['withAvd', 'none']],
+  ]) {
+    for (const x of cases) {
+      if (typeof (d[k] || {})[x] !== 'string')
+        throw new Error(`config devices.${k}.${x} is a string`);
+      placeholders(`devices.${k}.${x}`, d[k][x], [SLOT, SIM, 'simulatorKind']);
+    }
+  }
+  placeholders('devices.rules', d.rules, [
+    SLOT,
+    SIM,
+    'ios',
+    'android',
+    'butSim',
+    'simOr',
+  ]);
+  placeholders('devices.setup', d.setup, ['worktreeRoot', 'firstDevice', 'simulator.']);
+  if (d.simulator) {
+    for (const k of ['name', 'type', 'display']) {
+      if (typeof d.simulator[k] !== 'string')
+        throw new Error(`config devices.simulator.${k} is a string`);
+    }
+  }
+  placeholders('devices.implementBrief', d.implementBrief || '', []);
+  if (d.visualQa) {
+    placeholders('devices.visualQa.prompt', d.visualQa.prompt, [
+      SLOT,
+      'out',
+      'udidOrPlaceholder',
+      'flows',
+      'brief',
+    ]);
+    placeholders('devices.visualQa.out', d.visualQa.out, [SLOT]);
+  }
+}

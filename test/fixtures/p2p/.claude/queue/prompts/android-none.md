@@ -1,0 +1,1 @@
+- Android: Setup found no "{{slot.device}}" AVD this run. Checks that need one go under forOwner.
