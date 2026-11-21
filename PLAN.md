@@ -285,6 +285,10 @@ resolution no gate reviewed.
 - The watch ends with the run, and plan closes with § 6's table. Plan saves its progress (asked,
   answered, handed off) to the scratchpad, so a fresh session can resume the watch.
 
+Done 2026-11-21 (PROGRESS.md): the watch, the hand-off and the offer with `/silk`; "Talk it
+through" on parked code as plan § 4b. A fix goes back as `land-retry` or `fix-retry` only when
+the entry holds `Land as` (the work was reviewed); unreviewed work is read, not fixed.
+
 ### Order and constraints
 
 - Part 1 waits for the uncommitted verify-record work in `engine/` (2026-11-21) to land, since

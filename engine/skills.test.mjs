@@ -62,4 +62,16 @@ describe('the skills', () => {
     assert.match(close, /\*\*Start the run\*\*/);
     assert.doesNotMatch(close, /next step: `\/silkie:run`/);
   });
+
+  it('/silkie:plan fixes a hand-off on the branch the next pick restores', () => {
+    const plan = skill('plan');
+    const fix = plan.slice(plan.indexOf('## 4b.'), plan.indexOf('## 5.'));
+    assert.match(
+      fix,
+      /git worktree add <scratchpad>\/wip-<id> <branch>`, the branch itself/,
+    );
+    assert.match(fix, /never with the line `Queue item <id>\.`/);
+    assert.match(fix, /Without `Land as` the work was never\s+reviewed/);
+    assert.match(fix, /their OK on this\s+diff is its review/);
+  });
 });

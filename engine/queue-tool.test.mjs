@@ -2866,6 +2866,21 @@ describe('land retry: the pick', () => {
     assert.equal(r.g(r.slot('app'), 'show', 'HEAD:leftover.txt'), 'x');
   });
 
+  // /silkie:plan § 4b: a hand-off commits its fix on the wip branch, and the retry takes it.
+  it("folds a hand-off's fix on the wip branch into the item commit", () => {
+    const r = makeRepo();
+    parkedLanding(r, 'A02');
+    r.g(r.project, 'checkout', '-q', 'wip/A02');
+    r.commit(r.project, 'fix.txt', 'fixed\n', "wip: A02 fixed in Nick's session");
+    r.g(r.project, 'checkout', '-q', '-');
+    pick(r, { slots: 'app', max: 1 });
+    const dir = r.slot('app');
+    const ahead = r.g(dir, 'log', '--format=%s', 'auto/integration..HEAD');
+    assert.equal(ahead, 'Do A02');
+    assert.equal(r.g(dir, 'show', 'HEAD:fix.txt'), 'fixed');
+    assert.equal(r.g(dir, 'status', '--porcelain'), '');
+  });
+
   it('gives back uncommitted work parked before it was committed, for prepare-land to commit', () => {
     const r = makeRepo();
     parkedLanding(r, 'A02', { commit: false });

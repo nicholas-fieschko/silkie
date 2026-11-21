@@ -324,3 +324,17 @@ release` moves it to `main`.
 - Field names take no hyphen (the parser's `[\w ]`), hence `Left to fix`. The queue parser now
   keeps a field's sub-bullets line by line, which carries the commit message across runs.
 - `npm run verify`: 400 tests, 398 pass, 2 skipped. Projects see it at the next release.
+
+## 2026-11-21: Unblocking Part 2's last piece, fixing parked work in a hand-off
+
+- Plan § 4b: for an item with a `Partial work` branch, "Talk it through" checks that branch out
+  in a scratchpad worktree, reproduces the failure with the config's `verify.quick` (slot id
+  `handoff`), fixes it within the item's plan, shows the owner the diff, and on their OK
+  commits on the branch and sets `land-retry: fixed by hand (<sha>)` or `fix-retry`, with an
+  `Answer`. The pick's restore folds that commit into the item commit (tested), so nothing in
+  the engine changed.
+- Only reviewed work (`Land as` on the entry) goes back this way: a land retry skips review,
+  and the owner's OK on the diff stands in for it. Unreviewed work is read to answer the
+  question, then goes back as `ready`.
+- Commits on the wip branch are allowed mid-run (§ 5's one exception to "only under planDir"):
+  no run reads the branch until the item's status lets a pick take it.

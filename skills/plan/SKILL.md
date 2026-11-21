@@ -337,7 +337,9 @@ what it builds in a clause.
   answers, and set `Status: blocked: <the precondition>` rather than `ready`, so a build doesn't
   start and stop on it. Say what's left in a single "Waiting on <owner>" line.
 - **Talk it through** means an ordinary conversation about that item. When it settles, ask that
-  item again.
+  item again. For an item with a `Partial work` branch whose question is about its code (a
+  retry that failed, a must-fix, a red verify), talking it through may read and fix that code:
+  § 4b.
 - Never put more than one item's approval in a single question. An approval for one item
   doesn't extend to the next.
 
@@ -352,6 +354,45 @@ scratchpad, and link in what it needs to run (installed dependencies). Run its r
 first when it has one (a diff or plan), and show the owner what changes and whether anything is
 replaced. Run the command only on their OK to that, remove the worktree, then record an
 `Answer:` saying what ran, from which commit, and that the resume finds it done.
+
+## 4b. Fixing parked work (a hand-off)
+
+A hand-off, `/silkie:plan <id>`, usually lands here: the run tried the item, failed, and left its
+work on the branch `Partial work` names (`wip/<id>`, or `wip/<id>-<n>` after a second park).
+The question, the evidence and the reason are on the entry; the code is on that branch.
+
+- **Which way back** it can go depends on what the entry holds. `Land as` means the item was
+  reviewed: a fix can go back as `land-retry` (the next run rebases, verifies and lands it,
+  with no review) or, with `Left to fix`, as `fix-retry` (one more fixer and gate round from
+  those findings and the Answer, then the landing). Without `Land as` the work was never
+  reviewed: read it to answer the question, but fix nothing on the branch; the answer goes back
+  as `ready` (§ 5), and the implementer starts again.
+- **The worktree.** `git worktree add <scratchpad>/wip-<id> <branch>`, the branch itself rather
+  than a detached copy, so a commit there is what the next pick restores. Link in what it needs
+  to run, as § 4a does. Commits on the branch are safe mid-run: no run reads it until the item's
+  status lets a pick take it.
+- **Diagnose before editing.** Read the entry's status reason and `Question`, then what the item
+  changed, `git -C <wt> diff auto/integration...HEAD`, and what landed under it since,
+  `git -C <wt> log --oneline HEAD..auto/integration`. Reproduce the failure: the config's
+  `verify.quick` with `{{slot.id}}` as `handoff` (and `{{since}}` empty), run in the worktree;
+  for a full-verify failure, the step it names. Say in two or three lines what broke and why.
+- **Fix** what broke, never by weakening an assertion, skipping a test or lowering a threshold,
+  and only within what the item's plan asks: a fix that changes what the item does is a
+  replan (§ 2), not a hand-off. Run the quick check green. Show the owner the diff of the fix
+  and ask (AskUserQuestion): **Send it back** as `land-retry` or `fix-retry` (Recommended), **Keep
+  talking**, or **Discard the fix** (`git -C <wt> reset --hard <the branch's sha before>`). A
+  fix that goes back as `land-retry` lands with no reviewer but the owner, so their OK on this
+  diff is its review.
+- **Commit on the branch**, `git -C <wt> commit -m "wip: <id> fixed in <owner>'s session"`,
+  ending with this session's attribution lines, and never with the line `Queue item <id>.`: the
+  pick folds every commit on top of the item commit into it, and finds the item commit by that
+  line. Then `git worktree remove <scratchpad>/wip-<id>`.
+- **Send it back** (§ 5's rules for the queue file apply): write
+  `- Answer: (<owner>, <today>) <what was fixed, as <short sha> on <branch>>`, set
+  `Status: land-retry: fixed by hand (<short sha>)` or `Status: fix-retry: <the answer, in a
+clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and delete the item's
+  "Waiting on <owner>" lines. Commit that under `<planDir>` as § 5 says. A send-back is a fresh
+  retry: if it fails, the item asks again.
 
 ## 5. Apply
 
@@ -371,7 +412,8 @@ replaced. Run the command only on their OK to that, remove the worktree, then re
 - **Rain check:** leave the entry exactly as it is.
 - **Hold:** leave it `planned`. If the owner said why, add a `Question:` to the entry in their
   words, so the next review starts there.
-- Edit only files under `<planDir>` (PROGRESS.md included) and the queue.
+- Edit only files under `<planDir>` (PROGRESS.md included) and the queue, and, in a § 4b
+  hand-off, the item's own `Partial work` branch in its worktree.
 - **Commit each item once it is settled**, if the project's `CLAUDE.md` says finished work is
   committed; otherwise ask once. An item is settled when the owner's answer to it is applied
   (approved, answered, held, split, redrafted, decided) and `read` parses; a rain check changes
@@ -389,7 +431,7 @@ replaced. Run the command only on their OK to that, remove the worktree, then re
 ## 6. Close
 
 A short table: each item worked and what it ended as (ready; held; rain-checked; redrafted then
-ready or held; split into …; decided and now needs-plan; deferred; dropped; still waiting on …),
+ready or held; fixed on its branch and sent back as land-retry or fix-retry; split into …; decided and now needs-plan; deferred; dropped; still waiting on …),
 its readiness result from § 3a, each decision the owner changed, and what is left waiting on the
 owner or anyone else. If an item was approved without a review, because the owner skipped the
 step for it, say so: it's the one thing they should know they skipped. Then one line for the
