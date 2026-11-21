@@ -956,8 +956,9 @@ report it as must-fix.
 `
     : ''
 }
-Every finding needs concrete evidence. Anything you could not check goes in \`unverified\`. Do not
-modify files.`;
+Every finding needs concrete evidence. Anything you could not check goes in \`unverified\`, but
+for the full verify: the runner runs it on the item's tree before landing and records the result.
+Do not modify files.`;
 }
 
 // A lane's reviewers come from the config, in order: each a key, an agent type or none (the
@@ -1141,7 +1142,8 @@ async function reviewAndVerify(slot, item, impl, setup) {
     failures,
     confirmed: verdicts.filter((v) => v.verdict && v.verdict.real),
     refutedCount: verdicts.filter((v) => v.verdict && !v.verdict.real).length,
-    unverified: results.flatMap((r) => r.review.unverified || []),
+    // Reviewers often note the same gap; the item's Unverified field lists each once.
+    unverified: [...new Set(results.flatMap((r) => r.review.unverified || []))],
     confidences: results.map((r) => `${r.reviewer}:${r.review.confidence}`),
   };
 }

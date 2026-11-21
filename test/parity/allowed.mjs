@@ -36,6 +36,12 @@ const RENAMES = [
     "would overwrite uncommitted edits in Nick's checkout; the JSON says so.",
   ],
 ];
+// Reviewers listed the full verify as unverified on every item, beside the Verified line land
+// writes once queue-tool's verify passed (P2P A276, 2026-11-21): they are told the runner runs it.
+RENAMES.push([
+  'Anything you could not check goes in `unverified`. Do not\nmodify files.',
+  "Anything you could not check goes in `unverified`, but\nfor the full verify: the runner runs it on the item's tree before landing and records the result.\nDo not modify files.",
+]);
 const renamed = (text) => RENAMES.reduce((t, [from, to]) => t.split(from).join(to), text);
 
 // The land result's `runtimeMove` became the generic `landNotes` (a project's land hooks: P2P's
@@ -97,10 +103,19 @@ function verifiedByTool(prompt) {
   return out;
 }
 
+// The item's Unverified field lists a gap two reviewers both noted once (2026-11-21).
+const dedupedUnverified = (prompt) =>
+  prompt.replace(/"Unverified":(\[[^\]]*\])/g, (_, list) => {
+    const unique = [...new Set(JSON.parse(list))];
+    return `"Unverified":${JSON.stringify(unique)}`;
+  });
+
 export function normalize(call) {
   return {
     label: call.label,
-    prompt: withoutProject(verifiedByTool(withoutTiming(renamed(call.prompt)))),
+    prompt: dedupedUnverified(
+      withoutProject(verifiedByTool(withoutTiming(renamed(call.prompt)))),
+    ),
     opts: strip(call.opts),
   };
 }

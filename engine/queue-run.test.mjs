@@ -1391,6 +1391,38 @@ describe('verifying findings', () => {
   const verifiers = (world, reviewer) =>
     world.events.filter((e) => e.startsWith(`verify:A01:${reviewer}:`));
 
+  it('lists each gap the reviewers could not check once, and tells them the runner runs verify', async () => {
+    const gaps = (...unverified) => ({
+      issues: [],
+      summary: '',
+      confidence: 'ship-it',
+      unverified,
+    });
+    const world = makeWorld({
+      reviewBy: {
+        'review:A01:tests': gaps('the 360dp emulator', 'TalkBack order'),
+        'review:A01:staff-eng': gaps('the 360dp emulator'),
+      },
+    });
+    const { queue } = await runWith(world, ONE);
+    assert.equal(queue.A01.status, 'done');
+    const entry = world.text.slice(world.text.indexOf('### A01'));
+    const block = entry.slice(
+      entry.indexOf('- Unverified:'),
+      entry.indexOf('\n- ', entry.indexOf('- Unverified:') + 1),
+    );
+    assert.equal(
+      block.match(/the 360dp emulator/g)?.length,
+      1,
+      `a gap two reviewers noted is listed twice:\n${block}`,
+    );
+    assert.match(block, /TalkBack order/);
+    assert.match(
+      world.prompts['review:A01:tests'],
+      /but\nfor the full verify: the runner runs it/,
+    );
+  });
+
   it('shares a verifier between a few tests or staff-eng findings, and gives product one each', async () => {
     const five = reviewOf(...[1, 2, 3, 4, 5].map((n) => aFinding(n)));
     const world = makeWorld({
