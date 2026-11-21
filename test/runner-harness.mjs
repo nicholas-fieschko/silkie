@@ -6,7 +6,7 @@
 // createHarness({ project, queue }) gives a suite its makeWorld and runWith for one project
 // config and one starting queue. queue-tool must already be configured for that project.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -18,32 +18,7 @@ import {
   setField,
 } from '../engine/queue-tool.mjs';
 
-// The parity check (scripts/parity.mjs) runs this suite twice, once on the copy extracted from
-// P2P (QUEUE_RUN_SOURCE) and once on this one, recording every agent call (QUEUE_RUN_RECORD).
-const SOURCE =
-  process.env.QUEUE_RUN_SOURCE ||
-  fileURLToPath(new URL('../engine/queue-run.js', import.meta.url));
-const BASELINE = Boolean(process.env.QUEUE_RUN_SOURCE);
-const RECORD = process.env.QUEUE_RUN_RECORD;
-const recorded = [];
-// The extracted copy predates the engine's names for what agents return and what a run takes,
-// so on that copy the stubs answer, and the tests launch, in its words.
-const OLD_NAMES = {
-  forOwner: 'forNick',
-  waitingOnOwner: 'waitingOnNick',
-  deployReady: 'awsDevReady',
-  allowDeploy: 'allowDevDeploy',
-};
-const inOldNames = (value) => {
-  if (!BASELINE || !value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map(inOldNames);
-  return Object.fromEntries(
-    Object.entries(value).map(([k, v]) => [OLD_NAMES[k] || k, inOldNames(v)]),
-  );
-};
-if (RECORD) {
-  process.on('exit', () => writeFileSync(RECORD, JSON.stringify(recorded)));
-}
+const SOURCE = fileURLToPath(new URL('../engine/queue-run.js', import.meta.url));
 export const source = readFileSync(SOURCE, 'utf8').replace(
   'export const meta',
   'const meta',
@@ -379,29 +354,18 @@ export function createHarness({ project, queue }) {
   async function runWith(world, args = {}) {
     const logs = [];
     const result = await script(
-      async (prompt, opts) => inOldNames(await world.agent(prompt, opts)),
+      (prompt, opts) => world.agent(prompt, opts),
       parallel,
       pipeline,
       () => {},
       (m) => logs.push(m),
       {
         commitTrailer: 'Co-Authored-By: Test <t@example.com>',
-        ...(BASELINE ? {} : { project }),
-        ...inOldNames(args),
+        project,
+        ...args,
       },
       { total: null, spent: () => 0, remaining: () => Infinity },
     );
-    // Keyed by the test's line, so a test added to this file doesn't shift every later run.
-    if (RECORD) {
-      const at = /\.test\.mjs:(\d+)/.exec(
-        new Error().stack.split('\n').slice(2).join('\n'),
-      );
-      recorded.push({
-        at: at ? at[1] : '?',
-        ownProject: 'project' in args,
-        calls: world.calls,
-      });
-    }
     return {
       result,
       logs,

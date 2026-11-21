@@ -1,6 +1,5 @@
-// The runner under P2P's config, through the stub harness (test/runner-harness.mjs). The
-// parity check runs this file on the extracted copy too, so these tests are also the scenarios
-// P2P's prompts are held to.
+// The runner under P2P's config (test/fixtures/p2p, the engine's full-featured fixture), through
+// the stub harness (test/runner-harness.mjs).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -531,7 +530,6 @@ describe('landing', () => {
       /queue-tool\.mjs' verify --project '[^']+' --repo '[^']+' --slot-dir '[^']+' --branch 'auto\/app'/,
     );
     assert.doesNotMatch(world.prompts['land:A01'], /--verify-passed|"Verified"/);
-    // Parity rewrites the old step on both sides, so only this catches its return.
     assert.doesNotMatch(world.prompts['prepare-land:A01'], /sha in place of <onto>/);
   });
 
@@ -547,14 +545,7 @@ describe('landing', () => {
         ],
       },
     });
-    // New behaviour the extracted copy prepares again for; passing the project keeps the parity
-    // check from pairing this run with the baseline's (scripts/parity.mjs, `ownProject`).
-    await runWith(world, {
-      lanes: ['app'],
-      slots: { app: 1 },
-      maxItems: 1,
-      project: P2P_PROJECT,
-    });
+    await runWith(world, { lanes: ['app'], slots: { app: 1 }, maxItems: 1 });
     assert.ok(world.events.includes('parked:A01'));
     assert.equal(world.prompts['prepare-land:A01:r2'], undefined);
   });

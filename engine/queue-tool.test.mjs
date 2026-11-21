@@ -2849,7 +2849,7 @@ describe('refresh', () => {
 // ============ the opt-in identity keys ============
 //
 // Each test configures queue-tool with P2P's config plus one key, then puts P2P's back: unset,
-// none of them changes a thing (the suites above, and the parity check).
+// none of them changes a thing (the suites above).
 describe('identity keys', () => {
   let hooks;
   before(async () => {

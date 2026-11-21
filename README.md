@@ -49,18 +49,18 @@ run in a project is best `/silkie:run 1`, one item.
 
 ## Layout
 
-| Path                       | What                                                                    |
-| -------------------------- | ----------------------------------------------------------------------- |
-| `engine/queue-run.js`      | The Workflow script. It reads no file: everything comes in `args`       |
-| `engine/queue-tool.mjs`    | The queue's parser, scheduler and git bookkeeping, one JSON per command |
-| `engine/config.mjs`        | Loads, checks and fills in a project's config                           |
-| `engine/launch.mjs`        | `/silkie:run`'s preflight and `/silkie:stop`'s stop file                |
-| `skills/`, `agents/`       | The plugin's skills and the finding verifier                            |
-| `engine/prompts/`          | The engine's own wording, for any text a project doesn't give           |
-| `test/runner-harness.mjs`  | The runner on stub agents: no tokens spent                              |
-| `test/fixtures/p2p/`       | P2P's config, until P2P carries it itself                               |
-| `test/fixtures/sample/`    | The smallest config: one lane, no devices, no deploys                   |
-| `test/parity/`, `scripts/` | The parity check against the runner as extracted                        |
+| Path                      | What                                                                     |
+| ------------------------- | ------------------------------------------------------------------------ |
+| `engine/queue-run.js`     | The Workflow script. It reads no file: everything comes in `args`        |
+| `engine/queue-tool.mjs`   | The queue's parser, scheduler and git bookkeeping, one JSON per command  |
+| `engine/config.mjs`       | Loads, checks and fills in a project's config                            |
+| `engine/launch.mjs`       | `/silkie:run`'s preflight and `/silkie:stop`'s stop file                 |
+| `skills/`, `agents/`      | The plugin's skills and the finding verifier                             |
+| `engine/prompts/`         | The engine's own wording, for any text a project doesn't give            |
+| `test/runner-harness.mjs` | The runner on stub agents: no tokens spent                               |
+| `test/fixtures/p2p/`      | The full-featured config the runner's tests run under (P2P's, as it was) |
+| `test/fixtures/sample/`   | The smallest config: one lane, no devices, no deploys                    |
+| `scripts/release.mjs`     | `npm run release`: moves `../silkie-live` to `main`                      |
 
 ## A project's config
 
@@ -114,11 +114,9 @@ Assumed for now (P2P and the next project are both npm workspaces): `npm` and
 ## Checks
 
 ```bash
-npm run verify   # Prettier, every test, then the parity check
-npm run parity   # the runner under P2P's config against the copy extracted from P2P
+npm run verify    # Prettier, then every test
+npm run release   # verify, then move ../silkie-live to main (README § Install)
 ```
 
-The parity check runs `engine/queue-run.test.mjs` on both copies and compares every agent call,
-prompt and options. `test/parity/allowed.mjs` lists what may differ, each with its reason;
-`--self` runs the extracted copy against itself to measure timing noise. It stays until P2P runs
-on the engine (PLAN.md phase 3).
+The parity check that held the runner to the copy extracted from P2P word for word was retired
+when P2P switched to the engine (PLAN.md phase 3, 2026-11-21).

@@ -254,3 +254,21 @@ Proposals (the smallest option taken; the owner's to confirm):
   identical. `npm test`: 366 tests, 364 pass, 2 skipped.
 - A P2P audit the same day: P2P's runner is byte-identical to the parity baseline (23cbc658),
   and its only later tooling commit (075f4654, the start note) is 9140a67 here.
+
+## 2026-11-21: P2P switched to the engine (phase 3)
+
+- Stage A: P2P carries the config and its fragments (from `test/fixtures/p2p/`, three slots
+  per lane, its own `finding-verifier`), the land hook, and its own test of the two guards the
+  engine skips. Its verify needed no change: everything it writes is ignored, and it takes
+  `--since` and `--resume` as `queue-tool verify` appends them.
+- Projects load `~/dev/silkie-live` (PLAN.md: projects load a live worktree), and `npm run
+release` moves it to `main`.
+- The first run, `/silkie:run 1 allowDeploy plan 0`, landed A276 with a `Verified` line from
+  `queue-tool verify` (240s) and fast-forwarded P2P's trunk. Two findings: the item's
+  Unverified field held 17 reviewer notes, duplicates and "full verify not run" among them
+  (fixed in 3df5b60), and visual QA started Metro with P2P's demo seed, which skips the
+  onboarding its capture flow starts at (P2P's own fragment, fixed there).
+- Stage B: P2P's runner, tool, their tests, its trunk guard and its four queue commands are
+  deleted, and its docs point here. The parity check is retired (`test/parity/`,
+  `scripts/parity.mjs`, the harness's baseline mode); `test/fixtures/p2p/` stays as the
+  runner's full-featured fixture.

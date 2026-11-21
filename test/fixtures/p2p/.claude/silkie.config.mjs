@@ -1,6 +1,6 @@
-// P2P's queue config. It lives in the engine's tests until P2P switches over (PLAN.md phase 3),
-// where the parity check holds the runner's prompts under it to the extracted copy's word for word.
-// The prompt fragments under queue/prompts/ were cut from that copy, not retyped.
+// P2P's queue config as it stood when P2P switched to the engine (2026-11-21): the engine's
+// full-featured test fixture, which engine/queue-run.test.mjs runs under. P2P's live copy is
+// its own and may drift from this one.
 import { readFileSync } from 'node:fs';
 
 import visualChecks from './queue/visual-checks.schema.mjs';

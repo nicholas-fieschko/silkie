@@ -5,10 +5,9 @@
   "description": "Brainstorm, plan and run a queue of agent-built items: the engine extracted from P2P",
   "scripts": {
     "test": "node --test \"engine/*.test.mjs\"",
-    "parity": "node scripts/parity.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "verify": "npm run format:check && npm test && npm run parity",
+    "verify": "npm run format:check && npm test",
     "release": "node scripts/release.mjs"
   },
   "engines": {

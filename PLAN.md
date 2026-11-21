@@ -217,6 +217,8 @@ subtree split`). Check what the plugin system allows, before designing around it
 3. **Switch P2P.** Install the plugin, write `queue.config.mjs` and the fragments, point the
    docs (`CLAUDE.md`, `.claude/queue/CLAUDE.md` moved into the plugin's docs) at it. A
    `maxItems: 1` run, then a normal one; then delete P2P's copy of the runner and commands.
+   Done 2026-11-21 (PROGRESS.md): the one-item run landed A276, and P2P keeps no runner, tool
+   or queue command of its own.
    What P2P sees change, all deliberate (phase 1's review, 2026-11-18):
    - its config moves from `test/fixtures/p2p/` into P2P, with the land hook and the two guards
      the engine skips (the `plan/` read scan, the pod-install guard);
@@ -283,8 +285,8 @@ one prepare-land, or one fixer and gate round, which is less than a rebuild.
 
 - Part 1 waits for the uncommitted verify-record work in `engine/` (2026-11-21) to land, since
   it touches the same land path.
-- Both parts change runner prompts and statuses, so the parity list grows. P2P sees the change
-  at its next parity baseline, and fan-platform at its next run.
+- Both parts change runner prompts and statuses; projects see the change at the first run
+  after a release.
 - Tests: the stub harness drives each row of the table, including a retry that fails a second
   time, and checks the item reaches a question, never a loop.
 
