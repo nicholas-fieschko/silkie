@@ -8,7 +8,8 @@
     "parity": "node scripts/parity.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "verify": "npm run format:check && npm test && npm run parity"
+    "verify": "npm run format:check && npm test && npm run parity",
+    "release": "node scripts/release.mjs"
   },
   "engines": {
     "node": ">=22"

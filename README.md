@@ -10,20 +10,25 @@ verify policy, stopping and resuming).
 
 ## Install
 
-silkie is a Claude Code plugin, loaded in place from this folder while it is developed:
+silkie is a Claude Code plugin. Projects load `../silkie-live`, a worktree of this repo on the
+`live` branch, in place through a local marketplace; development happens on `main` here, and
+`npm run release` moves `live` to `main` (PLAN.md: projects load a live worktree).
 
 ```bash
-# once: this folder as a local marketplace (in place, so an edit reaches the next session)
-claude plugin marketplace add ~/dev/silkie
-# in a project: enable it for that project only
+# once per machine: the live worktree, registered as a local marketplace
+git -C ~/dev/silkie worktree add ~/dev/silkie-live live
+claude plugin marketplace add ~/dev/silkie-live --scope user
+# once per project: enable it for that project (writes enabledPlugins to .claude/settings.json)
 cd ~/dev/<project> && claude plugin install silkie@silkie --scope project
-# or, for one session: claude --plugin-dir ~/dev/silkie
+# to try main in a project before releasing it, for one session (it quietly takes precedence over
+# the installed copy of the same name):
+claude --plugin-dir ~/dev/silkie
 ```
 
-A plugin installed from a marketplace is copied to `~/.claude/plugins/cache/silkie/`; after
-silkie changes, update it with `/plugin` (or reinstall) so projects load the new copy. A
-project that must not change under a run (P2P) installs a pinned version instead (PLAN.md: P2P
-runs a pinned copy).
+`npm run release` refuses while main has uncommitted changes, while any project (a sibling
+folder with `.claude/silkie.config.mjs`, or `--project <dir>`) has an item in progress, or while
+`npm run verify` fails. Sessions pick a release up at their next start or `/reload-plugins`.
+`~/.claude/plugins/cache/silkie/` is not what loads: a local-directory marketplace loads in place.
 
 The runner is a Workflow script inside the plugin, outside the project's folder: if the
 Workflow tool refuses it, allow the plugin's folder once with `/add-dir` or a Read allow rule.

@@ -33,9 +33,10 @@ Written 2026-11-21 for a fresh session started in P2P's checkout
    inside the worktree (logs, coverage, the fingerprint) and check each is gitignored, and that
    it takes ` --since <sha>` and ` --resume` as the tool appends them. Fix P2P's side if not.
 3. **Settings** (`.claude/settings.json`; show the owner the diff before committing): enable
-   `silkie@silkie`; add `Bash(node '/Users/nick/dev/silkie/engine/queue-tool.mjs' *)` beside the
-   two rules for the old path (those go in stage B); the Workflow tool needs to read
-   `~/dev/silkie`, which `additionalDirectories` or a one-time `/add-dir` gives.
+   `silkie@silkie`; add `Bash(node '/Users/nick/dev/silkie-live/engine/queue-tool.mjs' *)` beside
+   the two rules for the old path (those go in stage B); the Workflow tool needs to read
+   `~/dev/silkie-live`, which `additionalDirectories` or a one-time `/add-dir` gives. (Done
+   2026-11-21, after the switch to a live worktree: PLAN.md, projects load a live worktree.)
 4. **The two guards silkie skips** stay P2P's, as a small test file of P2P's own run by
    `test:runner`: the scan that `apps packages infra` read nothing under `plan/` but what
    `verifiedInPlan` names (P2P `queue-tool.test.mjs`, "code reads nothing under plan/ but

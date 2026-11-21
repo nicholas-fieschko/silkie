@@ -1,8 +1,8 @@
 # Handoff: `/silk`, deploys that follow the login, and a named remote session
 
 Written 2026-11-21 for a fresh session in `~/dev/silkie`, after `docs/handoff-phase3.md` is
-done (the parity check retired, P2P on the engine). No P2P run may be live while `engine/`
-changes: projects load this folder in place. The owner asked for all three parts on 2026-11-21.
+done (the parity check retired, P2P on the engine). Projects load `~/dev/silkie-live`, so edits
+here reach them only through `npm run release` (PLAN.md: projects load a live worktree). The owner asked for all three parts on 2026-11-21.
 
 ## What the owner wants
 

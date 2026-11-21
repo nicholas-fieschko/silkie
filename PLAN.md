@@ -293,6 +293,17 @@ one prepare-land, or one fixer and gate round, which is less than a rebuild.
 - **In place, not pinned** (owner, 2026-11-21), until silkie has a remote. This replaces "P2P
   runs a pinned copy" above. With it: nothing under `engine/` is edited while a run is live in
   any project, since agents call `queue-tool.mjs` by path throughout a run.
+- **The directory marketplace does load in place** (checked 2026-11-21, Claude Code 2.1.330):
+  `claude plugin list` shows `silkie@silkie` "Read from" the marketplace's folder.
+  `~/.claude/plugins/cache/silkie/silkie/0.1.0` is a stale copy from an earlier install that
+  nothing loads; don't read it as what runs.
+- **Projects load a live worktree** (owner, 2026-11-21, during phase 3's stage A): the
+  marketplace is `~/dev/silkie-live`, a worktree on the `live` branch, and `npm run release`
+  (`scripts/release.mjs`) fast-forwards it to `main` after `verify`, refusing while any
+  project has an item in progress. This retires the rule above that nothing under `engine/` is
+  edited while a run is live: edits on `main` reach no project until a release. Main is tried in
+  a project with `claude --plugin-dir ~/dev/silkie`, which takes precedence over the installed
+  copy of the same name.
 - **Order** (owner, 2026-11-21): switch P2P first, while parity still guards it
   (`docs/handoff-phase3.md`); then one `/silk` command that launches a background run when
   items are ready, lets deploys follow the deploy login pick by pick, plans beside the run, and
