@@ -54,6 +54,7 @@ let TRAILER_KEYS; // the attribution keys commits keep, or null for every line
 let REDACT; // [[path, placeholder]] longest first, or null
 let PRE_MERGE_CHECK; // a command, or null
 let VERIFY_FULL; // the config's verify.full template
+let DEPLOY_CHECK; // the config's deploy.check: { command, expect? }, or null
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -84,6 +85,7 @@ export function configure(config, hooks = {}) {
   REDACT = config.redactPaths ? redactions(config) : null;
   PRE_MERGE_CHECK = config.preMergeCheck || null;
   VERIFY_FULL = config.verify.full;
+  DEPLOY_CHECK = (config.deploy && config.deploy.check) || null;
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -1184,10 +1186,17 @@ function cmdPick(o, trailers) {
       trailers,
     );
   }
+  // Deploys follow the login: each pick that starts a build checks it, and the runner gives
+  // those items the rules it says. An item keeps the rules it started with.
+  const deployReady =
+    o['deploy-check'] && assignments.some((a) => !a.plan)
+      ? deployLoginReady()
+      : undefined;
   return {
     ok: true,
     stop,
     assignments,
+    ...(deployReady === undefined ? {} : { deployReady }),
     // The agent relaying this answer runs on a small model: the script checks the list it
     // copied against this count, so a dropped assignment stops the run instead of idling a slot.
     assigned: assignments.length,
@@ -1201,6 +1210,21 @@ function cmdPick(o, trailers) {
     mergedTrunk: merged.resolved,
     ...(planTreeProblem ? { planTreeProblem } : {}),
   };
+}
+
+const DEPLOY_CHECK_TIMEOUT_MS = 20_000;
+
+// The config's deploy.check: ready when the command exits 0 within its timeout and, with
+// `expect`, prints exactly that. Anything else (no login, an expired one, a hang) is not ready.
+export function deployLoginReady(check = DEPLOY_CHECK) {
+  if (!check) return false;
+  const result = spawnSync('sh', ['-c', check.command], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    encoding: 'utf8',
+    timeout: DEPLOY_CHECK_TIMEOUT_MS,
+  });
+  if (result.status !== 0) return false;
+  return check.expect === undefined || result.stdout.trim() === check.expect.trim();
 }
 
 // A land retry's work comes back as it was parked: the item commit on its old base, which
@@ -2042,7 +2066,7 @@ const COMMANDS = {
   refresh: cmdRefresh,
 };
 const REPEATED = new Set(['trailer', 'var']);
-const BOOLEAN = new Set(['merge', 'resume', 'keep-conflict']);
+const BOOLEAN = new Set(['merge', 'resume', 'keep-conflict', 'deploy-check']);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;

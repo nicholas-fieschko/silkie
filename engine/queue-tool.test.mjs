@@ -781,6 +781,60 @@ describe('pick', () => {
     assert.match(r.g(r.integration, 'log', '-1', '--format=%b'), /Co-Authored-By: Test/);
   });
 
+  describe('deploy login check', () => {
+    // Configured with a check, then P2P's own config back; the commands stand in for a login.
+    let hooks;
+    before(async () => {
+      hooks = await loadHooks(P2P);
+    });
+    const withCheck = (check, fn) => {
+      configure({ ...P2P, deploy: { ...P2P.deploy, check } }, hooks);
+      try {
+        return fn();
+      } finally {
+        configure(P2P, hooks);
+      }
+    };
+
+    it('says the login is ready when the check prints what the config expects', () => {
+      const r = makeRepo();
+      const out = withCheck(
+        { command: 'echo 416392610810', expect: '416392610810' },
+        () => pick(r, { 'deploy-check': true }),
+      );
+      assert.equal(out.ok, true, out.problem);
+      assert.equal(out.deployReady, true);
+    });
+
+    for (const [why, check] of [
+      [
+        'prints another account',
+        { command: 'echo 111111111111', expect: '416392610810' },
+      ],
+      ['fails', { command: 'echo token expired >&2; exit 255', expect: '416392610810' }],
+      ['fails with no expect', { command: 'exit 1' }],
+    ]) {
+      it(`says it is not ready when the check ${why}`, () => {
+        const r = makeRepo();
+        const out = withCheck(check, () => pick(r, { 'deploy-check': true }));
+        assert.equal(out.ok, true, out.problem);
+        assert.equal(out.deployReady, false);
+      });
+    }
+
+    it('runs no check unless the runner asks for one, nor when no build is picked', () => {
+      const marker = join(tmpdir(), `silkie-check-${process.pid}-${Date.now()}`);
+      const check = { command: `touch '${marker}'` };
+      const r = makeRepo();
+      const unasked = withCheck(check, () => pick(r));
+      assert.equal('deployReady' in unasked, false);
+      writeFileSync(join(r.auto, 'STOP'), '');
+      const stopped = withCheck(check, () => pick(r, { 'deploy-check': true }));
+      assert.equal('deployReady' in stopped, false);
+      assert.equal(existsSync(marker), false);
+    });
+  });
+
   it('starts nothing once the stop file exists', () => {
     const r = makeRepo();
     writeFileSync(join(r.auto, 'STOP'), '');

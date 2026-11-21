@@ -151,6 +151,15 @@ export function createHarness({ project, queue }) {
         `assigned:${plan.assignments.map((a) => `${a.slot}=${a.id}`).join(',')}`,
       );
       const assigned = plan.assignments.length;
+      // The deploy login check, when the runner asks for it and a build is picked: scripted
+      // answers in order (world.deployChecks), else the world's deployReady.
+      const checked =
+        / --deploy-check( |$)/m.test(prompt) && plan.assignments.some((a) => !a.plan);
+      const deployReady = checked
+        ? world.deployChecks && world.deployChecks.length
+          ? world.deployChecks.shift()
+          : (world.deployReady ?? false)
+        : undefined;
       // What the relay agent copies back can differ from what the tool printed.
       if (world.relay) plan.assignments = plan.assignments.map(world.relay);
       if (world.relayList) plan.assignments = world.relayList(plan.assignments);
@@ -162,6 +171,7 @@ export function createHarness({ project, queue }) {
         reconciled: [],
         dirtySlots: [],
         uncommittedPlanFiles: [],
+        ...(deployReady === undefined ? {} : { deployReady }),
       };
     }
 

@@ -192,6 +192,32 @@ describe('the project config', () => {
       /deploy needs setup/,
     ],
     [
+      'a deploy check with no command to run',
+      {
+        deploy: {
+          name: 'n',
+          allowed: 'a',
+          denied: 'd',
+          setup: 's',
+          check: { expect: '1' },
+        },
+      },
+      /deploy\.check needs command/,
+    ],
+    [
+      'a deploy check with a key it does not read',
+      {
+        deploy: {
+          name: 'n',
+          allowed: 'a',
+          denied: 'd',
+          setup: 's',
+          check: { command: 'true', timeout: 5 },
+        },
+      },
+      /deploy\.check: unknown timeout/,
+    ],
+    [
       'a visual reviewer with no devices to look on',
       {
         lanes: [

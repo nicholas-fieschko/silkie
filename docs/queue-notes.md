@@ -255,8 +255,12 @@ before it.
   PROGRESS.md. Product, copy, privacy, cost, security, anything for Elisabeth, or anything hard
   to reverse makes the item `blocked` with a question and a proposal.
 - **Deploys.** `/silkie:run` deploys unless its arguments say `no-deploy` (owner, 2026-11-15,
-  and again 2026-11-21 for the plugin), and only when Setup finds the deploy login ready: a run
-  launched while signed out says so in its log and carries on without deploys. The script's own
+  and again 2026-11-21 for the plugin), and only while the deploy login is ready. With the
+  config's `deploy.check`, each pick that starts a build runs the check and gives those items
+  the rules it says: a run launched signed out starts deploying once the owner logs in from
+  another session (through the shared `~/.aws` cache), an expired login turns deploys off from
+  the next pick, an item keeps the rules it started with, and the log records each change.
+  Without a check, Setup's answer holds for the run. The script's own
   default is off, so a run launched by hand deploys only when its args say so. Without it, platform items stop at `cdk synth`, assertion tests and
   cdk-nag. With it, agents may deploy to dev only, after
   checking the account id: `DEV_ACCOUNT` in the script is 416392610810, reached through the

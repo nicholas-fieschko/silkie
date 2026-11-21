@@ -225,6 +225,22 @@ export function resolveConfig(raw, { root } = {}) {
       if (typeof c.deploy[k] !== 'string') throw new Error(`config deploy needs ${k}`);
       placeholders(`deploy.${k}`, c.deploy[k], []);
     }
+    // Optional: a command whose output says the deploy login is live, run at every pick, so
+    // deploys follow the login through the run rather than Setup's one answer.
+    const check = c.deploy.check;
+    if (check !== undefined) {
+      if (!check || typeof check.command !== 'string' || !check.command.trim()) {
+        throw new Error('config deploy.check needs command, a shell command');
+      }
+      if (check.expect !== undefined && typeof check.expect !== 'string') {
+        throw new Error(
+          'config deploy.check.expect is the output the command must print',
+        );
+      }
+      const extra = Object.keys(check).filter((k) => !['command', 'expect'].includes(k));
+      if (extra.length)
+        throw new Error(`config deploy.check: unknown ${extra.join(', ')}`);
+    }
   }
   if (c.devices) checkDevices(c.devices);
   checkTemplates(c);

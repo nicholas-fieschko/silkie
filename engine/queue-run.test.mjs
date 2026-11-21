@@ -1920,6 +1920,70 @@ describe('deploys', () => {
   });
 });
 
+describe('deploys that follow the login', () => {
+  // P2P's config with a login check: each pick that starts a build checks it.
+  const CHECKED = {
+    ...P2P_PROJECT,
+    deploy: {
+      ...P2P_PROJECT.deploy,
+      check: {
+        command:
+          'aws sts get-caller-identity --profile p2p-dev-app --query Account --output text',
+        expect: '416392610810',
+      },
+    },
+  };
+  const APP_SERIAL = { project: CHECKED, lanes: ['app'], slots: { app: 1 }, maxItems: 3 };
+  const deploys = (world, id) =>
+    !/AWS: no deploys/.test(world.prompts[`implement:${id}`]);
+
+  it('turns deploys on at the pick after a login made mid-run, and logs the change', async () => {
+    const world = makeWorld({ deployReady: false, deployChecks: [false, true, true] });
+    const { logs } = await runWith(world, { ...APP_SERIAL, allowDeploy: true });
+    assert.match(world.prompts['pick:1'], / --deploy-check( |$)/m);
+    assert.deepEqual(
+      ['A01', 'A02', 'A04'].map((id) => deploys(world, id)),
+      [false, true, true],
+    );
+    assert.ok(logs.some((l) => /Deploys wait for the p2p-dev-app profile/.test(l)));
+    assert.equal(logs.filter((l) => /^Deploys on:/.test(l)).length, 1);
+    assert.ok(!logs.some((l) => /^Deploys off:/.test(l)));
+  });
+
+  it('turns deploys off from the next pick when the login expires', async () => {
+    const world = makeWorld({ deployReady: true, deployChecks: [true, false] });
+    const { logs } = await runWith(world, {
+      ...APP_SERIAL,
+      maxItems: 2,
+      allowDeploy: true,
+    });
+    assert.deepEqual(
+      ['A01', 'A02'].map((id) => deploys(world, id)),
+      [true, false],
+    );
+    assert.equal(logs.filter((l) => /^Deploys off:/.test(l)).length, 1);
+  });
+
+  it('asks for no check when the run is told no-deploy', async () => {
+    const world = makeWorld({ deployReady: true, deployChecks: [true] });
+    await runWith(world, { ...APP_SERIAL, maxItems: 1, allowDeploy: false });
+    assert.doesNotMatch(world.prompts['pick:1'], /--deploy-check/);
+    assert.equal(deploys(world, 'A01'), false);
+  });
+
+  it("keeps Setup's one answer for a config with no check", async () => {
+    const world = makeWorld({ deployReady: true, deployChecks: [false] });
+    await runWith(world, {
+      ...APP_SERIAL,
+      project: P2P_PROJECT,
+      maxItems: 1,
+      allowDeploy: true,
+    });
+    assert.doesNotMatch(world.prompts['pick:1'], /--deploy-check/);
+    assert.equal(deploys(world, 'A01'), true);
+  });
+});
+
 describe('the run’s arguments', () => {
   // One valid value for each key the script reads, so a key it starts reading has to be added
   // here, and to the list it accepts.

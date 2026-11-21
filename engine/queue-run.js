@@ -126,6 +126,10 @@ const SLOT_COUNTS = {
 };
 const MAX_ITEMS = (args && args.maxItems) || Infinity;
 const ALLOW_DEPLOY = Boolean(args && args.allowDeploy);
+// With the config's deploy.check, deploys follow the login pick by pick: each pick that starts a
+// build checks it, and those items get the rules it says. Without one, Setup's answer holds all run.
+const DEPLOY_CHECK = Boolean(ALLOW_DEPLOY && P.deploy && P.deploy.check);
+let deployNow = false; // whether an item picked now may deploy
 const MERGE_TO_TRUNK = Boolean(args && args.mergeToTrunk);
 const TRAILER_GIVEN =
   (args && args.commitTrailer) ||
@@ -516,6 +520,10 @@ const PICK_SCHEMA = {
     malformed: { type: 'array', items: { type: 'string' } },
     uncommittedPlanFiles: { type: 'array', items: { type: 'string' } },
     mergedTrunk: { type: 'array', items: { type: 'string' } },
+    deployReady: {
+      type: 'boolean',
+      description: 'Present only when the tool printed it.',
+    },
     planTreeProblem: { type: 'string' },
     landRetryProblems: {
       type: 'array',
@@ -2240,6 +2248,7 @@ async function pickRound(setup) {
         busy: [...busy.keys()].join(','),
         exclude: [...claimed].join(','),
         max: MAX_ITEMS === Infinity ? undefined : MAX_ITEMS - itemsStarted,
+        'deploy-check': DEPLOY_CHECK,
         trailer: TRAILER_LINES,
       }),
       PICK_SCHEMA,
@@ -2300,6 +2309,17 @@ async function pickRound(setup) {
     );
     return;
   }
+  if (DEPLOY_CHECK && typeof result.deployReady === 'boolean') {
+    if (result.deployReady !== deployNow) {
+      log(
+        result.deployReady
+          ? `Deploys on: ${P.deploy.name} is ready; items picked from now on may deploy`
+          : `Deploys off: ${P.deploy.name} is not ready; items picked from now on don't deploy, and those in flight keep their rules`,
+      );
+    }
+    deployNow = result.deployReady;
+  }
+  const itemSetup = { ...setup, allowDeploy: deployNow };
   for (const a of result.assignments || []) {
     const slot = slotById(a.slot);
     if (!slot || busy.has(slot.id) || claimed.has(a.id)) {
@@ -2332,7 +2352,7 @@ async function pickRound(setup) {
     if (!isPlan) itemsStarted++;
     busy.set(
       slot.id,
-      (isPlan ? runPlan(slot, item) : runItem(slot, item, setup))
+      (isPlan ? runPlan(slot, item) : runItem(slot, item, itemSetup))
         .catch((e) => ({
           id: item.id,
           slot: slot.id,
@@ -2560,7 +2580,9 @@ if (!setup || !setup.ok) {
 }
 if (ALLOW_DEPLOY && !setup.deployReady) {
   log(
-    `Deploys requested but ${P.deploy ? P.deploy.name : 'no deploy config'} is not ready; continuing without deploys.`,
+    DEPLOY_CHECK
+      ? `Deploys wait for ${P.deploy.name}: not ready at Setup; each pick checks it again.`
+      : `Deploys requested but ${P.deploy ? P.deploy.name : 'no deploy config'} is not ready; continuing without deploys.`,
   );
 }
 (setup.repaired || []).forEach((r) => log(`Setup repaired: ${r}`));
@@ -2583,7 +2605,8 @@ log(
 );
 
 phase('Queue');
-await schedule({ ...setup, allowDeploy: ALLOW_DEPLOY && setup.deployReady });
+deployNow = ALLOW_DEPLOY && Boolean(setup.deployReady);
+await schedule(setup);
 
 // For the owner accumulates a line per check per item, and lines go stale: a later item meets the
 // check, or a note describes runner state that no longer holds. the owner reads this section after
