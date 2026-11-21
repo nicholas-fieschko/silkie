@@ -3,10 +3,10 @@
 // shell access, so each of these used to be a model reading or hand-editing a 1,600-line file
 // under the run's lock. An agent now runs one command and returns the JSON it prints.
 //
-//   node queue-tool.mjs <read|pick|apply|park|rebase|land|plan-changes|finish|next-id> --repo <integration> …
+//   node queue-tool.mjs <read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id> --repo <integration> …
 //
 // Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync,
@@ -53,6 +53,7 @@ let GIT_ENV; // extra environment for every git command, or null
 let TRAILER_KEYS; // the attribution keys commits keep, or null for every line
 let REDACT; // [[path, placeholder]] longest first, or null
 let PRE_MERGE_CHECK; // a command, or null
+let VERIFY_FULL; // the config's verify.full template
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -82,6 +83,7 @@ export function configure(config, hooks = {}) {
   TRAILER_KEYS = Array.isArray(config.commitTrailers) ? config.commitTrailers : null;
   REDACT = config.redactPaths ? redactions(config) : null;
   PRE_MERGE_CHECK = config.preMergeCheck || null;
+  VERIFY_FULL = config.verify.full;
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -1474,16 +1476,76 @@ const hasItemCommit = (cwd, range, id) =>
 // verify has to run again. The base is read here, before the rebase. A shell variable doesn't
 // survive between an agent's Bash calls, and a base recomputed after the rebase is the new head,
 // which would skip verify over another slot's code.
-// rebase leaves what it found for land to check, so an agent that skips the verify it asked for
-// can't land: the record says verify was needed, and land wants --verify-passed.
-const rebaseRecordPath = (slotDir) =>
-  `${git(slotDir, ['rev-parse', '--absolute-git-dir'])}/silkie-rebase.json`;
-function readRebaseRecord(slotDir) {
+// rebase leaves the sha it rebased onto for verify and land to check.
+const slotRecordPath = (slotDir, name) =>
+  `${git(slotDir, ['rev-parse', '--absolute-git-dir'])}/silkie-${name}.json`;
+const rebaseRecordPath = (slotDir) => slotRecordPath(slotDir, 'rebase');
+function readSlotRecord(slotDir, name) {
   try {
-    return JSON.parse(readFileSync(rebaseRecordPath(slotDir), 'utf8'));
+    return JSON.parse(readFileSync(slotRecordPath(slotDir, name), 'utf8'));
   } catch {
     return null;
   }
+}
+const readRebaseRecord = (slotDir) => readSlotRecord(slotDir, 'rebase');
+
+// The config's verify.full with its placeholders filled: the slot (its id is the branch's last
+// part, auto/<id>) and the sha the item was rebased onto.
+function fillVerify(template, vars) {
+  return String(template).replace(/\{\{([\w.]+)\}\}/g, (_, name) => {
+    const value = name.split('.').reduce((o, k) => (o == null ? undefined : o[k]), vars);
+    if (value === undefined || value === null) {
+      throw new Error(`verify.full names {{${name}}}, which queue-tool can't supply`);
+    }
+    return String(value);
+  });
+}
+
+// Outside the lock: the item's one full verify, run by the tool rather than reported by an agent.
+// A pass is recorded against the committed tree verify saw; land refuses any other tree. Until
+// 2026-11-20 land took an agent's --verify-passed, and asked for even that only when the rebase
+// moved code: fan-platform's review found W01 landed on the agent's word alone. `--resume` is
+// passed on to a verify that resumes past its own deadline.
+function cmdVerify(o) {
+  const { branch } = o;
+  const slotDir = o['slot-dir'];
+  slotOnBranch(slotDir, branch);
+  const record = slotRecordPath(slotDir, 'verify');
+  if (existsSync(record)) rmSync(record);
+  const rebased = readRebaseRecord(slotDir);
+  if (!rebased) {
+    return { ok: false, problem: 'no `queue-tool rebase` record: rebase before verify' };
+  }
+  const command = `${fillVerify(VERIFY_FULL, {
+    slot: { id: branch.replace(/^auto\//, ''), dir: slotDir, branch },
+    since: ` --since ${rebased.onto}`,
+  })}${o.resume ? ' --resume' : ''}`;
+  const head = git(slotDir, ['rev-parse', 'HEAD']);
+  const tree = git(slotDir, ['rev-parse', 'HEAD^{tree}']);
+  const started = Date.now();
+  // Verify's own output goes to stderr, so the agent reads it and stdout stays one JSON result.
+  const result = spawnSync('sh', ['-c', command], {
+    cwd: slotDir,
+    stdio: ['ignore', 2, 2],
+    ...gitEnv(),
+  });
+  const seconds = Math.round((Date.now() - started) / 1000);
+  const exit = result.status ?? result.signal ?? String(result.error);
+  const changed = git(slotDir, ['status', '--porcelain']);
+  const moved = git(slotDir, ['rev-parse', 'HEAD']) !== head;
+  if (result.status !== 0 || changed || moved) {
+    return {
+      ok: true,
+      passed: false,
+      exit,
+      seconds,
+      ...(changed || moved
+        ? { problem: 'verify changed the worktree; it must only read it' }
+        : {}),
+    };
+  }
+  writeFileSync(record, JSON.stringify({ tree, head, onto: rebased.onto, seconds }));
+  return { ok: true, passed: true, exit, seconds };
 }
 
 function cmdRebase(o) {
@@ -1630,13 +1692,25 @@ function cmdLand(o, trailers, readStdin) {
       problem: `no \`queue-tool rebase\` record for ${verified.out.slice(0, 7)}: rebase before landing`,
     };
   }
-  if (record.needsVerify && !o['verify-passed']) {
+  const passed = readSlotRecord(slotDir, 'verify');
+  if (
+    !passed ||
+    passed.onto !== verified.out ||
+    passed.tree !== git(slotDir, ['rev-parse', `${branch}^{tree}`])
+  ) {
     return {
       ok: false,
-      problem:
-        'the rebase brought in changes verify has to see, and verify was not reported green',
+      unverified: true,
+      problem: `no passing \`queue-tool verify\` record for ${branch} as it stands: verify before landing`,
     };
   }
+  const verifiedSpec = {
+    ...spec,
+    fields: {
+      ...spec.fields,
+      Verified: `full verify exited 0 in ${passed.seconds}s on the item's tree, run by queue-tool before landing`,
+    },
+  };
   if (git(repo, ['merge-base', branch, 'HEAD']) !== verified.out) {
     return notLanded(
       `${branch} is not based on ${verified.out.slice(0, 7)}, where it was verified`,
@@ -1669,11 +1743,15 @@ function cmdLand(o, trailers, readStdin) {
   const sha = git(repo, ['rev-parse', '--short', 'HEAD']);
   const recorded = notes.length
     ? {
-        ...spec,
-        fields: Object.assign({}, spec.fields, ...notes.map((n) => n.fields || {})),
+        ...verifiedSpec,
+        fields: Object.assign(
+          {},
+          verifiedSpec.fields,
+          ...notes.map((n) => n.fields || {}),
+        ),
         forOwner: [...(spec.forOwner || []), ...notes.flatMap((n) => n.ownerLines || [])],
       }
-    : spec;
+    : verifiedSpec;
   const runtime = notes.length
     ? { landNotes: notes.flatMap((n) => n.ownerLines || []) }
     : {};
@@ -1956,6 +2034,7 @@ const COMMANDS = {
   apply: cmdApply,
   park: cmdPark,
   rebase: cmdRebase,
+  verify: cmdVerify,
   land: cmdLand,
   'plan-changes': cmdPlanChanges,
   finish: cmdFinish,
@@ -1963,7 +2042,7 @@ const COMMANDS = {
   refresh: cmdRefresh,
 };
 const REPEATED = new Set(['trailer', 'var']);
-const BOOLEAN = new Set(['merge', 'verify-passed', 'keep-conflict']);
+const BOOLEAN = new Set(['merge', 'resume', 'keep-conflict']);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -2021,5 +2100,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     result = { ok: false, problem: String(e.message || e).trim() };
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  process.exitCode = result.ok ? 0 : 1;
+  process.exitCode = result.ok && result.passed !== false ? 0 : 1;
 }

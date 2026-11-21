@@ -236,3 +236,21 @@ Proposals (the smallest option taken; the owner's to confirm):
   The runner logs both, and the stub harness returns an empty `deletedWip`.
 - The parity baseline is now P2P's runner at 23cbc658. Parity: 117 runs, 2581 calls
   identical. `npm test`: 355 tests, 353 pass, 2 skipped.
+
+## 2026-11-21: the landing verify is the tool's, not an agent's word
+
+- `queue-tool verify` runs the config's `verify.full` in the slot and, on exit 0 with the
+  worktree untouched and HEAD unmoved, records the committed tree it saw (`silkie-verify.json`
+  in the slot's git dir). `land` refuses any tree without that record (`unverified`, which the
+  runner parks as `needs-review: landing verify did not pass`) and writes the item's `Verified`
+  line from it. Until now `land` took prepare-land's `--verify-passed`, and only when the
+  rebase had moved code, so an item whose base hadn't moved landed on the agent's word.
+- `verify.full` may name only `{{slot.id}}`, `{{slot.dir}}`, `{{slot.branch}}` and `{{since}}`,
+  which the tool can fill; the config refuses anything else.
+- A verify that writes an untracked, unignored file into the worktree now counts as failed: a
+  project's first run on this engine shows whether its verify does.
+- Listed in `test/parity/allowed.mjs`: the verify step's wording, `--verify-passed` gone, the
+  runner's `Verified` field gone, the land schema's `unverified`. Parity: 118 runs, 2581 calls
+  identical. `npm test`: 366 tests, 364 pass, 2 skipped.
+- A P2P audit the same day: P2P's runner is byte-identical to the parity baseline (23cbc658),
+  and its only later tooling commit (075f4654, the start note) is 9140a67 here.

@@ -619,6 +619,27 @@ after(() => {
 // them, so a command that reads or moves one instead of dev shows up as a wrong result.
 const RELEASE_BRANCHES = ['staging', 'main'];
 
+// What P2P's verify.full (`node scripts/verify.mjs --slot {{slot.id}}{{since}}`) runs in a fixture:
+// it fails when a tracked file holds the marker, logs its arguments where a test asks, and writes
+// into the worktree when a test asks it to misbehave.
+const BROKEN = ['BRO', 'KEN'].join('');
+const FIXTURE_VERIFY = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+if (process.env.FIXTURE_VERIFY_LOG) {
+  appendFileSync(process.env.FIXTURE_VERIFY_LOG, process.argv.slice(2).join(' ') + '\\n');
+}
+if (process.env.FIXTURE_VERIFY_WRITES) writeFileSync('written-by-verify.txt', 'x');
+if (process.env.FIXTURE_VERIFY_COMMITS) {
+  execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'made by verify']);
+}
+const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\\0').filter(Boolean);
+const marker = ['BRO', 'KEN'].join('');
+if (files.some((f) => readFileSync(f, 'utf8').includes(marker))) {
+  console.error('VERIFY FAIL tests');
+  process.exit(1);
+}
+`;
+
 let repoCount = 0;
 function makeRepo({ slots = ['app', 'app-2'] } = {}) {
   const base = join(root, `r${++repoCount}`);
@@ -640,6 +661,8 @@ function makeRepo({ slots = ['app', 'app-2'] } = {}) {
     '# 16\n\n## §2\n\n## §4\n',
   );
   writeFileSync(join(project, 'app.txt'), 'v1\n');
+  mkdirSync(join(project, 'scripts'));
+  writeFileSync(join(project, 'scripts/verify.mjs'), FIXTURE_VERIFY);
   writeFileSync(join(project, 'package-lock.json'), '{\n  "v": 1\n}\n');
   writeFileSync(
     join(
@@ -815,8 +838,12 @@ function startItem(r, slot, id, file = 'app.txt', content = `${id}\n`) {
 }
 const rebase = (r, slot, id) =>
   tool(r, 'rebase', { 'slot-dir': r.slot(slot), branch: `auto/${slot}`, id });
-const land = (r, slot, verifiedAt, spec, flags = {}) =>
-  tool(
+const verify = (r, slot, flags = {}) =>
+  tool(r, 'verify', { 'slot-dir': r.slot(slot), branch: `auto/${slot}`, ...flags });
+// prepare-land always verifies before land; a test about a missing verify says so.
+const land = (r, slot, verifiedAt, spec, flags = {}, { verified = true } = {}) => {
+  if (verified) verify(r, slot);
+  return tool(
     r,
     'land',
     {
@@ -828,12 +855,13 @@ const land = (r, slot, verifiedAt, spec, flags = {}) =>
     },
     spec,
   );
+};
 // The whole path for an item nothing else is racing.
 function landItem(r, slot, id, file, content) {
   startItem(r, slot, id, file, content);
   const prepared = rebase(r, slot, id);
   assert.equal(prepared.ok, true, prepared.problem);
-  const out = land(r, slot, prepared.onto, SPEC(id), { 'verify-passed': true });
+  const out = land(r, slot, prepared.onto, SPEC(id));
   assert.equal(out.landed, true, JSON.stringify(out));
   return out;
 }
@@ -937,6 +965,138 @@ describe('rebase', () => {
   });
 });
 
+describe('verify', () => {
+  it('records a pass that land turns into the Verified line', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    const { onto } = rebase(r, 'app', 'A02');
+    const out = verify(r, 'app');
+    assert.equal(out.passed, true, JSON.stringify(out));
+    assert.equal(out.exit, 0);
+    const landed = land(r, 'app', onto, SPEC('A02'), {}, { verified: false });
+    assert.equal(landed.landed, true, landed.problem);
+    const block = itemBlock(readFileSync(join(r.integration, QUEUE_REL), 'utf8'), 'A02');
+    assert.match(
+      block,
+      /- Verified: full verify exited 0 in \d+s on the item's tree, run by queue-tool/,
+    );
+  });
+
+  it('records no pass when verify fails, so land refuses', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02', 'app.txt', `${BROKEN}\n`);
+    const { onto } = rebase(r, 'app', 'A02');
+    const out = verify(r, 'app');
+    assert.equal(out.ok, true);
+    assert.equal(out.passed, false);
+    assert.equal(out.exit, 1);
+    const landed = land(r, 'app', onto, SPEC('A02'), {}, { verified: false });
+    assert.equal(landed.ok, false);
+    assert.equal(r.queueAt(r.integration).A02.status, 'in-progress');
+  });
+
+  it("won't land a commit made after the pass, until verify sees it", () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    rebase(r, 'app', 'A02');
+    assert.equal(verify(r, 'app').passed, true);
+    r.commit(r.slot('app'), 'app.txt', 'changed after verify\n', 'More A02');
+    const { onto } = rebase(r, 'app', 'A02');
+    const stale = land(r, 'app', onto, SPEC('A02'), {}, { verified: false });
+    assert.equal(stale.ok, false);
+    assert.match(stale.problem, /verify/);
+    assert.equal(land(r, 'app', onto, SPEC('A02')).landed, true);
+  });
+
+  it('drops an earlier pass when a later run changes the worktree', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    const { onto } = rebase(r, 'app', 'A02');
+    assert.equal(verify(r, 'app').passed, true);
+    process.env.FIXTURE_VERIFY_WRITES = '1';
+    try {
+      const out = verify(r, 'app');
+      assert.equal(out.passed, false);
+      assert.match(out.problem, /changed the worktree/);
+    } finally {
+      delete process.env.FIXTURE_VERIFY_WRITES;
+    }
+    rmSync(join(r.slot('app'), 'written-by-verify.txt'));
+    const landed = land(r, 'app', onto, SPEC('A02'), {}, { verified: false });
+    assert.equal(landed.ok, false);
+  });
+
+  it('records no pass when verify moves HEAD, though the tree is the same', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    rebase(r, 'app', 'A02');
+    process.env.FIXTURE_VERIFY_COMMITS = '1';
+    try {
+      const out = verify(r, 'app');
+      assert.equal(out.passed, false);
+      assert.match(out.problem, /changed the worktree/);
+    } finally {
+      delete process.env.FIXTURE_VERIFY_COMMITS;
+    }
+  });
+
+  it('refuses a pass recorded against another onto, even for the same tree', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    rebase(r, 'app', 'A02');
+    assert.equal(verify(r, 'app').passed, true);
+    // auto/integration moves and moves back: a new onto, the same tree for the slot.
+    r.commit(r.integration, 'other.txt', 'x\n', 'Add other');
+    r.g(r.integration, 'rm', '-q', 'other.txt');
+    r.g(r.integration, 'commit', '-q', '-m', 'Remove other');
+    const tree = r.g(r.slot('app'), 'rev-parse', 'HEAD^{tree}');
+    const { onto } = rebase(r, 'app', 'A02');
+    assert.equal(r.g(r.slot('app'), 'rev-parse', 'HEAD^{tree}'), tree);
+    const out = land(r, 'app', onto, SPEC('A02'), {}, { verified: false });
+    assert.equal(out.ok, false);
+    assert.equal(out.unverified, true);
+  });
+
+  it("fills in the slot and the rebase's onto, and passes --resume on", () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    const { onto } = rebase(r, 'app', 'A02');
+    const log = join(r.auto, 'verify-args.log');
+    process.env.FIXTURE_VERIFY_LOG = log;
+    try {
+      verify(r, 'app');
+      verify(r, 'app', { resume: true });
+    } finally {
+      delete process.env.FIXTURE_VERIFY_LOG;
+    }
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+      `--slot app --since ${onto}`,
+      `--slot app --since ${onto} --resume`,
+    ]);
+  });
+
+  it('refuses to run before a rebase or over uncommitted changes', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    const early = verify(r, 'app');
+    assert.equal(early.ok, false);
+    assert.match(early.problem, /rebase before verify/);
+    rebase(r, 'app', 'A02');
+    r.write(r.slot('app'), 'app.txt', 'uncommitted\n');
+    const dirty = verify(r, 'app');
+    assert.equal(dirty.ok, false);
+    assert.match(dirty.problem, /uncommitted changes/);
+  });
+});
+
 describe('land', () => {
   it('rebases over status edits, fast-forwards, and records the outcome in one step', () => {
     const r = makeRepo();
@@ -992,20 +1152,30 @@ describe('land', () => {
     });
   }
 
-  it('refuses when verify was needed and not reported green, and lands once it is', () => {
+  it('refuses without a passing queue-tool verify record, and lands once verify passes', () => {
     const r = makeRepo();
     pick(r, { slots: 'app,app-2', max: 2 });
     startItem(r, 'app', 'A02');
     landItem(r, 'app-2', 'A04', 'other.txt');
     const prepared = rebase(r, 'app', 'A02');
-    assert.equal(prepared.needsVerify, true);
-    const skipped = land(r, 'app', prepared.onto, SPEC('A02'));
+    const before = head(r);
+    const skipped = land(r, 'app', prepared.onto, SPEC('A02'), {}, { verified: false });
     assert.equal(skipped.ok, false);
-    assert.match(skipped.problem, /verify/);
-    const verified = land(r, 'app', prepared.onto, SPEC('A02'), {
-      'verify-passed': true,
-    });
+    assert.match(skipped.problem, /no passing `queue-tool verify` record/);
+    assert.equal(head(r), before);
+    const verified = land(r, 'app', prepared.onto, SPEC('A02'));
     assert.equal(verified.landed, true, verified.problem);
+  });
+
+  it('refuses even when the rebase moved nothing, as an unverified item never lands', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    startItem(r, 'app', 'A02');
+    const prepared = rebase(r, 'app', 'A02');
+    assert.equal(prepared.needsVerify, false);
+    const out = land(r, 'app', prepared.onto, SPEC('A02'), {}, { verified: false });
+    assert.equal(out.ok, false);
+    assert.equal(r.queueAt(r.integration).A02.status, 'in-progress');
   });
 
   it('refuses a --verified-at that its rebase did not record', () => {
@@ -1293,10 +1463,10 @@ describe('a rebase conflict kept for a resolver', () => {
     assert.equal(again.rebased, false);
     assert.equal(again.onto, kept.onto);
     assert.equal(again.needsVerify, true, 'the resolution is code no verify has seen');
-    const unverified = land(r, 'app', again.onto, SPEC('A02'));
+    const unverified = land(r, 'app', again.onto, SPEC('A02'), {}, { verified: false });
     assert.equal(unverified.ok, false);
     assert.match(unverified.problem, /verify/);
-    const landed = land(r, 'app', again.onto, SPEC('A02'), { 'verify-passed': true });
+    const landed = land(r, 'app', again.onto, SPEC('A02'));
     assert.equal(landed.landed, true, landed.problem || landed.why);
     assert.equal(
       r.g(r.integration, 'show', 'HEAD~1:app.txt'),
@@ -1310,7 +1480,7 @@ describe('a rebase conflict kept for a resolver', () => {
     tool(r, 'rebase', { ...keep, 'keep-conflict': true });
     resolve(r);
     const again = tool(r, 'rebase', keep);
-    land(r, 'app', again.onto, SPEC('A02'), { 'verify-passed': true });
+    land(r, 'app', again.onto, SPEC('A02'));
     pick(r, { slots: 'app', max: 1, exclude: 'A03' });
     startItem(r, 'app', 'A03', 'third.txt');
     const next = tool(r, 'rebase', { ...keep, id: 'A03' });
@@ -2741,7 +2911,7 @@ describe('identity keys', () => {
         },
         forOwner: [`look at ${r.auto}/integration`],
       };
-      const out = land(r, 'app', prepared.onto, spec, { 'verify-passed': true });
+      const out = land(r, 'app', prepared.onto, spec);
       assert.equal(out.landed, true, JSON.stringify(out));
     });
     const queue = readFileSync(join(r.integration, QUEUE_REL), 'utf8');

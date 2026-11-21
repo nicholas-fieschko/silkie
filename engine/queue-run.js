@@ -801,6 +801,7 @@ const LAND_SCHEMA = {
     added: { type: 'array', items: { type: 'string' } },
     // What the project's land hooks recorded (P2P: a production runtime move).
     landNotes: { type: 'array', items: { type: 'string' } },
+    unverified: { type: 'boolean' },
   },
   required: ['ok'],
 };
@@ -1401,7 +1402,11 @@ ${
 `
     : ''
 }${VERIFY_STEP}. VERIFY, always: this is the item's one full verify. Run
-   \`${verifyFull(slot, '<onto>')}\` with step 3's "onto" sha in place of <onto>${P.verify.sinceNote}.
+   \`node ${shq(TOOL)} verify --project ${shq(PROJECT)} --repo ${shq(INTEGRATION)} --slot-dir ${shq(slot.dir)} --branch ${shq(slot.branch)}\`.
+   It runs \`${verifyFull(slot, '<onto>')}\` on the committed tree, filling in step 3's "onto" sha
+   for <onto>${P.verify.sinceNote}, prints verify's own output, then JSON with "passed" and "seconds".
+   It records a pass for land, which refuses any tree without one, so never run verify another
+   way. A \`--resume\` added to this command is passed on to verify.
 ${render(P.verify.landing, { resumes: VERIFY_RESUMES })}
 ${VERIFY_STEP + 1}. Return ready true, verifiedAt (step 3's "onto"), planCommitsJudged, verifyRan, verifyPassed and
    verifySeconds.`;
@@ -1650,12 +1655,10 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
         'prepare-land returned ready without running the full verify',
       );
     }
-    // Reviewers' `Unverified` notes predate this verify, and a land agent read "verify.mjs never
-    // ran" there as a reason to refuse --verify-passed: P71b, three refusals of a green verify.
+    // land writes the Verified line itself, from the record queue-tool verify left.
     const landSpec = item.landRetry
       ? retrySpec(item)
       : outcomeSpec(item, impl, review, resolved);
-    landSpec.fields.Verified = `full verify passed at ${String(prep.verifiedAt).slice(0, 8)}, before landing`;
     const land = await locked(() =>
       runTool(
         `land:${item.id}${suffix}`,
@@ -1668,7 +1671,6 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
             branch: slot.branch,
             'verified-at': prep.verifiedAt,
             'plan-judged': (prep.planCommitsJudged || []).join(','),
-            'verify-passed': Boolean(prep.verifyRan && prep.verifyPassed),
             trailer: TRAILER_LINES,
           },
           landSpec,
@@ -1719,6 +1721,14 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
             reason: `landed, then the status edit failed: ${land.queueProblem}`,
           }
         : outcome;
+    }
+    // No passing verify on record: prepare-land said verify passed, but the tool saw no pass.
+    // Preparing again would rerun a red verify; the item needs a look instead.
+    if (land.unverified) {
+      return parkWith(
+        `needs-review: landing verify did not pass (${firstLine(land.problem)})`,
+        land.problem,
+      );
     }
     if (land.planChanged) {
       return parkWith(

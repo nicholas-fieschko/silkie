@@ -299,7 +299,8 @@ function placeholders(where, text, allowed) {
 function checkTemplates(c) {
   const v = c.verify;
   placeholders('verify.quick', v.quick, [SLOT]);
-  placeholders('verify.full', v.full, [SLOT, 'since']);
+  // queue-tool verify fills verify.full from the slot's branch and directory alone.
+  placeholders('verify.full', v.full, ['slot.id', 'slot.dir', 'slot.branch', 'since']);
   placeholders('verify.rules', v.rules, ['owner', SLOT]);
   placeholders('verify.finish', v.finish, ['verifyQuick', 'verifyFull']);
   placeholders('verify.sinceNote', v.sinceNote, []);

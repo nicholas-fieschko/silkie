@@ -39,8 +39,9 @@ const RENAMES = [
 const renamed = (text) => RENAMES.reduce((t, [from, to]) => t.split(from).join(to), text);
 
 // The land result's `runtimeMove` became the generic `landNotes` (a project's land hooks: P2P's
-// runtime move is one, test/fixtures/p2p/.claude/queue/runtime-move.mjs).
-const DROPPED_SCHEMA_KEYS = new Set(['runtimeMove', 'landNotes']);
+// runtime move is one, test/fixtures/p2p/.claude/queue/runtime-move.mjs). `unverified` is new
+// (2026-11-20): land says it refused for want of a queue-tool verify pass, and the runner parks.
+const DROPPED_SCHEMA_KEYS = new Set(['runtimeMove', 'landNotes', 'unverified']);
 function dropKeys(schema) {
   if (Array.isArray(schema)) return schema.map(dropKeys);
   if (!schema || typeof schema !== 'object') return schema;
@@ -65,10 +66,41 @@ const withoutTiming = (prompt) => prompt.replace(/ --(busy|exclude) '[^']*'/g, '
 // where `config` read the runner's; the extracted copy had nothing to name.
 const withoutProject = (prompt) => prompt.replace(/ --project '[^']*'/g, '');
 
+// The landing verify is run by queue-tool, which records a pass against the tree it saw, and land
+// lands only that tree (2026-11-20). Before, prepare-land ran verify itself and land took its
+// --verify-passed, so a green verify was an agent's word. The step now names the tool's command;
+// land gets no --verify-passed and writes the Verified line itself, so the runner's is gone.
+const VERIFY_STEP_OLD =
+  /VERIFY, always: this is the item's one full verify\. Run\n {3}(`[^`]*`) with step 3's "onto" sha in place of <onto>([\s\S]*?)\.\n/;
+const REBASE_COMMAND =
+  /node ('[^']*queue-tool\.mjs') rebase(?: --project '[^']*')? --repo ('[^']*') --slot-dir ('[^']*') --branch ('[^']*')/;
+function verifiedByTool(prompt) {
+  let out = prompt
+    .split(' --verify-passed')
+    .join('')
+    .replace(/,"Verified":"full verify passed at [0-9a-f]+, before landing"/g, '')
+    .replace(/"Verified":"full verify passed at [0-9a-f]+, before landing",?/g, '');
+  const rebase = REBASE_COMMAND.exec(out);
+  if (rebase) {
+    const [, tool, repo, slotDir, branch] = rebase;
+    out = out.replace(
+      VERIFY_STEP_OLD,
+      (_, command, sinceNote) => `VERIFY, always: this is the item's one full verify. Run
+   \`node ${tool} verify --repo ${repo} --slot-dir ${slotDir} --branch ${branch}\`.
+   It runs ${command} on the committed tree, filling in step 3's "onto" sha
+   for <onto>${sinceNote}, prints verify's own output, then JSON with "passed" and "seconds".
+   It records a pass for land, which refuses any tree without one, so never run verify another
+   way. A \`--resume\` added to this command is passed on to verify.
+`,
+    );
+  }
+  return out;
+}
+
 export function normalize(call) {
   return {
     label: call.label,
-    prompt: withoutProject(withoutTiming(renamed(call.prompt))),
+    prompt: withoutProject(verifiedByTool(withoutTiming(renamed(call.prompt)))),
     opts: strip(call.opts),
   };
 }

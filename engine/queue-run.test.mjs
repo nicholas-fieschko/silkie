@@ -523,10 +523,40 @@ describe('landing', () => {
     assert.ok(!world.events.includes('start:A02'));
   });
 
-  it('tells land verify passed when prepare-land ran it green', async () => {
+  it('has queue-tool run the landing verify, and gives land no verify claim of its own', async () => {
     const world = makeWorld({ prep: { A01: { verifyRan: true, verifyPassed: true } } });
     await runWith(world, { lanes: ['app'], slots: { app: 1 }, maxItems: 1 });
-    assert.match(world.prompts['land:A01'], /--verify-passed/);
+    assert.match(
+      world.prompts['prepare-land:A01'],
+      /queue-tool\.mjs' verify --project '[^']+' --repo '[^']+' --slot-dir '[^']+' --branch 'auto\/app'/,
+    );
+    assert.doesNotMatch(world.prompts['land:A01'], /--verify-passed|"Verified"/);
+    // Parity rewrites the old step on both sides, so only this catches its return.
+    assert.doesNotMatch(world.prompts['prepare-land:A01'], /sha in place of <onto>/);
+  });
+
+  it('parks for review, without preparing again, when land finds no passing verify', async () => {
+    const world = makeWorld({
+      land: {
+        A01: [
+          {
+            ok: false,
+            unverified: true,
+            problem: 'no passing `queue-tool verify` record',
+          },
+        ],
+      },
+    });
+    // New behaviour the extracted copy prepares again for; passing the project keeps the parity
+    // check from pairing this run with the baseline's (scripts/parity.mjs, `ownProject`).
+    await runWith(world, {
+      lanes: ['app'],
+      slots: { app: 1 },
+      maxItems: 1,
+      project: P2P_PROJECT,
+    });
+    assert.ok(world.events.includes('parked:A01'));
+    assert.equal(world.prompts['prepare-land:A01:r2'], undefined);
   });
 
   it('parks rather than lands when prepare-land skipped the full verify', async () => {

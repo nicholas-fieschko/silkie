@@ -382,11 +382,16 @@ the next launch after the merge, not the current run.
   source for reads of the plan directory and fails if one reaches past `references/`.
   `queue-tool rebase` reads the slot's base before rebasing (a shell variable doesn't survive an
   agent's Bash calls, and a base recomputed after the rebase is the new head), says whether
-  verify is needed, and records that in the slot's git dir. Prepare-land now runs the full
-  verify on every item regardless (§ Verify policy), so the record is `land`'s backstop rather
-  than what decides whether verify runs. `land` takes `--verified-at` (the
-  commit the rebase went onto), refuses without `--verify-passed` when the record says verify
-  was needed, rebases over exempt moves itself, and sends anything else back. `finish` applies
+  verify is needed, and records the sha it rebased onto in the slot's git dir. Prepare-land
+  runs the full verify on every item through `queue-tool verify`, which runs the config's
+  `verify.full` itself and, on exit 0 with the worktree untouched, records the committed tree it
+  saw. `land` takes `--verified-at` (the commit the rebase went onto), refuses unless that
+  record matches the slot branch's tree and the rebase's onto, rebases over exempt moves itself,
+  and sends anything else back. It writes the item's `Verified` line from the record. A refusal
+  for want of a pass comes back `unverified`, and the runner parks the item for review rather
+  than preparing again, since a second verify of the same red tree would fail the same way. Until
+  2026-11-20 `land` took an agent's `--verify-passed`, and only when the rebase moved code, so
+  an item whose base hadn't moved landed on the agent's word alone. `finish` applies
   the same rule to `dev`: it fast-forwards only to a tree some verify has seen.
 - **A runtime move is recorded at landing, never stopped on** (A137). `land` compares
   `apps/mobile/fingerprint.production.json` at auto/integration's head with the slot's
@@ -438,8 +443,8 @@ the next launch after the merge, not the current run.
   baselines, two answers to one question), a red check, a confirmed gate finding or a second
   conflict parks the item as before. Parking used to be the only answer: 6 of 19 parks, each a
   round trip through the owner and a second full review of a change that had passed one (A18d1,
-  2026-11-06). A resolved conflict's rebase record keeps `needsVerify`, so `land` still wants
-  `--verify-passed` although the slot by then sits on `auto/integration`.
+  2026-11-06). The resolved tree is new, so `land` wants a fresh `queue-tool verify` pass
+  for it, although the slot by then sits on `auto/integration`.
   Feature `PROGRESS.md` files merge with git's `union` driver (`.gitattributes`): slots in
   parallel append to the same one, and on the first slots run A41 and A52 both wrote
   `features/22-follow-ups/PROGRESS.md`, which parked A52 on a conflict in prose.

@@ -170,6 +170,11 @@ describe('the project config', () => {
       /verify\.quick names \{\{since\}\}/,
     ],
     [
+      'a slot field in verify.full that queue-tool verify has no way to fill',
+      { verify: { quick: 'npm test', full: 'npm test --lane {{slot.lane}}' } },
+      /verify\.full names \{\{slot\.lane\}\}/,
+    ],
+    [
       'a text placeholder nobody fills',
       { text: { network: 'ask {{boss}}' } },
       /text\.network names \{\{boss\}\}/,
