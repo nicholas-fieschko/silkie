@@ -287,3 +287,14 @@ one prepare-land, or one fixer and gate round, which is less than a rebuild.
   at its next parity baseline, and fan-platform at its next run.
 - Tests: the stub harness drives each row of the table, including a retry that fails a second
   time, and checks the item reaches a question, never a loop.
+
+## P2P loads silkie in place; `/silk` (2026-11-21)
+
+- **In place, not pinned** (owner, 2026-11-21), until silkie has a remote. This replaces "P2P
+  runs a pinned copy" above. With it: nothing under `engine/` is edited while a run is live in
+  any project, since agents call `queue-tool.mjs` by path throughout a run.
+- **Order** (owner, 2026-11-21): switch P2P first, while parity still guards it
+  (`docs/handoff-phase3.md`); then one `/silk` command that launches a background run when
+  items are ready, lets deploys follow the deploy login pick by pick, plans beside the run, and
+  is reachable as a Remote Control session named `silk q MM/DD` (`docs/handoff-silk.md`); then
+  Part 1 of § Unblocking.
