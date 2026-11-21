@@ -254,9 +254,10 @@ before it.
   library within the decided stack) and records them in the item's `Decisions` field and its
   PROGRESS.md. Product, copy, privacy, cost, security, anything for Elisabeth, or anything hard
   to reverse makes the item `blocked` with a question and a proposal.
-- **Deploys.** `/start-queue` passes `allowDevDeploy: true` unless its arguments say `no-deploy`
-  (owner, 2026-11-15); the script's own default is off, so a run launched by hand deploys only
-  when its args say so. Without it, platform items stop at `cdk synth`, assertion tests and
+- **Deploys.** `/silkie:run` deploys unless its arguments say `no-deploy` (owner, 2026-11-15,
+  and again 2026-11-21 for the plugin), and only when Setup finds the deploy login ready: a run
+  launched while signed out says so in its log and carries on without deploys. The script's own
+  default is off, so a run launched by hand deploys only when its args say so. Without it, platform items stop at `cdk synth`, assertion tests and
   cdk-nag. With it, agents may deploy to dev only, after
   checking the account id: `DEV_ACCOUNT` in the script is 416392610810, reached through the
   `p2p-dev-app` profile. The owner's personal profile is the Organization's management account

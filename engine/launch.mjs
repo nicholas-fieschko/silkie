@@ -44,8 +44,10 @@ const SWITCHES = new Set(['no-merge', 'nomerge', 'allowdeploy', 'deploy', 'no-de
 const UNDER_WAY = new Set(['done', 'done-partial', 'ready', 'in-progress', 'land-retry']);
 
 // The skill's arguments, in any order: a number is maxItems; a lane id runs that lane only;
-// `no-merge` leaves the trunk where it is at wrap-up; `allowDeploy` (or `deploy`) lets items
-// deploy as the config's deploy rules say; `plan N` runs N planners (0 none); `updates 15|60|none`
+// `no-merge` leaves the trunk where it is at wrap-up; a project whose config has a deploy section
+// deploys as its rules say unless told `no-deploy` (the owner, 2026-11-21), and Setup's check of
+// the deploy login turns deploys off for the run when the session isn't signed in; `allowDeploy`
+// (or `deploy`) is accepted and says the default; `plan N` runs N planners (0 none); `updates 15|60|none`
 // sets the progress notes' cadence, which is the session's and never reaches the run. A word not
 // understood is refused, as the run refuses a key it doesn't read: ignored, `no-merg` would merge.
 // So is a value on a switch: `no-merge=false` would otherwise read as no-merge.
@@ -54,7 +56,7 @@ export function parseRunArgs(text, config) {
     .split(/[\s,]+/)
     .filter(Boolean);
   const laneIds = config.lanes.map((l) => l.id);
-  const args = { mergeToTrunk: true };
+  const args = { mergeToTrunk: true, ...(config.deploy ? { allowDeploy: true } : {}) };
   let updates = DEFAULT_UPDATES;
   const problems = [];
   const lanes = [];
@@ -118,7 +120,7 @@ export function parseRunArgs(text, config) {
       } else updates = UPDATES[value];
     } else {
       problems.push(
-        `not understood: "${word}"; the arguments are a number (maxItems), a lane (${laneIds.join(', ')}), no-merge, allowDeploy, plan 0-${MAX_PLAN_SLOTS} and updates 15|60|none`,
+        `not understood: "${word}"; the arguments are a number (maxItems), a lane (${laneIds.join(', ')}), no-merge, no-deploy, plan 0-${MAX_PLAN_SLOTS} and updates 15|60|none`,
       );
     }
   }

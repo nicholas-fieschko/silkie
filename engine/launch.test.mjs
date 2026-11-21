@@ -78,11 +78,21 @@ describe('the run arguments', () => {
     assert.deepEqual(parse('lane web', twoLanes).args.lanes, ['web']);
   });
 
-  it('allows deploys only when the config says how', () => {
+  it('deploys by default when the config says how, unless told no-deploy', () => {
     assert.match(parse('allowDeploy').problems[0], /no deploy section/);
+    assert.equal(
+      parse('').args.allowDeploy,
+      undefined,
+      'a project with no deploy section deployed',
+    );
     const deploys = { ...config, deploy: { name: 'staging' } };
+    assert.equal(
+      parse('', deploys).args.allowDeploy,
+      true,
+      'the default run did not deploy',
+    );
     assert.equal(parse('allowDeploy', deploys).args.allowDeploy, true);
-    assert.equal(parse('deploy', deploys).args.allowDeploy, true);
+    assert.equal(parse('no-deploy', deploys).args.allowDeploy, undefined);
     assert.equal(parse('deploy no-deploy', deploys).args.allowDeploy, undefined);
   });
 
@@ -92,7 +102,6 @@ describe('the run arguments', () => {
       const r = parse(text, deploys);
       assert.equal(r.ok, false, text);
       assert.match(r.problems[0], /is a switch and takes no value/, text);
-      assert.equal(r.args.allowDeploy, undefined, text);
     }
     const r = parse('no-merge=false');
     assert.equal(r.ok, false);

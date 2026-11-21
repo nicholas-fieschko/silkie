@@ -1,7 +1,7 @@
 ---
 name: run
 description: Start an unattended silkie queue run on the ready items, after bringing the trunk up to date; the owner's trunk is fast-forwarded at wrap-up unless told not to. Use when the owner asks to start, launch or kick off the queue.
-argument-hint: '[max items] [lane] [no-merge] [allowDeploy] [plan 0-3] [updates 15|60|none]'
+argument-hint: '[max items] [lane] [no-merge] [no-deploy] [plan 0-3] [updates 15|60|none]'
 disable-model-invocation: true
 ---
 
