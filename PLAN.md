@@ -236,3 +236,54 @@ subtree split`). Check what the plugin system allows, before designing around it
   mode, `/silkie:plan --for-owner` (or `--for-<owner's name>`), § 7 of the skill.
 - Whether the device provider is worth building generically before a second mobile project
   needs it, or stays a P2P-side module the config points at (smallest version: the latter).
+
+## Unblocking: fewer parks, one front door (2026-11-21)
+
+The owner asked for both parts and confirmed the shape below (owner, 2026-11-21): one more fix
+round only when no must-fix is theirs to decide; a verify that fails after a resolved conflict
+becomes a `land-retry` that may fix what the rebase broke; plan offers to start the run at its
+close and keeps asking while it goes, with a hand-off on every question. The aim: the owner never has to work out how to unblock an item. A park the runner
+can clear, it clears once by itself; everything else reaches the owner as a question, in
+`/silkie:plan`, which can also start the run and keep asking while it goes.
+
+### Part 1: the runner retries mechanical parks once
+
+`land-retry` already covers a landing lost to a deadline, a race or a dead agent (queue-notes
+§ statuses). Two causes that are usually mechanical still go straight to `needs-review`:
+
+| Park today (`engine/queue-run.js`) | Proposed |
+|---|---|
+| `landing failed (verify failed after the rebase)` (prepare-land red after a resolved conflict) | `land-retry`. The retry restores `wip/<id>`, and prepare-land gets the red output and may fix what the rebase broke, within the quick check's reach |
+| `landing verify did not pass` (no pass on record) | Same as above |
+| `<n> must-fix left after <rounds> fix rounds` | A new `fix-retry`: the next run restores `wip/<id>` and runs one more fixer and gate round, then lands. Only when no must-fix touches `text.ownerDecides`: the gate tags each must-fix `ownerDecides: true/false` |
+| A must-fix that touches `ownerDecides`, or any retry that fails | `blocked: <owner> (see Question)`, with the question, a proposal and the evidence (the finding, `Partial work`) |
+| Plan changed mid-run, implementer died, review incomplete | Unchanged (`needs-review`) |
+
+Each item gets one retry, whatever the cause: a second failure goes to the owner. A retry costs
+one prepare-land, or one fixer and gate round, which is less than a rebuild.
+
+### Part 2: `/silkie:plan` starts the run and keeps asking
+
+- After § 5, if `ready` items wait and no run is going, plan offers **Start the run**. That runs
+  `/silkie:run`'s preflight and launches the run in the background, so the session holds only the
+  run's final notification, not its agents' output.
+- While the run goes, a watch on the trunk's queue commits (Monitor or wakeups) picks up each new
+  `blocked: <owner> (see Question)` and asks it, as § 4 does. Answers reach the run by commits
+  under `planDir` only (§ 1b), so no agent is ever messaged.
+- Every question gains a **Hand off to a fresh session** option, and it is recommended when the
+  item needs code reading or debugging. It writes nothing new: the queue entry already holds
+  the question, the evidence and `Partial work`. The hand-off is the line
+  `/silkie:plan <id>`, which § 3 extends: for a parked or question item, "Talk it through" may
+  read and fix code on `wip/<id>` in a worktree, then set the item back to `ready` or
+  `land-retry`.
+- The watch ends with the run, and plan closes with § 6's table. Plan saves its progress (asked,
+  answered, handed off) to the scratchpad, so a fresh session can resume the watch.
+
+### Order and constraints
+
+- Part 1 waits for the uncommitted verify-record work in `engine/` (2026-11-21) to land, since
+  it touches the same land path.
+- Both parts change runner prompts and statuses, so the parity list grows. P2P sees the change
+  at its next parity baseline, and fan-platform at its next run.
+- Tests: the stub harness drives each row of the table, including a retry that fails a second
+  time, and checks the item reaches a question, never a loop.
