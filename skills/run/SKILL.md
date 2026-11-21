@@ -106,7 +106,10 @@ statuses and titles (with this checkout's absolute path for `--project`), and
 1. **Start**, right after the Workflow call returns: the agent says what the run sets out to
    accomplish, from the `ready` items in each lane it was given (in file order, up to
    `maxItems`), grouped by what they are for rather than listed one by one, and whether it may
-   deploy.
+   deploy. This brief alone reads the queue with `--repo .` (the trunk, after the preflight),
+   not the integration checkout: the run merges the trunk into `auto/integration` only at its
+   first pick, so at launch that copy can lag the trunk and show ready items as `needs-plan`
+   or `blocked`.
 2. **Progress**: `CronCreate` a recurring job, at an off-minute (`7,22,37,52 * * * *` for 15,
    `7 * * * *` for 60), whose prompt tells this session to launch the progress agent and relay
    its text, nothing else. The agent's brief: since the last update, what landed, what is in
