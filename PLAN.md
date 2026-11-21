@@ -251,13 +251,13 @@ can clear, it clears once by itself; everything else reaches the owner as a ques
 `land-retry` already covers a landing lost to a deadline, a race or a dead agent (queue-notes
 § statuses). Two causes that are usually mechanical still go straight to `needs-review`:
 
-| Park today (`engine/queue-run.js`) | Proposed |
-|---|---|
-| `landing failed (verify failed after the rebase)` (prepare-land red after a resolved conflict) | `land-retry`. The retry restores `wip/<id>`, and prepare-land gets the red output and may fix what the rebase broke, within the quick check's reach |
-| `landing verify did not pass` (no pass on record) | Same as above |
-| `<n> must-fix left after <rounds> fix rounds` | A new `fix-retry`: the next run restores `wip/<id>` and runs one more fixer and gate round, then lands. Only when no must-fix touches `text.ownerDecides`: the gate tags each must-fix `ownerDecides: true/false` |
-| A must-fix that touches `ownerDecides`, or any retry that fails | `blocked: <owner> (see Question)`, with the question, a proposal and the evidence (the finding, `Partial work`) |
-| Plan changed mid-run, implementer died, review incomplete | Unchanged (`needs-review`) |
+| Park today (`engine/queue-run.js`)                                                             | Proposed                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `landing failed (verify failed after the rebase)` (prepare-land red after a resolved conflict) | `land-retry`. The retry restores `wip/<id>`, and prepare-land gets the red output and may fix what the rebase broke, within the quick check's reach                                                               |
+| `landing verify did not pass` (no pass on record)                                              | Same as above                                                                                                                                                                                                     |
+| `<n> must-fix left after <rounds> fix rounds`                                                  | A new `fix-retry`: the next run restores `wip/<id>` and runs one more fixer and gate round, then lands. Only when no must-fix touches `text.ownerDecides`: the gate tags each must-fix `ownerDecides: true/false` |
+| A must-fix that touches `ownerDecides`, or any retry that fails                                | `blocked: <owner> (see Question)`, with the question, a proposal and the evidence (the finding, `Partial work`)                                                                                                   |
+| Plan changed mid-run, implementer died, review incomplete                                      | Unchanged (`needs-review`)                                                                                                                                                                                        |
 
 Each item gets one retry, whatever the cause: a second failure goes to the owner. A retry costs
 one prepare-land, or one fixer and gate round, which is less than a rebuild.
