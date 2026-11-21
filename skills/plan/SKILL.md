@@ -103,6 +103,20 @@ auto/integration` **before the first edit**. If it can't fast-forward, stop and 
 - An `in-progress` item is not worked on: its block changing on the trunk parks it.
 - Leave alone any `needs-plan` item with no note while a run is going: a planner may be drafting
   it, and two drafts of one entry stop the run on a merge conflict.
+- **The watch.** The run parks an item on the owner's answer (`blocked: <owner> (see Question)`)
+  on `auto/integration`, which the trunk sees only at wrap-up. So for as long as the run goes,
+  keep a `Monitor` (`timeout_ms` 1800000, the most) on:
+
+  ```bash
+  node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" questions --repo . --watch 60 --seen <ids>
+  ```
+
+  `<ids>`, comma-separated: the question items already shown in § 1's table or asked this
+  session. Each `question <id> · <title>` line is one the run just parked: fast-forward (above),
+  read its entry, and ask it as § 4 does, at the next pause between the owner's answers, never
+  over a question already open. `run-ended` ends the watch. When the monitor expires, arm it
+  again with every id seen so far. Keep the ids asked, answered and handed off in
+  `<scratchpad>/silkie-watch.md`, so a fresh session can resume the watch with `--seen`.
 
 ## 2. Redraft what the plan slot gave up on
 
@@ -314,8 +328,11 @@ what it builds in a clause.
 - **A question item:** the question is the entry's `Question:`, in its own words, with the
   planner's proposal as the first option, `(Recommended)` when you agree with it, and the brief
   in every preview. Add **Rain check** (leave it blocked, nothing changes) and **Talk it
-  through**. A short factual question from the owner ("how simple is this?") is answered from
-  the code, then the item is asked again.
+  through**, and **Hand off to a fresh session**, recommended over Talk it through when
+  settling it needs code read or debugged. The hand-off writes nothing: the entry already holds
+  the question, the evidence and `Partial work`. Give the owner the line to start it with,
+  `/silkie:plan <id>`, and leave the item as it is. A short factual question from the owner
+  ("how simple is this?") is answered from the code, then the item is asked again.
 - **A precondition only the owner can meet** (a spot check, a secret to write): record their
   answers, and set `Status: blocked: <the precondition>` rather than `ready`, so a build doesn't
   start and stop on it. Say what's left in a single "Waiting on <owner>" line.
@@ -378,7 +395,11 @@ owner or anyone else. If an item was approved without a review, because the owne
 step for it, say so: it's the one thing they should know they skipped. Then one line for the
 `needs-plan` items not picked, by group, so the owner knows what is still parked, and the
 commits made (short sha and subject) with anything left uncommitted and why. When `ready` items
-are waiting and no run is going, end with the next step: `/silkie:run`.
+are waiting and no run is going, offer to start one (AskUserQuestion: **Start the run**,
+recommended, or **Not now**). On yes, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §§ 1
+to 3 with no arguments (its preflight, the background `Workflow` launch and the start note),
+then keep § 1b's watch until the run ends. A run going, § 1b's watch keeps this session open
+past this close.
 
 ## 7. With `--for-owner`: the For <owner> pass
 

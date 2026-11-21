@@ -3,6 +3,7 @@
 //   node launch.mjs preflight --repo . [--stdin] [--args '<the skill's arguments>']
 //                             [--trailer '<line>']... [--commit-plans] [--force] [--dry-run]
 //   node launch.mjs stop --repo .
+//   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
 //
 // `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
 // /start-queue did by hand, refusing first when a run is already working (in-progress items; the
@@ -18,6 +19,13 @@
 //
 // `stop` writes STOP under the config's worktree root, which the running run reads at its next
 // pick.
+//
+// `questions` lists the items waiting on the owner's answer (`blocked: <owner> (see Question)`,
+// or the implementer's `blocked: question for <owner> …`) on auto/integration, where a run writes
+// them, and on the trunk, and whether a run still has items in progress. With `--watch` it polls
+// every <seconds> and prints one line per question not yet seen (`question <id> · <title>`),
+// then `run-ended` and exits once no item is in progress: a Monitor's event stream for
+// /silkie:plan's watch.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -201,6 +209,54 @@ export function inProgressItems(repo, project) {
   const trunkQueue = join(project.root, project.queue);
   if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
   return [...found.values()];
+}
+
+const QUESTION = /\(see Question\)/;
+
+// Question items on auto/integration first (where a run parks them), then the trunk's own.
+export function questionItems(repo, project) {
+  const found = new Map();
+  const look = (text, where) => {
+    if (!text) return;
+    for (const i of parseQueue(text)) {
+      if (i.status === 'blocked' && QUESTION.test(i.statusText) && !found.has(i.id)) {
+        found.set(i.id, { id: i.id, title: i.title, where });
+      }
+    }
+  };
+  const shown = git(
+    repo,
+    ['show', `${INTEGRATION_BRANCH}:${project.queue}`],
+    project.gitEnv,
+  );
+  if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
+  const trunkQueue = join(project.root, project.queue);
+  if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
+  return [...found.values()];
+}
+
+export async function questions(repo, o = {}) {
+  const project = await projectConfig(repo);
+  const now = () => ({
+    items: questionItems(repo, project),
+    running: inProgressItems(repo, project).length > 0,
+  });
+  if (!o.watch) return { ok: true, ...now() };
+  const seen = new Set(o.seen);
+  const say = o.say || ((line) => process.stdout.write(`${line}\n`));
+  const wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  for (;;) {
+    const { items, running } = now();
+    for (const q of items.filter((i) => !seen.has(i.id))) {
+      seen.add(q.id);
+      say(`question ${q.id} · ${q.title}`);
+    }
+    if (!running) {
+      say('run-ended');
+      return null;
+    }
+    await wait(o.watch * 1000);
+  }
 }
 
 // The startable items in the run's lanes, counted on the trunk's queue as it stands now.
@@ -477,6 +533,8 @@ function parseCli(argv) {
     commitPlans: false,
     dryRun: false,
     force: false,
+    watch: 0,
+    seen: [],
     argsText: '',
     stdin: false,
   };
@@ -486,10 +544,14 @@ function parseCli(argv) {
     else if (flag === '--dry-run') o.dryRun = true;
     else if (flag === '--force') o.force = true;
     else if (flag === '--stdin') o.stdin = true;
-    else if (['--repo', '--args', '--trailer'].includes(flag)) {
+    else if (['--repo', '--args', '--trailer', '--watch', '--seen'].includes(flag)) {
       const value = rest[++n];
       if (value === undefined) throw new Error(`${flag} needs a value`);
       if (flag === '--repo') o.repo = value;
+      else if (flag === '--watch') {
+        o.watch = Number(value);
+        if (!(o.watch >= 5)) throw new Error('--watch takes seconds, 5 or more');
+      } else if (flag === '--seen') o.seen = value.split(',').filter(Boolean);
       else if (flag === '--args') o.argsText = value;
       else o.trailers.push(value);
     } else throw new Error(`unexpected argument: ${flag}`);
@@ -509,7 +571,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (command === 'preflight') result = await preflight(o.repo, o);
     else if (command === 'stop') result = await stopRun(o.repo);
-    else throw new Error(`unknown command "${command}"; one of preflight, stop`);
+    else if (command === 'questions') {
+      result = await questions(o.repo, o);
+      if (result === null) process.exit(0);
+    } else
+      throw new Error(`unknown command "${command}"; one of preflight, stop, questions`);
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };
   }

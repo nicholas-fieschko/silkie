@@ -40,4 +40,26 @@ describe('the skills', () => {
     assert.match(live, /Only if the owner says it died[^]*--force/);
     assert.match(live, /Never pass\s+`--force` on your own judgment/);
   });
+
+  it('/silk follows run and plan from their files rather than a copy of them', () => {
+    const silk = skill('silk');
+    assert.match(silk, /disable-model-invocation: true/);
+    for (const other of ['run', 'plan']) {
+      assert.match(
+        silk,
+        new RegExp(`\\$\\{CLAUDE_PLUGIN_ROOT\\}/skills/${other}/SKILL\\.md`),
+      );
+    }
+    assert.doesNotMatch(silk, /launch\.mjs/, "the preflight command is run's to give");
+    assert.match(silk, /\/rc silk q <MM\/DD>/);
+  });
+
+  it('/silkie:plan watches a run for questions and offers to start one', () => {
+    const plan = skill('plan');
+    assert.match(plan, /launch\.mjs" questions --repo \. --watch 60 --seen/);
+    assert.match(plan, /\*\*Hand off to a fresh session\*\*/);
+    const close = plan.slice(plan.indexOf('## 6. Close'), plan.indexOf('## 7.'));
+    assert.match(close, /\*\*Start the run\*\*/);
+    assert.doesNotMatch(close, /next step: `\/silkie:run`/);
+  });
 });

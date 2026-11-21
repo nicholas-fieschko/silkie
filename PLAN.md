@@ -311,3 +311,10 @@ one prepare-land, or one fixer and gate round, which is less than a rebuild.
   items are ready, lets deploys follow the deploy login pick by pick, plans beside the run, and
   is reachable as a Remote Control session named `silk q MM/DD` (`docs/handoff-silk.md`); then
   Part 1 of § Unblocking.
+- **`/silk` done** (2026-11-21, PROGRESS.md): the config's `deploy.check` runs at each pick; the
+  `silk` skill (the bare `/silk` resolves for a plugin skill); plan's watch
+  (`launch.mjs questions --watch` under a Monitor), its hand-off option and its offer to start
+  the run. Not built from § Unblocking Part 2: "Talk it through" reading and fixing code on
+  `wip/<id>` in a worktree. The Remote Control name needs the session started with it (a shell
+  function, the owner's to add); a session already open is told to paste `/rc silk q <MM/DD>`.
+  Next: § Unblocking Part 1.

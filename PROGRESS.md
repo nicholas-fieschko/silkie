@@ -272,3 +272,28 @@ release` moves it to `main`.
   deleted, and its docs point here. The parity check is retired (`test/parity/`,
   `scripts/parity.mjs`, the harness's baseline mode); `test/fixtures/p2p/` stays as the
   runner's full-featured fixture.
+
+## 2026-11-21: `/silk`, deploys that follow the login
+
+- **Deploys follow the login.** The config's optional `deploy.check: { command, expect? }` is
+  run by `queue-tool pick --deploy-check` whenever a pick starts a build (20s; ready on exit 0
+  and, with `expect`, that exact output). The runner passes the flag when the run may deploy and
+  the config has a check, and gives those items `deploy.allowed` or `deploy.denied` from the
+  answer, so a run launched signed out deploys from the first pick after a login made elsewhere,
+  and an expired login turns deploys off from the next pick. An item keeps the rules it started
+  with; the log records each change. Without a check, Setup's answer holds as before. Default
+  on unless `no-deploy` (c1ed51d, the same day) settles 2026-11-19's proposals 2 and 4.
+- **`/silk`** (`skills/silk/SKILL.md`): the preflight and background launch of `/silkie:run`,
+  then `/silkie:plan` §§ 0 to 6 beside the run, both followed from their files. The bare
+  `/silk` resolves for a plugin skill: probed headless with `--plugin-dir`, its first act was
+  reading run's and plan's files (a made-up name is refused).
+- **Plan's watch**: `launch.mjs questions` lists the items parked on the owner's answer, on
+  `auto/integration` and the trunk; `--watch <s>` prints each new one once and `run-ended`
+  when nothing is in progress, as a Monitor's events. Plan § 1b keeps it for the run, re-armed
+  with `--seen` at each 30-minute expiry; § 4 gains **Hand off to a fresh session** (the line
+  `/silkie:plan <id>`); § 6 offers to start the run instead of naming `/silkie:run`.
+- **Remote Control** can't be turned on or named by a skill: `silk` tells a session not yet
+  connected to paste `/rc silk q <MM/DD>`. The shell function that starts the named session
+  with `/silk` is the owner's to add to their dotfiles.
+- To confirm at the first run: that a login made in another terminal reaches the run's agents
+  (through the shared `~/.aws` cache).

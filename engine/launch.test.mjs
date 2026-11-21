@@ -26,6 +26,7 @@ import {
   parseStdinInput,
   preflight,
   projectConfig,
+  questions,
   RUNNER,
   stopRun,
   TOOL,
@@ -677,5 +678,83 @@ describe('stop', () => {
     } finally {
       process.env.HOME = saved;
     }
+  });
+});
+
+describe("questions, for /silkie:plan's watch", () => {
+  // The trunk as the run's integration branch would hold it: W01 in progress, W02 parked on a
+  // question; then the run parks W03 on one too, and lands W01.
+  const onIntegration = (dir, text) => {
+    git(dir, 'switch', '-q', '-c', 'auto/integration');
+    writeFileSync(join(dir, 'plan/QUEUE.md'), text);
+    commitAll(dir, 'queue: run');
+    git(dir, 'switch', '-q', 'main');
+  };
+  const setStatus = (text, id, status) =>
+    text.replace(new RegExp(`(### ${id} [^]*?- Status: )[^\\n]*`), `$1${status}`);
+
+  it("lists the items waiting on an answer, on the run's branch and the trunk", async () => {
+    const dir = makeRepo({
+      queue: setStatus(QUEUE, 'W03', 'blocked: question for Sam (see Question)'),
+    });
+    let text = setStatus(QUEUE, 'W01', 'in-progress (web)');
+    text = setStatus(text, 'W02', 'blocked: Sam (see Question)');
+    onIntegration(dir, text);
+    const r = await questions(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(
+      r.items.map((i) => `${i.id}@${i.where}`),
+      ['W02@auto/integration', 'W03@main'],
+    );
+    assert.equal(r.running, true);
+  });
+
+  it('with --watch, says each new question once, and run-ended when nothing is in progress', async () => {
+    const dir = makeRepo();
+    let text = setStatus(QUEUE, 'W01', 'in-progress (web)');
+    text = setStatus(text, 'W02', 'blocked: Sam (see Question)');
+    onIntegration(dir, text);
+    const said = [];
+    let polls = 0;
+    const steps = [
+      // Second poll: the run parks W03 on a question.
+      () => {
+        git(dir, 'switch', '-q', 'auto/integration');
+        writeFileSync(
+          join(dir, 'plan/QUEUE.md'),
+          setStatus(text, 'W03', 'blocked: Sam (see Question)'),
+        );
+        commitAll(dir, 'queue: W03 blocked');
+        git(dir, 'switch', '-q', 'main');
+      },
+      // Third: W01 lands and the run ends.
+      () => {
+        git(dir, 'switch', '-q', 'auto/integration');
+        const now = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+        writeFileSync(join(dir, 'plan/QUEUE.md'), setStatus(now, 'W01', 'done abc1234'));
+        commitAll(dir, 'queue: W01 done');
+        git(dir, 'switch', '-q', 'main');
+      },
+    ];
+    const r = await questions(dir, {
+      watch: 60,
+      seen: [],
+      say: (line) => said.push(line),
+      wait: async () => steps[polls++]?.(),
+    });
+    assert.equal(r, null);
+    assert.deepEqual(said, [
+      'question W02 · Pricing page',
+      'question W03 · Account page, after sign-in',
+      'run-ended',
+    ]);
+  });
+
+  it('leaves out what --seen names, so a re-armed watch asks nothing twice', async () => {
+    const dir = makeRepo();
+    onIntegration(dir, setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)'));
+    const said = [];
+    await questions(dir, { watch: 60, seen: ['W02'], say: (l) => said.push(l) });
+    assert.deepEqual(said, ['run-ended']);
   });
 });
