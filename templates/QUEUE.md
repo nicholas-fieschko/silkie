@@ -20,6 +20,9 @@ Created {{date}} by `/silkie:brainstorm`.
   - `in-progress (<slot>)`: set by the runner; the next run resumes it first.
   - `land-retry: <why>`: built and reviewed, landing failed for a reason outside the change;
     the next run lands it without rebuilding it.
+  - `fix-retry: <why>`: reviewed, with must-fix findings left (`Left to fix`) that an agent may
+    fix alone; the next run gives it one more fix round, then lands it. A retry that fails asks
+    {{owner}} a question instead.
   - `needs-review: <why>`: the runner stopped; partial work is on `wip/<id>`.
   - `done <sha>` / `done-partial <sha>: unmet …`: landed on `auto/integration`.
 - **Answering.** The runner writes `Question:` on the item and a line under "Waiting on

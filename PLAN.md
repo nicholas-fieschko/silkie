@@ -264,6 +264,10 @@ can clear, it clears once by itself; everything else reaches the owner as a ques
 Each item gets one retry, whatever the cause: a second failure goes to the owner. A retry costs
 one prepare-land, or one fixer and gate round, which is less than a rebuild.
 
+Done 2026-11-21 (PROGRESS.md). The findings field is `Left to fix` (a field name takes no
+hyphen), and the conflict resolver's own red verify stays `needs-review`: its retry would land a
+resolution no gate reviewed.
+
 ### Part 2: `/silkie:plan` starts the run and keeps asking
 
 - After § 5, if `ready` items wait and no run is going, plan offers **Start the run**. That runs

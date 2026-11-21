@@ -488,6 +488,10 @@ const PICK_SCHEMA = {
           blockHash: { type: 'string' },
           landRetry: { type: 'boolean' },
           landAs: { type: 'string' },
+          retryWhy: { type: 'string' },
+          fixRetry: { type: 'boolean' },
+          mustFixLeft: { type: 'array', items: { type: 'string' } },
+          commitMessage: { type: 'string' },
         },
         required: ['slot', 'id', 'title', 'lane', 'resumed'],
       },
@@ -661,10 +665,27 @@ const REVIEW_SCHEMA = {
   required: ['issues', 'summary', 'confidence'],
 };
 
+// The fix-round gate tags each finding: a must-fix left after the last round waits for one
+// more fix round in the next run only when none is the owner's to decide.
+const GATE_ISSUE = REVIEW_SCHEMA.properties.issues.items;
 const GATE_SCHEMA = {
   ...REVIEW_SCHEMA,
   properties: {
     ...REVIEW_SCHEMA.properties,
+    issues: {
+      type: 'array',
+      items: {
+        ...GATE_ISSUE,
+        properties: {
+          ...GATE_ISSUE.properties,
+          ownerDecides: {
+            type: 'boolean',
+            description: `True when fixing it means a choice that is ${OWNER}'s to make.`,
+          },
+        },
+        required: [...GATE_ISSUE.required, 'ownerDecides'],
+      },
+    },
     verifyPassed: {
       type: 'boolean',
       description: 'The verify command you ran exited 0.',
@@ -765,6 +786,12 @@ const PREP_SCHEMA = {
       items: { type: 'string' },
       description:
         'With ready false only: the "files" the rebase command listed when it reported "conflict": "files".',
+    },
+    retryFixed: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'A land retry only: each fix you made to turn the verify green, one line each.',
     },
     problem: { type: 'string' },
   },
@@ -1241,8 +1268,8 @@ trailers).`,
 
 // Saving the work, resetting the slot and recording the status are one queue-tool command, so
 // no step half-happens and nothing in it waits on a permission prompt under the lock.
-function park(slot, item, statusLine, impl, fields = {}) {
-  const questions = (impl && impl.questions) || [];
+function park(slot, item, statusLine, impl, fields = {}, asked = []) {
+  const questions = [...((impl && impl.questions) || []), ...asked];
   const spec = {
     id: item.id,
     subject: `queue: ${item.id} ${statusLine.split(':')[0]}`,
@@ -1354,10 +1381,11 @@ other steps apply again.`
   item.landRetry
     ? `
 
-A land retry: ${item.id} was built and reviewed in an earlier run, and its landing failed for a
-reason outside the change. The pick put its parked work back in the slot, usually already
-committed (step 2 then finds the "Queue item ${item.id}." line). Change nothing but what these
-steps say.`
+A land retry: ${item.id} was built and reviewed in an earlier run, and its landing failed${
+        item.retryWhy ? ` (${firstLine(item.retryWhy)})` : ''
+      }. The pick put its parked work back in the slot, usually already committed (step 2 then
+finds the "Queue item ${item.id}." line). Change nothing but what these steps say, and the one
+fix step ${VERIFY_STEP} allows.`
     : ''
 }
 
@@ -1417,7 +1445,18 @@ ${
    for <onto>${P.verify.sinceNote}, prints verify's own output, then JSON with "passed" and "seconds".
    It records a pass for land, which refuses any tree without one, so never run verify another
    way. A \`--resume\` added to this command is passed on to verify.
-${render(P.verify.landing, { resumes: VERIFY_RESUMES })}
+${render(P.verify.landing, { resumes: VERIFY_RESUMES })}${
+  item.landRetry
+    ? `
+   On this land retry, a verify that fails (not one cut short by its deadline) gets one fix
+   before you return: what the rebase or what landed underneath broke, within reach of the
+   affected-files check. Read the failure, fix its cause in the item's code (never weaken an
+   assertion, skip a test or lower a threshold), run \`${verifyQuick(slot)} --since auto/integration\`,
+   fold the fix into the item commit (\`git -C ${slot.dir} add -A && git -C ${slot.dir} commit --amend --no-edit\`),
+   and run the VERIFY command again. List each fix in retryFixed. If it is still red, or the fix
+   would change what the item does, return as the failure says above.`
+    : ''
+}
 ${VERIFY_STEP + 1}. Return ready true, verifiedAt (step 3's "onto"), planCommitsJudged, verifyRan, verifyPassed and
    verifySeconds.`;
 
@@ -1586,8 +1625,8 @@ function retryFields(item, impl, review, resolved) {
 }
 
 // A retry lands with the status its park recorded. Its owner lines and follow-ups were
-// written at the park, so it adds none.
-function retrySpec(item) {
+// written at the park, so it adds only what the retry itself changed.
+function retrySpec(item, fixed = []) {
   const landAs = item.landAs || 'done';
   const partial = /^done-partial\b/.test(landAs);
   return {
@@ -1597,26 +1636,46 @@ function retrySpec(item) {
       ? landAs.replace(/^done-partial:?\s*/, 'done-partial {sha}: ')
       : 'done {sha}',
     fields: {},
-    removeFields: ['Land as', 'Partial work'],
-    forOwner: [],
+    removeFields: ['Land as', 'Partial work', 'Left to fix', 'Commit message'],
+    forOwner: fixed.length
+      ? [`landed on its retry after a fix the review did not see: ${fixed.join('; ')}`]
+      : [],
     followUps: [],
   };
 }
 
+// A retry that fails, whatever the cause, goes to the owner as a question: an item gets one
+// retry, never a loop.
+const retryFailedQuestion = (item, why) => ({
+  question: `${item.id}'s retry failed too (${firstLine(why)}). How should it go on?`,
+  unblocks: `landing ${item.id}`,
+  proposal: `hand it off with \`/silkie:plan ${item.id}\` to read its Partial work and fix what broke, then set it to land-retry`,
+});
+
 async function landItem(slot, item, impl, review, setup, parkWith) {
   let resolved = null; // one resolution per item: a second conflict is the owner's
+  const retried = Boolean(item.landRetry || item.fixRetry);
+  // Once an item has had its retry, any landing that fails asks the owner, with the evidence on
+  // its Partial work branch.
+  const askOwner = (why) =>
+    parkWith(`blocked: ${OWNER} (see Question)`, why, {}, {}, [
+      retryFailedQuestion(item, why),
+    ]);
   // A landing that failed for a reason outside the change (a verify deadline, a lost race, an
-  // agent that died preparing) waits as `land-retry` for the next run to land, unbuilt and
-  // unreviewed again. Once only: a retry that fails the same way goes to the owner.
+  // agent that died preparing, a verify the rebase turned red) waits as `land-retry` for the
+  // next run to land, unbuilt and unreviewed again. Once only.
   const parkForRetry = (why) =>
-    item.landRetry
-      ? parkWith(`needs-review: landing failed again on its retry (${why})`, why)
+    retried
+      ? askOwner(why)
       : parkWith(
           `land-retry: ${why}`,
           why,
           {},
           retryFields(item, impl, review, resolved),
         );
+  // Not the runner's to retry: a retried item asks, anything else waits for review.
+  const parkStuck = (status, why) =>
+    retried ? askOwner(why) : parkWith(`needs-review: ${status}`, why);
   let verifySeconds = 0;
   for (let attempt = 1; attempt <= LAND_ATTEMPTS; attempt++) {
     const suffix = attempt > 1 ? `:r${attempt}` : '';
@@ -1642,7 +1701,7 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
     const conflictFiles = prep.conflictFiles || [];
     if (!prep.ready && conflictFiles.length && !resolved && attempt < LAND_ATTEMPTS) {
       const outcome = await resolveConflict(slot, item, impl, setup, conflictFiles);
-      if (!outcome.ok) return parkWith(`needs-review: ${outcome.status}`, outcome.reason);
+      if (!outcome.ok) return parkStuck(outcome.status, outcome.reason);
       resolved = outcome;
       continue; // prepare again: the plan check, the rebase record and the full verify
     }
@@ -1651,23 +1710,34 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
         `verify ran past its deadline${VERIFY_RESUMES ? ` after ${VERIFY_RESUMES} resumes` : ''}${prep.problem ? `: ${firstLine(prep.problem)}` : ''}`,
       );
     }
-    if (!prep.ready || (prep.verifyRan && !prep.verifyPassed)) {
-      return parkWith(
-        `needs-review: landing failed (${firstLine(prep.problem || 'verify failed after the rebase')})`,
-        prep.problem || 'verify failed after the rebase',
+    // A red full verify is the item's first: the implementer, fixer and gate run only the
+    // quick check. Its retry restores the work and may fix what the rebase broke.
+    if (prep.verifyRan && !prep.verifyPassed) {
+      return parkForRetry(
+        `verify failed after the rebase: ${firstLine(prep.problem || 'no output given')}`,
+      );
+    }
+    if (!prep.ready) {
+      return parkStuck(
+        `landing failed (${firstLine(prep.problem || 'not ready, no reason given')})`,
+        prep.problem || 'prepare-land returned not ready',
       );
     }
     // The implementer, fixer and gate run only the quick check, so this is the item's one full
     // verify: an agent that skipped it would land a tree no coverage ratchet or bundle saw.
     if (!prep.verifyRan) {
-      return parkWith(
-        'needs-review: landing skipped the full verify',
+      return parkStuck(
+        'landing skipped the full verify',
         'prepare-land returned ready without running the full verify',
       );
     }
     // land writes the Verified line itself, from the record queue-tool verify left.
-    const landSpec = item.landRetry
-      ? retrySpec(item)
+    const retryFixed = item.landRetry ? prep.retryFixed || [] : [];
+    if (retryFixed.length) {
+      log(`[${slot.id}] ${item.id}: its retry fixed ${retryFixed.join('; ')}`);
+    }
+    const landSpec = retried
+      ? retrySpec(item, retryFixed)
       : outcomeSpec(item, impl, review, resolved);
     const land = await locked(() =>
       runTool(
@@ -1705,7 +1775,7 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
       const unmet = impl.unmetCriteria || [];
       log(`[${slot.id}] ${item.id} landed as ${land.sha}`);
       for (const note of land.landNotes || []) log(`[${slot.id}] ${item.id} ${note}`);
-      const partial = item.landRetry
+      const partial = retried
         ? /^done-partial\b/.test(item.landAs || '')
         : unmet.length > 0;
       const outcome = {
@@ -1714,6 +1784,8 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
         result: partial ? 'done-partial' : 'done',
         sha: land.sha,
         ...(item.landRetry ? { landRetry: true } : {}),
+        ...(item.fixRetry ? { fixRetry: true } : {}),
+        ...(retryFixed.length ? { retryFixed } : {}),
         ...(verifySeconds ? { verifySeconds: Math.round(verifySeconds) } : {}),
         unmet: unmet.map((c) => c.criterion),
         forOwner: impl.forOwner,
@@ -1733,11 +1805,10 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
         : outcome;
     }
     // No passing verify on record: prepare-land said verify passed, but the tool saw no pass.
-    // Preparing again would rerun a red verify; the item needs a look instead.
+    // Preparing again in this run would rerun a red verify; the retry may fix it.
     if (land.unverified) {
-      return parkWith(
-        `needs-review: landing verify did not pass (${firstLine(land.problem)})`,
-        land.problem,
+      return parkForRetry(
+        `landing verify did not pass: ${firstLine(land.problem || 'no pass on record')}`,
       );
     }
     if (land.planChanged) {
@@ -1757,11 +1828,11 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
 
 async function runItem(slot, item, setup) {
   log(
-    `[${slot.id}] ${item.id} · ${item.title}${item.landRetry ? ' (landing again)' : item.resumed ? ' (resuming)' : ''}`,
+    `[${slot.id}] ${item.id} · ${item.title}${item.landRetry ? ' (landing again)' : item.fixRetry ? ' (fixing again)' : item.resumed ? ' (resuming)' : ''}`,
   );
   let impl = null;
-  const parkWith = async (statusLine, reason, extra = {}, fields = {}) => {
-    const parked = await park(slot, item, statusLine, impl, fields);
+  const parkWith = async (statusLine, reason, extra = {}, fields = {}, asked = []) => {
+    const parked = await park(slot, item, statusLine, impl, fields, asked);
     const result = statusLine.split(':')[0];
     return parked.ok
       ? { id: item.id, slot: slot.id, result, reason, saved: parked.saved, ...extra }
@@ -1786,6 +1857,7 @@ async function runItem(slot, item, setup) {
     };
     return landItem(slot, item, impl, { unverified: [] }, setup, parkWith);
   }
+  if (item.fixRetry) return fixAgain(slot, item, setup, parkWith);
 
   impl = await implement(slot, item, setup);
   if (!impl) {
@@ -1824,11 +1896,63 @@ async function runItem(slot, item, setup) {
     const describe = review.confirmed
       .map(
         (v, n) =>
-          `${n + 1}. [${v.finding.severity}] [${v.finding.file}${v.finding.line ? ':' + v.finding.line : ''}] ${v.finding.description}\n   Suggested: ${v.finding.suggestion}${v.verdict.fixIsSound === false ? `\n   WARNING: the suggested fix was judged unsound (${v.verdict.reasoning}). Fix the cause; don't apply the suggestion as written.` : ''}`,
+          `${n + 1}. ${describeFinding(v.finding)}${v.verdict.fixIsSound === false ? `\n   WARNING: the suggested fix was judged unsound (${v.verdict.reasoning}). Fix the cause; don't apply the suggestion as written.` : ''}`,
       )
       .join('\n\n');
-    const fixReport = await agent(
-      `Fix review findings for queue item ${item.id}. Each SURVIVED adversarial verification.
+    const r = await fixRound(slot, item, impl, setup, describe, round, parkWith);
+    if (r.parked) return r.parked;
+    review = { ...review, confirmed: r.confirmed };
+    gateMustFix = r.confirmed.map((v) => v.finding);
+    if (!gateMustFix.length) break;
+  }
+  if (gateMustFix.length) {
+    const why = `${gateMustFix.length} must-fix left after ${FIX_ROUNDS} fix rounds`;
+    const owners = gateMustFix.filter((f) => f.ownerDecides !== false);
+    const fields = {
+      ...retryFields(item, impl, review, null),
+      'Left to fix': gateMustFix.map(describeFinding),
+      'Commit message': (impl.commitMessage || `${item.id}: ${item.title}`).split('\n'),
+    };
+    // One more fixer and gate round, in the next run, when every finding is the runner's to fix.
+    if (!owners.length) {
+      return parkWith(
+        `fix-retry: ${why}`,
+        gateMustFix.map((f) => f.description).join('; '),
+        {},
+        fields,
+      );
+    }
+    return parkWith(
+      `blocked: ${OWNER} (see Question)`,
+      `${why}, ${owners.length} of them ${OWNER}'s to decide`,
+      {},
+      fields,
+      owners.map((f) => ownerFindingQuestion(item, f)),
+    );
+  }
+  return landItem(slot, item, impl, review, setup, parkWith);
+}
+
+const describeFinding = (f) =>
+  `[${f.severity}] [${f.file}${f.line ? ':' + f.line : ''}] ${f.description}\n   Suggested: ${f.suggestion}`;
+
+const ownerFindingQuestion = (item, f) => ({
+  question: `${item.id}'s review left a must-fix that is ${OWNER}'s to decide: ${f.description} (${f.file}${f.line ? ':' + f.line : ''})`,
+  unblocks: `the last fix round of ${item.id}, then its landing`,
+  proposal: `${f.suggestion}; write Answer, then set Status: fix-retry for one more fix round that follows it`,
+});
+
+// One fixer and gate round: the fixer fixes the findings, the gate reviews only what it changed,
+// and the gate's must-fix are verified like any other. Returns { parked } when the item stopped,
+// or the gate's confirmed findings, none when the round came out clean.
+async function fixRound(slot, item, impl, setup, describe, round, parkWith) {
+  const parkUnreviewed = (failures) =>
+    parkWith(
+      `needs-review: review incomplete (${failures.join('; ').slice(0, 160)})`,
+      failures.join('; '),
+    );
+  const fixReport = await agent(
+    `Fix review findings for queue item ${item.id}. Each SURVIVED adversarial verification.
 
 ${WORKTREE_RULES(slot, setup)}
 
@@ -1843,26 +1967,29 @@ affected tests. Never weaken an assertion; never lower a coverage threshold to h
 coverage. Update both locales for any string change. Do not commit. Finish with the
 affected-files check green (\`${verifyQuick(slot)}\`); the full verify runs at landing. Return
 what you fixed, what you skipped and why, and any test you changed and why.`,
-      {
-        label: `fix:${item.id}:r${round}`,
-        phase: 'Fix',
-        schema: FIX_SCHEMA,
-        ...onModel('judge'),
-      },
-    );
-    if (!fixReport) return parkUnreviewed([`fixer did not run (round ${round})`]);
-    // Landing re-verifies only when something moved underneath, so a red tree here would land.
-    if (!fixReport.verifyPassed) {
-      return parkWith(
+    {
+      label: `fix:${item.id}:r${round}`,
+      phase: 'Fix',
+      schema: FIX_SCHEMA,
+      ...onModel('judge'),
+    },
+  );
+  if (!fixReport)
+    return { parked: await parkUnreviewed([`fixer did not run (round ${round})`]) };
+  // Landing re-verifies only when something moved underneath, so a red tree here would land.
+  if (!fixReport.verifyPassed) {
+    return {
+      parked: await parkWith(
         `needs-review: verify failed after fix round ${round}`,
         `the fixer reports verify red${(fixReport.skipped || []).length ? `; skipped: ${fixReport.skipped.join('; ')}` : ''}`,
-      );
-    }
-    const delta = /^[0-9a-f]{40}$/.test(fixReport.preFixTree || '')
-      ? fixReport.preFixTree
-      : null;
-    const gate = await readOnlyAgent(
-      `${reviewContext(slot, item, impl, setup, delta)}
+      ),
+    };
+  }
+  const delta = /^[0-9a-f]{40}$/.test(fixReport.preFixTree || '')
+    ? fixReport.preFixTree
+    : null;
+  const gate = await readOnlyAgent(
+    `${reviewContext(slot, item, impl, setup, delta)}
 
 FINAL GATE after a fix round. Fix report:
 ${text(fixReport)}
@@ -1871,40 +1998,85 @@ Your job is narrow: find problems the FIXES introduced. Run \`${verifyQuick(slot
 the result honestly in verifyPassed (the full verify runs at landing; check the diff by eye for
 a lowered coverage threshold). Look for a fix that broke a sibling path, a symptom-only fix, a
 weakened test (compare assertions in the diff), a lowered coverage threshold, a string changed in
-en but not es.`,
-      {
-        label: `gate:${item.id}:r${round}`,
-        phase: 'Gate',
-        schema: GATE_SCHEMA,
-        ...gateAgent(slot),
-      },
-    );
-    if (!gate) return parkUnreviewed([`gate did not run (round ${round})`]);
-    if (gate.verifyPassed === false) {
-      return parkWith(
+en but not es. Tag each finding ownerDecides: true when fixing it means a choice that is
+${OWNER}'s (${OWNER_DECIDES}), false when an agent may fix it alone.`,
+    {
+      label: `gate:${item.id}:r${round}`,
+      phase: 'Gate',
+      schema: GATE_SCHEMA,
+      ...gateAgent(slot),
+    },
+  );
+  if (!gate)
+    return { parked: await parkUnreviewed([`gate did not run (round ${round})`]) };
+  if (gate.verifyPassed === false) {
+    return {
+      parked: await parkWith(
         `needs-review: verify failed at the gate after fix round ${round}`,
         gate.summary || 'the gate reports verify red',
-      );
-    }
-    gateMustFix = gate.issues.filter((i) => i.severity === 'must-fix');
-    if (!gateMustFix.length) break;
-    // Gate findings are verified like any other before they drive another fix round.
-    const verified = await parallel(
-      gateMustFix.map((finding) => () => verifyOne(slot, item, setup, 'gate', finding)),
-    );
-    if (verified.some((v) => !v || !v.verdict)) {
-      return parkUnreviewed([`gate verifier did not run (round ${round})`]);
-    }
-    review = { ...review, confirmed: verified.filter((v) => v.verdict.real) };
-    gateMustFix = review.confirmed.map((v) => v.finding);
+      ),
+    };
   }
-  if (gateMustFix.length) {
+  const gateMustFix = gate.issues.filter((i) => i.severity === 'must-fix');
+  if (!gateMustFix.length) return { confirmed: [] };
+  // Gate findings are verified like any other before they drive another fix round.
+  const verified = await parallel(
+    gateMustFix.map((finding) => () => verifyOne(slot, item, setup, 'gate', finding)),
+  );
+  if (verified.some((v) => !v || !v.verdict)) {
+    return {
+      parked: await parkUnreviewed([`gate verifier did not run (round ${round})`]),
+    };
+  }
+  return { confirmed: verified.filter((v) => v.verdict.real) };
+}
+
+// A fix retry: reviewed work that FIX_ROUNDS rounds left with must-fix findings, none of them
+// the owner's, gets one more round from the findings its park recorded, then lands with the
+// status the park recorded. Once only: anything left after it goes to the owner.
+async function fixAgain(slot, item, setup, parkWith) {
+  const impl = {
+    summary: `Built and reviewed in an earlier run, whose ${FIX_ROUNDS} fix rounds left the must-fix findings below; this is one more round.`,
+    commitMessage: item.commitMessage || '',
+    questions: [],
+    decisionsMade: [],
+    forOwner: [],
+    unmetCriteria: [],
+    followUps: [],
+  };
+  const findings = item.mustFixLeft || [];
+  const describe = `${findings.map((f, n) => `${n + 1}. ${f}`).join('\n\n') || "(none recorded: read the item's Left to fix field)"}
+
+These were left by an earlier run. Read the item's entry in ${QUEUE} first: an Answer from
+${OWNER} there settles how to fix them.`;
+  // Its one retry: a round that stops asks the owner instead of waiting for review.
+  const parkRetry = (statusLine, reason, extra = {}, fields = {}, asked = []) =>
+    statusLine.startsWith('needs-review:')
+      ? parkWith(`blocked: ${OWNER} (see Question)`, reason, extra, fields, [
+          ...asked,
+          retryFailedQuestion(item, statusLine.replace(/^needs-review:\s*/, '')),
+        ])
+      : parkWith(statusLine, reason, extra, fields, asked);
+  const r = await fixRound(slot, item, impl, setup, describe, FIX_ROUNDS + 1, parkRetry);
+  if (r.parked) return r.parked;
+  if (r.confirmed.length) {
+    const left = r.confirmed.map((v) => v.finding);
     return parkWith(
-      `needs-review: ${gateMustFix.length} must-fix left after ${FIX_ROUNDS} fix rounds`,
-      gateMustFix.map((f) => f.description).join('; '),
+      `blocked: ${OWNER} (see Question)`,
+      `${left.length} must-fix left after its fix retry`,
+      {},
+      { 'Left to fix': left.map(describeFinding) },
+      left.map((f) =>
+        f.ownerDecides !== false
+          ? ownerFindingQuestion(item, f)
+          : retryFailedQuestion(
+              item,
+              `must-fix left after its fix retry: ${f.description}`,
+            ),
+      ),
     );
   }
-  return landItem(slot, item, impl, review, setup, parkWith);
+  return landItem(slot, item, impl, { unverified: [] }, setup, parkWith);
 }
 
 // ============ PLANNING ============
@@ -2271,9 +2443,7 @@ async function pickRound(setup) {
     log(`Merged ${TRUNK}: ${m}`);
   });
   (result.landRetryProblems || []).forEach((p) =>
-    log(
-      `${p.id}: its land retry could not restore its work (${p.why}); left for ${OWNER}`,
-    ),
+    log(`${p.id}: its retry could not restore its work (${p.why}); left for ${OWNER}`),
   );
   (result.reconciled || []).forEach((r) =>
     log(`${r.id} had landed as ${r.sha} with its status still in progress; marked done`),
@@ -2343,9 +2513,18 @@ async function pickRound(setup) {
       resumed: a.resumed,
       blockHash: a.blockHash,
       // A plan slot never lands anything, whatever the relay copied.
-      ...(!isPlan && (a.landRetry || a.landAs)
-        ? { landRetry: true, landAs: a.landAs || 'done' }
-        : {}),
+      ...(isPlan
+        ? {}
+        : a.fixRetry
+          ? {
+              fixRetry: true,
+              landAs: a.landAs || 'done',
+              mustFixLeft: a.mustFixLeft || [],
+              commitMessage: a.commitMessage || '',
+            }
+          : a.landRetry || a.landAs
+            ? { landRetry: true, landAs: a.landAs || 'done', retryWhy: a.retryWhy || '' }
+            : {}),
       ...(isPlan ? { planDir: slot.dir } : {}),
     };
     // maxItems counts builds; the plan slot builds nothing.

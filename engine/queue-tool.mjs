@@ -137,11 +137,16 @@ const laneById = (id) => LANES.find((l) => l.id === id);
 // done-partial first: `done\b` also matches "done-partial". `planned` is the plan slot's
 // output: a plan nobody has read yet, so nothing builds from it until Nick sets `ready`.
 // `land-retry` is finished, reviewed work whose landing failed for a reason outside the change
-// (a verify deadline, landing races): the next pick lands it again without rebuilding it.
+// (a verify deadline, landing races, a verify the rebase turned red): the next pick lands it
+// again without rebuilding it. `fix-retry` is reviewed work with must-fix findings left after
+// the fix rounds, none of them the owner's to decide: the next pick runs one more fix round on
+// it, then lands it.
 const STATUS_RE =
-  /^(done-partial|done|ready|planned|needs-plan|blocked|in-progress|needs-review|land-retry)\b/;
-// A land retry in progress: its slot holds the parked item commit, not an implementer's work.
+  /^(done-partial|done|ready|planned|needs-plan|blocked|in-progress|needs-review|land-retry|fix-retry)\b/;
+// A retry in progress: its slot holds the parked work, not an implementer's.
 export const LANDING_AGAIN = 'landing again';
+export const FIXING_AGAIN = 'fixing again';
+const RETRIES = new Set(['land-retry', 'fix-retry']);
 const UNBLOCKS = new Set(['done', 'done-partial']);
 
 // A slot is one worker in a lane: "app", "app-2", "platform". queue-run.js names them; the lane
@@ -177,6 +182,7 @@ function rawItems(lines) {
         section,
         start: n,
         fields: {},
+        lists: {}, // a field's "  - " lines, one value each, as written
       };
       field = null;
       return;
@@ -189,6 +195,8 @@ function rawItems(lines) {
       else field = null; // a repeated field: keep the first, don't extend it
     } else if (field && line.startsWith('  ')) {
       current.fields[field] += ` ${line.trim()}`;
+      const sub = /^ {2}-(?: (.*))?$/.exec(line);
+      if (sub) (current.lists[field] ||= []).push(sub[1] ?? '');
     } else {
       field = null;
     }
@@ -240,6 +248,13 @@ export function parseQueue(text) {
       landAs: (raw.fields['Land as'] || '').trim(),
       partialWork: (raw.fields['Partial work'] || '').trim(),
       landingAgain: status === 'in-progress' && statusText.includes(`) ${LANDING_AGAIN}`),
+      fixingAgain: status === 'in-progress' && statusText.includes(`) ${FIXING_AGAIN}`),
+      // What a fix retry needs from the run that parked it: the findings it fixes, and the
+      // commit message the item lands with.
+      mustFixLeft: raw.lists['Left to fix'] || [],
+      commitMessage: (raw.lists['Commit message'] || []).join('\n').trim(),
+      // Why a retry was parked, for the agent that tries again.
+      retryWhy: RETRIES.has(status) ? statusText.replace(/^[\w-]+:\s*/, '') : '',
     };
   });
 }
@@ -352,7 +367,15 @@ export function assignSlots(
   const assignments = [];
   const skippedDirty = [];
   const brief = (i) => ({ id: i.id, title: i.title, lane: i.lane });
-  const retry = (i) => ({ landRetry: true, landAs: i.landAs || 'done' });
+  const retry = (i) =>
+    i.status === 'fix-retry' || i.fixingAgain
+      ? {
+          fixRetry: true,
+          landAs: i.landAs || 'done',
+          mustFixLeft: i.mustFixLeft,
+          commitMessage: i.commitMessage,
+        }
+      : { landRetry: true, landAs: i.landAs || 'done', retryWhy: i.retryWhy };
   for (const slot of slots) {
     if (busy.includes(slot) || assignments.length >= max) continue;
     const resumed = items.find(
@@ -364,7 +387,7 @@ export function assignSlots(
         slot,
         ...brief(resumed),
         resumed: true,
-        ...(resumed.landingAgain ? retry(resumed) : {}),
+        ...(resumed.landingAgain || resumed.fixingAgain ? retry(resumed) : {}),
       });
       continue;
     }
@@ -373,7 +396,7 @@ export function assignSlots(
       continue;
     }
     const again = ordered.find(
-      (i) => i.lane === laneOf(slot) && i.status === 'land-retry' && !taken.has(i.id),
+      (i) => i.lane === laneOf(slot) && RETRIES.has(i.status) && !taken.has(i.id),
     );
     if (again) {
       taken.add(again.id);
@@ -1142,10 +1165,10 @@ function cmdPick(o, trailers) {
   for (const a of assignments.filter((x) => x.plan)) {
     a.blockHash = blockHash(queueText, a.id);
   }
-  // A land retry's slot gets the parked work back before its status says so. One that can't
-  // goes to needs-review, so the next pick doesn't try the same restore again.
+  // A retry's slot gets the parked work back before its status says so. One that can't goes to
+  // needs-review, so the next pick doesn't try the same restore again.
   const landRetryProblems = [];
-  for (const a of assignments.filter((x) => x.landRetry && !x.resumed)) {
+  for (const a of assignments.filter((x) => (x.landRetry || x.fixRetry) && !x.resumed)) {
     try {
       restoreParked(`${o.auto}/${a.slot}`, a.id, a.partialWork);
     } catch (e) {
@@ -1156,7 +1179,7 @@ function cmdPick(o, trailers) {
           readQueueFile(repo),
           a.id,
           'Status',
-          `needs-review: its land retry could not restore its work (${why})`,
+          `needs-review: its retry could not restore its work (${why})`,
         ),
       );
       commitQueue(repo, `queue: ${a.id} needs-review`, trailers);
@@ -1173,15 +1196,15 @@ function cmdPick(o, trailers) {
         readQueueFile(repo),
         a.id,
         'Status',
-        `in-progress (${a.slot})${a.landRetry ? ` ${LANDING_AGAIN}` : ''}`,
+        `in-progress (${a.slot})${a.landRetry ? ` ${LANDING_AGAIN}` : a.fixRetry ? ` ${FIXING_AGAIN}` : ''}`,
       ),
     );
     // A retry's own subject keeps the item's original "in progress" commit as the anchor
     // plan-changes reads from, so a rescope while it sat parked still parks it.
     a.commit = commitQueue(
       repo,
-      a.landRetry
-        ? `queue: ${a.id} ${LANDING_AGAIN} (${a.slot})`
+      a.landRetry || a.fixRetry
+        ? `queue: ${a.id} ${a.landRetry ? LANDING_AGAIN : FIXING_AGAIN} (${a.slot})`
         : `queue: ${a.id} in progress (${a.slot})`,
       trailers,
     );

@@ -34,6 +34,7 @@ import {
   parseQueue,
   QUEUE_REL,
   removeField,
+  setField,
   run,
   VERIFIED_PLAN_DIRS,
   VERIFIED_PLAN_FILES,
@@ -2667,6 +2668,7 @@ describe('land retry: the queue', () => {
         resumed: false,
         landRetry: true,
         landAs: 'done-partial: unmet Android run (environmental)',
+        retryWhy: 'verify ran past its deadline after 2 resumes',
         partialWork: 'wip/A10',
       },
       {
@@ -2726,6 +2728,85 @@ describe('land retry: the queue', () => {
     assert.match(block, /- Status: done-partial abc1234: unmet Android run/);
     assert.match(block, /- Unmet:\n {2}- Android run/);
     assert.doesNotMatch(block, /Land as|Partial work/);
+  });
+});
+
+// Must-fix findings left after the fix rounds, none the owner's: the next pick puts the parked
+// work back for one more fix round, with the findings and the commit message the park wrote.
+const FIX_QUEUE = RETRY_QUEUE.replace(
+  `- Status: land-retry: verify ran past its deadline after 2 resumes
+- Lane: app
+- Depends on: A99
+- Unmet:
+  - Android run (environmental): no AVD
+- Land as: done-partial: unmet Android run (environmental)
+- Partial work: wip/A10`,
+  `- Status: fix-retry: 2 must-fix left after 2 fix rounds
+- Lane: app
+- Depends on: —
+- Land as: done
+- Left to fix:
+  - [must-fix] [a.ts:3] off by one Suggested: use <=
+  - [must-fix] [b.ts] missing test Suggested: add one
+- Commit message:
+  - Do A10
+  -
+  - - a bullet in the body
+- Partial work: wip/A10`,
+);
+
+describe('fix retry: the queue', () => {
+  it('reads fix-retry with its findings and commit message, line for line', () => {
+    const { A10 } = byId(parseQueue(FIX_QUEUE));
+    assert.equal(A10.status, 'fix-retry');
+    assert.equal(A10.retryWhy, '2 must-fix left after 2 fix rounds');
+    assert.deepEqual(A10.mustFixLeft, [
+      '[must-fix] [a.ts:3] off by one Suggested: use <=',
+      '[must-fix] [b.ts] missing test Suggested: add one',
+    ]);
+    assert.equal(A10.commitMessage, 'Do A10\n\n- a bullet in the body');
+    assert.deepEqual(lintQueue(FIX_QUEUE), []);
+  });
+
+  it('keeps a commit message through the field the park writes', () => {
+    const message = 'Do A10\n\nWhy it does it.\n- one\n- two';
+    const text = setField(FIX_QUEUE, 'A10', 'Commit message', message.split('\n'));
+    assert.equal(byId(parseQueue(text)).A10.commitMessage, message);
+  });
+
+  it('hands a fix retry to a free slot of its lane before anything ready', () => {
+    const { assignments } = assignSlots(parseQueue(FIX_QUEUE), { slots: ['app'] });
+    assert.deepEqual(assignments, [
+      {
+        slot: 'app',
+        id: 'A10',
+        title: 'Built, its landing timed out',
+        lane: 'app',
+        resumed: false,
+        fixRetry: true,
+        landAs: 'done',
+        mustFixLeft: [
+          '[must-fix] [a.ts:3] off by one Suggested: use <=',
+          '[must-fix] [b.ts] missing test Suggested: add one',
+        ],
+        commitMessage: 'Do A10\n\n- a bullet in the body',
+        partialWork: 'wip/A10',
+      },
+    ]);
+  });
+
+  it('resumes a fix retry in progress as a fix retry, findings and all', () => {
+    const text = FIX_QUEUE.replace(
+      'fix-retry: 2 must-fix left after 2 fix rounds',
+      'in-progress (app-2) fixing again',
+    );
+    const { assignments } = assignSlots(parseQueue(text), { slots: ['app', 'app-2'] });
+    const resumed = assignments.find((a) => a.id === 'A10');
+    assert.equal(resumed.slot, 'app-2');
+    assert.equal(resumed.resumed, true);
+    assert.equal(resumed.fixRetry, true);
+    assert.equal(resumed.landRetry, undefined);
+    assert.equal(resumed.mustFixLeft.length, 2);
   });
 });
 
@@ -2796,6 +2877,30 @@ describe('land retry: the pick', () => {
     assert.match(r.g(r.slot('app'), 'status', '--porcelain'), /app\.txt/);
   });
 
+  it('gives a fix retry its uncommitted work back and marks it fixing again', () => {
+    const r = makeRepo();
+    parkedLanding(r, 'A02', { commit: false });
+    nickEdits(
+      r,
+      '- Status: land-retry: landing did not go through in 3 attempts',
+      '- Status: fix-retry: 1 must-fix left after 2 fix rounds\n- Left to fix:\n  - [must-fix] [a.ts] broken Suggested: fix it',
+      'A02 waits for one more fix round',
+    );
+    const out = pick(r, { slots: 'app', max: 1 });
+    assert.equal(out.ok, true, out.problem);
+    const [a] = out.assignments;
+    assert.deepEqual(
+      [a.id, a.fixRetry, a.landRetry, a.mustFixLeft],
+      ['A02', true, undefined, ['[must-fix] [a.ts] broken Suggested: fix it']],
+    );
+    assert.match(r.g(r.slot('app'), 'status', '--porcelain'), /app\.txt/);
+    assert.equal(
+      r.queueAt(r.integration).A02.statusText,
+      'in-progress (app) fixing again',
+    );
+    assert.equal(subjects(r, 1)[0], 'queue: A02 fixing again (app)');
+  });
+
   it('sends a retry whose work is gone to Nick instead of trying again', () => {
     const r = makeRepo();
     parkedLanding(r, 'A02');
@@ -2808,7 +2913,7 @@ describe('land retry: the pick', () => {
     ]);
     assert.match(
       r.queueAt(r.integration).A02.statusText,
-      /^needs-review: its land retry could not restore its work \(wip\/A02 does not exist\)/,
+      /^needs-review: its retry could not restore its work \(wip\/A02 does not exist\)/,
     );
     assert.equal(r.g(r.slot('app'), 'status', '--porcelain'), '');
   });

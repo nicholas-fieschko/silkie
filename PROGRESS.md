@@ -301,3 +301,26 @@ release` moves it to `main`.
   nothing; a launch beside planning is still to be seen in a real project.
 - To confirm at the first run: that a login made in another terminal reaches the run's agents
   (through the shared `~/.aws` cache).
+
+## 2026-11-21: Unblocking Part 1, the runner retries mechanical parks once
+
+- **Land retry for a red verify.** A full verify that comes back red at landing, or a landing
+  `land` refuses as `unverified`, parks as `land-retry: verify failed after the rebase: …` (or
+  `landing verify did not pass: …`) instead of `needs-review`. The retry's prepare-land is told
+  why and gets one fix within the quick check's reach, amended into the item commit before the
+  verify runs again; it lists each fix in `retryFixed`, which lands as a For the owner line, since
+  no reviewer saw it.
+- **`fix-retry`.** The fix-round gate tags each finding `ownerDecides`. Must-fix left after the
+  two rounds, none tagged, parks as `fix-retry` with `Left to fix`, `Commit message` and
+  `Land as`; the next pick restores `wip/<id>` (`in-progress (<slot>) fixing again`) and the
+  runner runs one more fixer and gate round (`fix:<id>:r3`), then lands. One tagged, or untagged,
+  asks the owner at once, with the finding as the question and its suggestion as the proposal.
+- **One retry, then a question.** Any failure of a retried item but a plan changed mid-run
+  (red again, a fixer or gate that stops, must-fix left, a conflict it can't resolve) becomes
+  `blocked: <owner> (see Question)`, proposing a hand-off with `/silkie:plan <id>`, so plan's
+  watch asks it. Unchanged: plan changed, implementer died, review incomplete.
+- Not converted: the conflict resolver's own red verify (`verify failed after the rebase conflict
+… was resolved`) stays `needs-review`, since a retry would land a resolution no gate reviewed.
+- Field names take no hyphen (the parser's `[\w ]`), hence `Left to fix`. The queue parser now
+  keeps a field's sub-bullets line by line, which carries the commit message across runs.
+- `npm run verify`: 400 tests, 398 pass, 2 skipped. Projects see it at the next release.

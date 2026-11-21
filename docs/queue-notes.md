@@ -281,16 +281,31 @@ before it.
     `done-partial` with every criterion met (2026-11-06).
   - `land-retry: <why>`: built and reviewed, but its landing failed for a reason outside the
     change: the full verify still past its deadline after two `--resume` runs, three landing
-    attempts lost to other slots, or a prepare-land agent that died. The entry records what it
+    attempts lost to other slots, a prepare-land agent that died, or a full verify that came
+    back red (or with no pass on record, which `land` refuses). The entry records what it
     would have landed as (`Land as`), with its `Decisions`, `Unmet` and `Unverified` fields and
     For the owner lines written at the park. The next pick hands it to a free slot of its lane before
     anything new: `queue-tool pick` puts `wip/<id>` back in the slot (status
     `in-progress (<slot>) landing again`, subject `queue: <id> landing again (<slot>)`, so
     plan-changes still reads from the original pick), and the runner goes straight to
-    prepare-land and land, with no implementer or reviewer. Once only: a retry that fails the
-    same way, or work that can't be restored, becomes `needs-review`. 11 of 20 parks before
-    this (2026-11-10 to 11-19) were of this kind, each landed by hand with no change to the code
-    (owner, 2026-11-19).
+    prepare-land and land, with no implementer or reviewer. Prepare-land is told why the last
+    landing failed, and a red full verify gets one fix within the quick check's reach (what the
+    rebase broke), amended into the item commit before the verify runs again; each fix is listed
+    in a For the owner line, since no reviewer saw it. 11 of 20 parks before this (2026-11-10 to
+    11-19) were of this kind, each landed by hand with no change to the code (owner,
+    2026-11-19).
+  - `fix-retry: <n> must-fix left after 2 fix rounds`: reviewed, but the fix rounds ran out with
+    verified must-fix findings left, none of which the gate tagged `ownerDecides` (each gate
+    finding carries the tag). The park records `Left to fix` (the findings), `Commit message`
+    (the implementer's, one line per bullet) and what it lands as, as `land-retry` does. The next
+    pick restores `wip/<id>` uncommitted (status `in-progress (<slot>) fixing again`), and the
+    runner runs one more fixer and gate round from those findings and any `Answer`, then lands
+    it. A must-fix tagged `ownerDecides` (or untagged) skips the retry and asks instead.
+  - **One retry per item, whatever the cause** (PLAN.md § Unblocking, 2026-11-21). A retry that
+    fails, in any way but a plan changed mid-run, becomes `blocked: <owner> (see Question)`: the
+    question names what failed, proposes handing it off (`/silkie:plan <id>`), and the evidence
+    is on its `Partial work` branch. So the item reaches a question, never a loop. Work that
+    can't be restored still becomes `needs-review`.
   - `needs-review`: a stage that **failed to run** parks the item, with the reason. A reviewer,
     verifier, gate or plan check only reads, so one that dies is run once more first
     (`readOnlyAgent`); four items had been parked as "did not run" before that. An implementer,
@@ -366,7 +381,9 @@ the next launch after the merge, not the current run.
    diverge and the next pick stops the run on the conflict. `mergeToTrunk` keeps them level.
 5. Parked work (`needs-review`) is on `wip/<id>`, or the branch the item's `Partial work` field
    names. Either continue it in an interactive session, or discard the branch and set the item
-   back to `ready`. A `land-retry` item needs nothing: the next run lands it.
+   back to `ready`. A `land-retry` or `fix-retry` item needs nothing: the next run takes it.
+   A retry that failed asks a question: answer it, then set `land-retry` or `fix-retry` (the
+   fix round reads the `Answer`) to give it another.
 
 ## Properties worth preserving if you edit the script
 
@@ -541,7 +558,7 @@ ESLint and related tests for what differs from HEAD; the conflict resolver runs 
 `--since auto/integration`, since its work is already committed). The full verify runs once per item, in
 prepare-land after the rebase, with `--since <onto>` so the Metro export and the Portal's
 Playwright smoke run only when something they read differs. A red full verify at landing parks the
-item, so the implementer runs the full one itself when it touches a coverage threshold or
+item as `land-retry`, whose one retry may fix what the rebase broke, so the implementer runs the full one itself when it touches a coverage threshold or
 jest.config.js. Before this, every stage ran the whole chain (the implementer's baseline, then
 the implementer, each fix round and each gate), serial and with Jest at every core, and a slow
 run past the Bash tool's 10 minutes left orphaned workers behind. The load average reached 50-64

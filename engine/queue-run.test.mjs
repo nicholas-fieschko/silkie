@@ -652,7 +652,11 @@ describe('verify', () => {
     it(`parks instead of landing when ${why}`, async () => {
       const world = makeWorld({ review: { A01: issues }, ...options });
       const { queue } = await runWith(world, one);
-      assert.equal(queue.A01.status, 'needs-review');
+      // A red full verify at landing gets its retry; a red quick check does not.
+      assert.equal(
+        queue.A01.status,
+        why.includes('rebase') ? 'land-retry' : 'needs-review',
+      );
       assert.ok(!world.events.includes('landed:A01'));
     });
   }
@@ -721,9 +725,9 @@ describe('landing again', () => {
     assert.ok(logs.some((l) => l.includes('A01 · One (landing again)')));
   });
 
-  it('goes to Nick when its retry fails the same way, and to review on a red verify', async () => {
-    for (const [prep, expected] of [
-      [timedOut, /^needs-review: landing failed again on its retry \(verify ran past/],
+  it('asks Nick when its retry fails, the same way or another', async () => {
+    for (const [prep, why] of [
+      [timedOut, /verify ran past its deadline/],
       [
         {
           ready: false,
@@ -731,14 +735,16 @@ describe('landing again', () => {
           verifyPassed: false,
           problem: 'VERIFY FAIL format',
         },
-        /^needs-review: landing failed \(VERIFY FAIL format\)/,
+        /verify failed after the rebase: VERIFY FAIL format/,
       ],
+      [{ ready: false, verifyRan: false, problem: 'npm install failed' }, /npm install/],
     ]) {
       const world = makeWorld({ prep: { A01: timedOut } });
       await runWith(world, ONE_APP);
       world.prep = { A01: prep };
       const { queue } = await runWith(world, ONE_APP);
-      assert.match(queue.A01.statusText, expected);
+      assert.equal(queue.A01.statusText, 'blocked: Nick (see Question)');
+      assert.match(readItem(world, 'A01'), why);
     }
   });
 
@@ -888,6 +894,241 @@ describe('review', () => {
       readItem(world, 'A01'),
       /- Question:\n {2}- Which copy\? \(unblocks: the toast; proposal: the short one\)/,
     );
+  });
+});
+
+// PLAN.md § Unblocking, Part 1: a park the runner can clear, it clears once by itself; a retry
+// that fails, or a finding that is the owner's, reaches the owner as a question, never a loop.
+describe('retrying mechanical parks once', () => {
+  const ONE_APP = { lanes: ['app'], slots: { app: 1 }, maxItems: 1 };
+  const red = {
+    ready: false,
+    verifyRan: true,
+    verifyPassed: false,
+    problem: 'VERIFY FAIL typecheck: a.ts(3) Property x does not exist',
+  };
+  const finding = (ownerDecides) => ({
+    severity: 'must-fix',
+    file: 'a.ts',
+    line: '3',
+    description: 'off by one',
+    suggestion: 'use <=',
+    evidence: 'saw it',
+    ...(ownerDecides === undefined ? {} : { ownerDecides }),
+  });
+  const reviewed = { issues: [finding()], summary: '', confidence: 'needs-work' };
+  const gateWith = (issues) => ({
+    issues,
+    summary: '',
+    confidence: issues.length ? 'needs-work' : 'ship-it',
+    verifyPassed: true,
+  });
+  // Two fix rounds whose gates both still find the must-fix.
+  const stuck = (ownerDecides) => ({
+    review: { A01: reviewed },
+    gates: {
+      'gate:A01:r1': gateWith([finding(ownerDecides)]),
+      'gate:A01:r2': gateWith([finding(ownerDecides)]),
+    },
+  });
+  const nextRun = async (world, changes = {}) => {
+    Object.assign(world, { events: [], prompts: {}, ...changes });
+    return runWith(world, ONE_APP);
+  };
+  const neverRebuilt = (world) =>
+    assert.ok(
+      !world.events.some((e) => /^(start|review):/.test(e)),
+      world.events.join(' '),
+    );
+
+  it('parks a verify the rebase turned red as land-retry, with the failure', async () => {
+    const world = makeWorld({ prep: { A01: red } });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.equal(
+      queue.A01.statusText,
+      'land-retry: verify failed after the rebase: VERIFY FAIL typecheck: a.ts(3) Property x does not exist',
+    );
+    assert.match(readItem(world, 'A01'), /- Land as: done/);
+    assert.match(readItem(world, 'A01'), /- Partial work: wip\/A01/);
+  });
+
+  it('parks a landing with no passing verify on record as land-retry', async () => {
+    const world = makeWorld({
+      land: { A01: [{ unverified: true, moved: false, problem: 'no verify record' }] },
+    });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.equal(
+      queue.A01.statusText,
+      'land-retry: landing verify did not pass: no verify record',
+    );
+  });
+
+  it('lands the retry, whose prepare-land has the failure and may fix it', async () => {
+    const world = makeWorld({ prep: { A01: red } });
+    await runWith(world, ONE_APP);
+    const { queue, result, logs } = await nextRun(world, {
+      prep: { A01: { retryFixed: ['a.ts: renamed x to y after the rebase'] } },
+    });
+    neverRebuilt(world);
+    const prompt = world.prompts['prepare-land:A01'];
+    assert.match(
+      prompt,
+      /landing failed \(verify failed after the rebase: VERIFY FAIL typecheck/,
+    );
+    assert.match(prompt, /On this land retry, a verify that fails .* gets one fix/s);
+    assert.match(prompt, /commit --amend --no-edit/);
+    assert.equal(queue.A01.statusText, 'done sha-A01');
+    assert.match(
+      world.text,
+      /- A01: landed on its retry after a fix the review did not see: a\.ts: renamed x to y/,
+    );
+    assert.deepEqual(result.outcomes[0].retryFixed, [
+      'a.ts: renamed x to y after the rebase',
+    ]);
+    assert.ok(logs.some((l) => l.includes('A01: its retry fixed a.ts')));
+  });
+
+  it('gives the fix step to a land retry only', async () => {
+    const world = makeWorld();
+    await runWith(world, ONE_APP);
+    assert.doesNotMatch(world.prompts['prepare-land:A01'], /On this land retry/);
+  });
+
+  it('asks Nick when the retry is red again, and does not pick it after', async () => {
+    const world = makeWorld({ prep: { A01: red } });
+    await runWith(world, ONE_APP);
+    const { queue } = await nextRun(world, { prep: { A01: red } });
+    assert.equal(queue.A01.statusText, 'blocked: Nick (see Question)');
+    const block = readItem(world, 'A01');
+    assert.match(
+      block,
+      /- Question:\n {2}- A01's retry failed too \(verify failed after the rebase/,
+    );
+    assert.match(block, /proposal: hand it off with `\/silkie:plan A01`/);
+    assert.match(block, /- Partial work: wip\/A01/);
+    assert.match(world.text, /## Waiting on Nick\n[^#]*- A01: A01's retry failed too/);
+    const third = await nextRun(world, { prep: {} });
+    assert.ok(!world.events.includes('prepare-land:A01'));
+    assert.equal(third.queue.A01.status, 'blocked');
+  });
+
+  it('leaves a plan changed on a retry for review, as before', async () => {
+    const world = makeWorld({ prep: { A01: red } });
+    await runWith(world, ONE_APP);
+    const { queue } = await nextRun(world, {
+      prep: { A01: { planChanged: true, what: 'Rescope A01' } },
+    });
+    assert.match(queue.A01.statusText, /^needs-review: plan changed on dev mid-run/);
+  });
+
+  it('parks must-fix left after the fix rounds as fix-retry, with what the next run needs', async () => {
+    const world = makeWorld({
+      ...stuck(false),
+      implement: {
+        A01: { ...doneImpl('A01'), commitMessage: 'Do A01\n\nWhy, at length.' },
+      },
+    });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.statusText, 'fix-retry: 1 must-fix left after 2 fix rounds');
+    const block = readItem(world, 'A01');
+    assert.match(
+      block,
+      /- Left to fix:\n {2}- \[must-fix\] \[a\.ts:3\] off by one Suggested: use <=/,
+    );
+    assert.match(block, /- Land as: done/);
+    assert.equal(queue.A01.commitMessage, 'Do A01\n\nWhy, at length.');
+    assert.match(world.prompts['gate:A01:r1'], /Tag each finding ownerDecides/);
+    assert.ok(!world.events.includes('prepare-land:A01'));
+  });
+
+  it('runs one more fix round on the retry, then lands it with its commit message', async () => {
+    const world = makeWorld({
+      ...stuck(false),
+      implement: {
+        A01: { ...doneImpl('A01'), commitMessage: 'Do A01\n\nWhy, at length.' },
+      },
+    });
+    await runWith(world, ONE_APP);
+    const { queue, result, logs } = await nextRun(world);
+    neverRebuilt(world);
+    assert.match(world.prompts['fix:A01:r3'], /1\. \[must-fix\] \[a\.ts:3\] off by one/);
+    assert.match(world.prompts['fix:A01:r3'], /an Answer from\nNick there settles/);
+    assert.ok(at(world, 'gate:A01:r3') < at(world, 'prepare-land:A01'));
+    assert.match(
+      world.prompts['prepare-land:A01'],
+      /Do A01\n\nWhy, at length\.\n\nQueue item A01\./,
+    );
+    assert.equal(queue.A01.statusText, 'done sha-A01');
+    assert.doesNotMatch(
+      readItem(world, 'A01'),
+      /Left to fix|Commit message|Land as|Partial work/,
+    );
+    assert.equal(result.outcomes[0].fixRetry, true);
+    assert.ok(logs.some((l) => l.includes('A01 · One (fixing again)')));
+  });
+
+  it('asks Nick, and parks no fix-retry, when a must-fix left is his to decide', async () => {
+    for (const ownerDecides of [true, undefined]) {
+      const world = makeWorld(stuck(ownerDecides));
+      const { queue } = await runWith(world, ONE_APP);
+      assert.equal(
+        queue.A01.statusText,
+        'blocked: Nick (see Question)',
+        String(ownerDecides),
+      );
+      const block = readItem(world, 'A01');
+      assert.match(
+        block,
+        /- Question:\n {2}- A01's review left a must-fix that is Nick's to decide: off by one \(a\.ts:3\) \(unblocks: the last fix round of A01, then its landing; proposal: use <=; write Answer, then set Status: fix-retry/,
+      );
+      // What a fix retry needs is on record, for when Nick sets it.
+      assert.match(block, /- Left to fix:/);
+      assert.match(block, /- Commit message:/);
+    }
+  });
+
+  it('asks Nick when the fix retry still leaves a must-fix, and does not pick it after', async () => {
+    const world = makeWorld(stuck(false));
+    await runWith(world, ONE_APP);
+    const { queue } = await nextRun(world, {
+      gates: { 'gate:A01:r3': gateWith([finding(false)]) },
+    });
+    assert.equal(queue.A01.statusText, 'blocked: Nick (see Question)');
+    assert.match(
+      readItem(world, 'A01'),
+      /A01's retry failed too \(must-fix left after its fix retry: off by one\)/,
+    );
+    assert.ok(!world.events.includes('prepare-land:A01'));
+    await nextRun(world);
+    assert.ok(!world.events.some((e) => e.startsWith('fix:')));
+  });
+
+  it('asks Nick when the fix retry stops, rather than parking it for review', async () => {
+    const world = makeWorld(stuck(false));
+    await runWith(world, ONE_APP);
+    const { queue } = await nextRun(world, {
+      fixes: {
+        'fix:A01:r3': {
+          preFixTree: 'f'.repeat(40),
+          fixed: [],
+          skipped: [],
+          verifyPassed: false,
+        },
+      },
+    });
+    assert.equal(queue.A01.statusText, 'blocked: Nick (see Question)');
+    assert.match(
+      readItem(world, 'A01'),
+      /retry failed too \(verify failed after fix round 3\)/,
+    );
+  });
+
+  it('asks Nick when the fix retry lands red, without a land retry after it', async () => {
+    const world = makeWorld(stuck(false));
+    await runWith(world, ONE_APP);
+    const { queue } = await nextRun(world, { prep: { A01: red } });
+    assert.equal(queue.A01.statusText, 'blocked: Nick (see Question)');
+    assert.doesNotMatch(world.prompts['prepare-land:A01'], /On this land retry/);
   });
 });
 

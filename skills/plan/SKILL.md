@@ -66,7 +66,7 @@ auto/integration` is under an hour old with no wrap-up commit, a run is going: s
     5. **The run will draft it.** No note, dependencies landed or in flight (`ready`,
        `in-progress`). Listed so the owner can skip them, or take one here for a say before a
        draft.
-  - **Running** (`in-progress`), **parked** (`needs-review`, `land-retry`: list each with its
+  - **Running** (`in-progress`), **parked** (`needs-review`, `land-retry`, `fix-retry`: list each with its
     `Partial work` branch; diagnose one only if the owner asks), any other `blocked: <owner> …`
     item (something the owner does, not reads: an account, a device run), and `blocked:` items
     whose status names a session (planning waiting on a meeting).

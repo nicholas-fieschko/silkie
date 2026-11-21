@@ -49,7 +49,14 @@ const UPDATES = { 15: 15, 60: 60, none: null };
 const DEFAULT_UPDATES = 60;
 const SWITCHES = new Set(['no-merge', 'nomerge', 'allowdeploy', 'deploy', 'no-deploy']);
 // An item that started, or will, by the time a planner reads the code it depends on.
-const UNDER_WAY = new Set(['done', 'done-partial', 'ready', 'in-progress', 'land-retry']);
+const UNDER_WAY = new Set([
+  'done',
+  'done-partial',
+  'ready',
+  'in-progress',
+  'land-retry',
+  'fix-retry',
+]);
 
 // The skill's arguments, in any order: a number is maxItems; a lane id runs that lane only;
 // `no-merge` leaves the trunk where it is at wrap-up; a project whose config has a deploy section
@@ -267,7 +274,8 @@ function queueSummary(project, args, notes) {
   if (lint.length) notes.push(...lint.map((p) => `queue: ${p}`));
   const lanes = args.lanes || project.lanes.map((l) => l.id);
   const startable = items.filter(
-    (i) => lanes.includes(i.lane) && ['ready', 'land-retry'].includes(i.status),
+    (i) =>
+      lanes.includes(i.lane) && ['ready', 'land-retry', 'fix-retry'].includes(i.status),
   );
   return {
     ready: Object.fromEntries(

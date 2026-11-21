@@ -111,6 +111,8 @@ export function createHarness({ project, queue }) {
       dies: {}, // label → how many times that agent dies before it answers
       resolve: {}, // id → the conflict resolver's answer
       verdicts: {}, // verify label → a scripted verdict (or batch answer)
+      gates: {}, // gate label → a scripted gate answer
+      fixes: {}, // fix label → a scripted fixer report
       prepAttempts: {},
       ...options,
     };
@@ -144,7 +146,7 @@ export function createHarness({ project, queue }) {
           world.text,
           a.id,
           'Status',
-          `in-progress (${a.slot})${a.landRetry ? ' landing again' : ''}`,
+          `in-progress (${a.slot})${a.landRetry ? ' landing again' : a.fixRetry ? ' fixing again' : ''}`,
         );
       }
       world.events.push(
@@ -242,6 +244,7 @@ export function createHarness({ project, queue }) {
             ...world.resolve[id],
           };
         case 'fix':
+          if (world.fixes && label in world.fixes) return world.fixes[label];
           return (
             world.fix || {
               preFixTree: 'f'.repeat(40),
@@ -253,6 +256,8 @@ export function createHarness({ project, queue }) {
         case 'gate':
           if (label.includes(':conflict') && world.conflictGate)
             return world.conflictGate;
+          if (world.gates && label.replace(/:retry$/, '') in world.gates)
+            return world.gates[label.replace(/:retry$/, '')];
           return {
             issues: [],
             summary: '',
