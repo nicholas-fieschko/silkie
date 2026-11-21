@@ -166,8 +166,8 @@ The technique:
 - A scope-cut pass before anything is written: the smallest version that is useful, and what
   waits (the owner asks for this; they tend to over-engineer).
 - A devil's-advocate read of the result by a fresh agent before it becomes items.
-- **Resumable**: an `ideas/inbox.md` where the owner drops thoughts between sessions, read at the
-  start of each, and a session log so a long brainstorm survives across days.
+- **Resumable**: a top-level `inbox.md` where the owner drops ideas in plain language between
+  sessions, read at the start of each, and a session log so a long brainstorm survives across days.
 
 ### What the plugin system allows (Claude Code docs, read 2026-11-18)
 

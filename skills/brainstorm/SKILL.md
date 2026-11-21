@@ -18,7 +18,7 @@ In the project's checkout (the session's working directory):
 
 | Path                                | What                                                                 |
 | ----------------------------------- | -------------------------------------------------------------------- |
-| `plan/ideas/inbox.md`               | Thoughts the owner drops between sessions, newest last               |
+| `inbox.md`                          | Ideas the owner drops between sessions, plain language, newest last  |
 | `plan/brainstorms/<date>-<slug>.md` | One log per session: what was asked, answered, looked up and decided |
 | `plan/constitution.md`              | The few principles everything else answers to                        |
 | `plan/spec.md`                      | What the product does, for whom, in the first release and after      |
@@ -31,11 +31,15 @@ In the project's checkout (the session's working directory):
 A project that already keeps plans elsewhere (its `.claude/silkie.config.mjs` names `planDir`)
 uses its own folder in place of `plan/`, and its own files where they already exist.
 
+`inbox.md` always sits at the top of the checkout, whatever `planDir` says: the owner writes an
+idea there in plain language without sorting it by app or area, and the brainstorm does the
+sorting. A project still holding `plan/ideas/inbox.md` has it moved there (`git mv`) at the start.
+
 ## 1. Start
 
 - **Which mode.** `new`, or no `.claude/silkie.config.mjs` in the checkout: **new project**.
   Otherwise **feature**: the arguments name the idea, or ask for it.
-- **Read first**, before asking anything: `plan/ideas/inbox.md`, every earlier log under
+- **Read first**, before asking anything: `inbox.md`, every earlier log under
   `plan/brainstorms/`, `plan/decisions.md`, `CLAUDE.md`, and in feature mode the spec, the
   milestones, the queue and the code the idea touches. What is already decided is never asked
   again; quote it instead.
@@ -139,7 +143,7 @@ proposal.
 
 6. `.gitattributes` gets the template's `PROGRESS.md merge=union` line, and `CLAUDE.md` a short
    first version: the project in two lines, the stack, the commands, and the conventions
-   decided. If it has none yet, write one.
+   decided. If it has none yet, write one. An empty `inbox.md` at the top, if there isn't one.
 7. Check the queue parses: `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" read --repo .`
    must print `"ok": true` with every item you wrote.
 
@@ -148,7 +152,7 @@ after the last), its decisions, and its items appended to their lanes with ids f
 or, for "don't build", the decision and its reason in `plan/decisions.md` and, if an item
 existed, `Status: blocked: dropped (<why>)`.
 
-Clear from `plan/ideas/inbox.md` each thought the session settled, noting in the log where it
+Clear from `inbox.md` each thought the session settled, noting in the log where it
 went; leave the rest.
 
 ## 5. Close
