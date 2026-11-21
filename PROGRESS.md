@@ -293,7 +293,11 @@ release` moves it to `main`.
   with `--seen` at each 30-minute expiry; § 4 gains **Hand off to a fresh session** (the line
   `/silkie:plan <id>`); § 6 offers to start the run instead of naming `/silkie:run`.
 - **Remote Control** can't be turned on or named by a skill: `silk` tells a session not yet
-  connected to paste `/rc silk q <MM/DD>`. The shell function that starts the named session
-  with `/silk` is the owner's to add to their dotfiles.
+  connected to paste `/rc silk q <MM/DD>`. The owner's `~/.zshrc` has
+  `silk() { claude --remote-control "silk q $(date +%m/%d)" "/silk${*:+ $*}"; }` (owner,
+  2026-11-21), so `silk` in a project starts the named session and the command together.
+- Released to `~/dev/silkie-live` (99d6b28); P2P's config has the check (P2P 8f27a01a). P2P
+  had no `ready` item at release, so its first `/silk` plans (A277's question) and launches
+  nothing; a launch beside planning is still to be seen in a real project.
 - To confirm at the first run: that a login made in another terminal reaches the run's agents
   (through the shared `~/.aws` cache).

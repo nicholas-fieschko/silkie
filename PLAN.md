@@ -316,5 +316,6 @@ one prepare-land, or one fixer and gate round, which is less than a rebuild.
   (`launch.mjs questions --watch` under a Monitor), its hand-off option and its offer to start
   the run. Not built from § Unblocking Part 2: "Talk it through" reading and fixing code on
   `wip/<id>` in a worktree. The Remote Control name needs the session started with it (a shell
-  function, the owner's to add); a session already open is told to paste `/rc silk q <MM/DD>`.
+  function in the owner's `~/.zshrc`, added 2026-11-21); a session already open is told to
+  paste `/rc silk q <MM/DD>`.
   Next: § Unblocking Part 1.
