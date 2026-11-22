@@ -124,6 +124,9 @@ Checks the runner can't do unattended.
 
 const byId = (items) => Object.fromEntries(items.map((i) => [i.id, i]));
 
+// The form Claude Code gives a path in its temp and project folder names.
+const dashed = (path) => path.replace(/[^A-Za-z0-9]/g, '-');
+
 describe('parseQueue', () => {
   const items = byId(parseQueue(FIXTURE));
 
@@ -3082,6 +3085,10 @@ describe('identity keys', () => {
         fields: {
           Decisions: [`kept ${r.auto}/app/notes.txt and ${r.project}/app.txt`],
           Summary: `read ${home}/.npmrc`,
+          Unverified: [
+            `log at /private/tmp/claude-501/${dashed(home)}-dev-site/scratchpad/v.log`,
+            `run in ${dashed(r.auto)}-app, not ${dashed(home)}ish`,
+          ],
         },
         forOwner: [`look at ${r.auto}/integration`],
       };
@@ -3092,7 +3099,13 @@ describe('identity keys', () => {
     assert.match(queue, /kept <worktree-root>\/app\/notes\.txt and <project>\/app\.txt/);
     assert.match(queue, /read ~\/\.npmrc/);
     assert.match(queue, /A02: look at <worktree-root>\/integration/);
+    assert.match(
+      queue,
+      /log at \/private\/tmp\/claude-501\/~-dev-site\/scratchpad\/v\.log/,
+    );
+    assert.ok(queue.includes(`run in <worktree-root>-app, not ${dashed(home)}ish`));
     assert.ok(!queue.includes(r.auto) && !queue.includes(home));
+    assert.ok(!queue.includes(`${dashed(home)}-`) && !queue.includes(dashed(r.auto)));
   });
 
   it('redactPaths keeps a local path in the diff or a message off the trunk', () => {
@@ -3109,6 +3122,19 @@ describe('identity keys', () => {
     landItem(clean, 'app', 'A02');
     const ok = withConfig(clean, { redactPaths: true }, () => finishMerge(clean));
     assert.equal(ok.merged, true, ok.mergeProblem);
+
+    const temp = makeRepo();
+    pick(temp, { slots: 'app', max: 1 });
+    landItem(
+      temp,
+      'app',
+      'A02',
+      'notes.txt',
+      `log at /tmp/claude-1/${dashed(homedir())}-dev-x/v.log\n`,
+    );
+    const out2 = withConfig(temp, { redactPaths: true }, () => finishMerge(temp));
+    assert.equal(out2.merged, false);
+    assert.match(out2.mergeProblem, /names the home folder/);
   });
 
   it('preMergeCheck runs in the integration worktree, and a failure keeps the trunk', () => {

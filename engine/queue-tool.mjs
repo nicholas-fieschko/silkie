@@ -51,7 +51,7 @@ let REFRESH; // { file, command, cwd } or null
 // The opt-in identity keys (config.mjs): unset, each changes nothing.
 let GIT_ENV; // extra environment for every git command, or null
 let TRAILER_KEYS; // the attribution keys commits keep, or null for every line
-let REDACT; // [[path, placeholder]] longest first, or null
+let REDACT; // [[pattern, placeholder]], longest path first, or null
 let PRE_MERGE_CHECK; // a command, or null
 let VERIFY_FULL; // the config's verify.full template
 let DEPLOY_CHECK; // the config's deploy.check: { command, expect? }, or null
@@ -105,25 +105,36 @@ export async function loadHooks(config) {
 
 // The local paths that config redactPaths keeps out of the queue: the worktree root, the
 // project's checkout and the home folder, the longest first, since the first two sit in the third.
+// Each also in its dashed form: Claude Code names a session's temp and project folders by the path
+// with every other character a dash (/Users/sam/dev/site in /private/tmp/claude-501/-Users-sam-dev-site/…).
 function redactions(config) {
   const strip = (p) => String(p || '').replace(/\/+$/, '');
-  return [
+  const roots = [
     [strip(config.worktreeRoot), '<worktree-root>'],
     [strip(config.root), '<project>'],
     [strip(homedir()), '~'],
+  ].filter(([path]) => path && path !== '/');
+  return [
+    ...roots.map(([path, to]) => [path, pathRe(path), to]),
+    ...roots.map(([path, to]) => {
+      const key = path.replace(/[^A-Za-z0-9]/g, '-');
+      return [key, dashedRe(key), to];
+    }),
   ]
-    .filter(([path]) => path && path !== '/')
-    .sort((a, b) => b[0].length - a[0].length);
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([, re, to]) => [re, to]);
 }
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // A path where it is one: not the start of a longer name (/Users/sam in /Users/samuel).
 const pathRe = (path) => new RegExp(`${escapeRe(path)}(?![\\w.-])`, 'g');
+// In the dashed form a dash also separates folders, so only a letter or digit extends the name.
+const dashedRe = (key) => new RegExp(`${escapeRe(key)}(?![A-Za-z0-9])`, 'g');
 
 // Agent text with the local paths replaced, when the config asks; anything else as it is.
 export function redact(value) {
   if (!REDACT) return value;
   if (typeof value === 'string') {
-    return REDACT.reduce((t, [path, to]) => t.replace(pathRe(path), to), value);
+    return REDACT.reduce((t, [re, to]) => t.replace(re, to), value);
   }
   if (Array.isArray(value)) return value.map(redact);
   if (value && typeof value === 'object') {
@@ -1851,7 +1862,7 @@ export function trunkGuards(repo, trunk, checkDir) {
     const messages = git(repo, ['log', '--format=%B', `${trunk}..${INTEGRATION_BRANCH}`]);
     // The project's checkout is under the home folder, which this already looks for.
     const leaks = REDACT.filter(([, to]) => to !== '<project>')
-      .filter(([path]) => pathRe(path).test(added) || pathRe(path).test(messages))
+      .filter(([re]) => added.search(re) !== -1 || messages.search(re) !== -1)
       .map(([, to]) => (to === '~' ? 'the home folder' : 'the worktree root'));
     if (leaks.length) {
       return `redactPaths: what ${trunk} would take names ${[...new Set(leaks)].join(' and ')} (in its diff or commit messages): remove it, then merge`;
