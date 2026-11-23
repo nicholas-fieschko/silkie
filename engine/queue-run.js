@@ -1392,7 +1392,8 @@ fix step ${VERIFY_STEP} allows.`
 ${WORKTREE_RULES(slot, setup)}
 
 1. PLAN CHECK. Run \`node ${shq(TOOL)} plan-changes --project ${shq(PROJECT)} --repo ${shq(INTEGRATION)} --id ${item.id}\`.
-   It prints JSON listing ${OWNER}'s commits on ${TRUNK} since this item was picked, minus the runner's.
+   It prints JSON listing ${OWNER}'s commits on ${TRUNK} since this item was picked, minus the runner's
+   (for a retry ${OWNER} sent back, since that send-back, named in "sentBack").
    - "ok" false, or "blockChanged" true: return planChanged true with what changed (or why the
      check failed). Stop.
    - Each "planFileCommits" entry: read \`git -C ${INTEGRATION} show <sha> -- <its files>\`. If it

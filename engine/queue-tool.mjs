@@ -1463,6 +1463,19 @@ function cmdPark(o, trailers, readStdin) {
   }
 }
 
+// A commit that writes the item's Status as land-retry or fix-retry. Requiring the Status line
+// itself to change keeps a rescope written while the item sat parked (Status untouched) counted.
+function isSendBack(repo, sha, id) {
+  const statusOf = (rev) => {
+    const text = tryGit(repo, ['show', `${rev}:${QUEUE_REL}`]);
+    const item = text.ok && parseQueue(text.out).find((i) => i.id === id);
+    return item ? { status: item.status, text: item.statusText } : null;
+  };
+  const after = statusOf(sha);
+  if (!after || !RETRIES.has(after.status)) return false;
+  return statusOf(`${sha}^`)?.text !== after.text;
+}
+
 // The deterministic half of "did Nick change this item's plan since it was picked?": commits on
 // the trunk since the pick, minus the runner's own, that touch the item's queue block or its plan
 // files. Whether a plan-file commit touches this item's section needs reading, so those are
@@ -1478,9 +1491,15 @@ function planChanges(repo, id) {
   if (!item) return { ok: false, problem: `${id} is not in ${QUEUE_REL} on ${TRUNK}` };
   const paths = [QUEUE_REL, ...item.planFiles];
   const cutoff = legacyCutoff(repo);
-  const commits = commitsIn(repo, `${picked}..${TRUNK}`, paths).filter(
+  const all = commitsIn(repo, `${picked}..${TRUNK}`, paths).filter(
     (c) => !isRunnerCommit(c, cutoff),
   );
+  // A retry keeps the original pick as its anchor, so a send-back from /silkie:plan § 4b (the
+  // owner's commit setting land-retry or fix-retry, with its Answer) falls in the range. That
+  // send-back is the owner's review of the plan as it then stood, so only what follows it
+  // counts (A258b2, 2026-11-22). Newest first: the latest send-back wins.
+  const sentBackAt = all.findIndex((c) => isSendBack(repo, c.sha, id));
+  const commits = sentBackAt === -1 ? all : all.slice(0, sentBackAt);
   const blockCommits = [];
   const planFileCommits = [];
   for (const c of commits) {
@@ -1510,6 +1529,7 @@ function planChanges(repo, id) {
   return {
     ok: true,
     picked: picked.slice(0, 7),
+    ...(sentBackAt === -1 ? {} : { sentBack: all[sentBackAt].short }),
     planFiles: item.planFiles,
     blockChanged: blockCommits.length > 0,
     blockCommits,

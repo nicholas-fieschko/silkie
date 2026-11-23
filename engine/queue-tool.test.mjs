@@ -2189,6 +2189,83 @@ describe('plan-changes', () => {
     assert.deepEqual(out.blockCommits, []);
   });
 
+  // A258b2, 2026-11-22: picked, parked by the runner, fixed and sent back by hand (/silkie:plan
+  // § 4b), picked again. The retry keeps the original anchor, so the send-back is in range.
+  const sentBack = (retry) => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    const dir = r.slot('app');
+    r.g(dir, 'merge', '-q', '--ff-only', 'auto/integration');
+    r.commit(dir, 'app.txt', 'A02\n', 'Do A02\n\nQueue item A02.');
+    r.g(dir, 'branch', 'wip/A02');
+    r.g(dir, 'reset', '-q', '--hard', 'auto/integration');
+    const parked =
+      retry === 'land-retry'
+        ? '- Status: land-retry: verify failed: bundle over budget\n- Land as: done\n- Partial work: wip/A02'
+        : '- Status: fix-retry: 1 must-fix left after 2 fix rounds\n- Land as: done\n- Partial work: wip/A02\n- Left to fix:\n  - [must-fix] [app.txt] off by one\n- Commit message:\n  - Do A02';
+    const queuePath = join(r.integration, QUEUE_REL);
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      readFileSync(queuePath, 'utf8').replace('- Status: in-progress (app)', parked),
+      `queue: A02 ${retry}\n\nQueue-Runner: queue-tool`,
+    );
+    r.g(r.project, 'merge', '-q', '--ff-only', 'auto/integration');
+    nickEdits(
+      r,
+      parked.split('\n')[0],
+      `${retry === 'land-retry' ? '- Status: land-retry: fixed by hand (abc1234)' : '- Status: fix-retry: the off by one is fixed'}\n- Answer: (Nick, 2026-11-22) fixed as abc1234 on wip/A02`,
+      `queue: A02 ${retry}, fixed by hand`,
+    );
+    return r;
+  };
+  const pickAgain = (r) => {
+    const out = pick(r, { slots: 'app', max: 1 });
+    assert.equal(out.ok, true, out.problem);
+    assert.match(r.queueAt(r.integration).A02.statusText, /(landing|fixing) again$/);
+  };
+
+  for (const retry of ['land-retry', 'fix-retry']) {
+    it(`takes a hand-off's ${retry} send-back as the owner's review, not a change`, () => {
+      const r = sentBack(retry);
+      pickAgain(r);
+      const out = check(r);
+      assert.equal(out.ok, true, out.problem);
+      assert.equal(out.blockChanged, false, JSON.stringify(out.blockCommits));
+      assert.equal(out.sentBack.length, 7);
+    });
+
+    it(`still flags a rescope after a ${retry} send-back`, () => {
+      const r = sentBack(retry);
+      nickEdits(r, 'the second scope.', 'a new scope.', 'Rescope A02');
+      pickAgain(r);
+      const out = check(r);
+      assert.deepEqual(
+        out.blockCommits.map((c) => c.subject),
+        ['Rescope A02'],
+      );
+    });
+  }
+
+  it('still flags a rescope while the item sat parked, its status untouched', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      readFileSync(join(r.integration, QUEUE_REL), 'utf8').replace(
+        '- Status: in-progress (app)',
+        '- Status: land-retry: verify failed\n- Land as: done\n- Partial work: wip/A02',
+      ),
+      'queue: A02 land-retry\n\nQueue-Runner: queue-tool',
+    );
+    r.g(r.project, 'merge', '-q', '--ff-only', 'auto/integration');
+    nickEdits(r, 'the second scope.', 'a new scope.', 'Rescope A02 while parked');
+    const out = check(r);
+    assert.equal(out.blockChanged, true);
+    assert.equal(out.sentBack, undefined);
+  });
+
   it('lists plan-file commits for the agent to judge', () => {
     const r = setup();
     r.commit(

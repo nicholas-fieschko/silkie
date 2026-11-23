@@ -391,7 +391,9 @@ The question, the evidence and the reason are on the entry; the code is on that 
   `- Answer: (<owner>, <today>) <what was fixed, as <short sha> on <branch>>`, set
   `Status: land-retry: fixed by hand (<short sha>)` or `Status: fix-retry: <the answer, in a
 clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and delete the item's
-  "Waiting on <owner>" lines. Commit that under `<planDir>` as § 5 says. A send-back is a fresh
+  "Waiting on <owner>" lines. Commit that under `<planDir>` as § 5 says, on its own: the
+  landing's plan check takes this commit as the owner's review of the plan and counts only
+  changes after it, so a rescope belongs in § 2, not in the send-back. A send-back is a fresh
   retry: if it fails, the item asks again.
 
 ## 5. Apply
