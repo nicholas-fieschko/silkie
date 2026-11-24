@@ -432,3 +432,43 @@ wrap-up. This also explains some of the watch's early `run-ended` lines (§ abov
 **Done when:** a `launch.test.mjs` case runs `questions` over a repo whose
 `auto/integration` queue is larger than 1 MB and finds the parked question. A failed read is
 reported, and the test fails on the old `git()`. Then `npm run verify` and a release.
+
+## Archive landed items out of the queue file (owner, 2026-11-24)
+
+**Why:** one project's queue reached 5.2 MB and 469 items, of which 4.79 MB is `done` and
+`done-partial` entries, against 0.32 MB for the 51 open ones. Every planning session and agent
+that reads the queue pays for the history, merges touch a huge file, and `git show` of it ran
+past a 1 MB buffer (§ above). Order: the buffer fix first, after the current run ends (a
+release refuses while an item is in progress), then this.
+
+**Why it needs the engine, not a hand edit:** the engine reads landed status only from the
+queue file.
+- `parseDepends` resolves against the statuses in that file, so a moved `done` dependency
+  reads as unknown and its dependents never build.
+- `next-id` scans only that file, so it could reuse an archived id.
+- Open plans point into done entries (a split parent "keeps the plan both parts follow"), and
+  For-owner lines name done ids.
+
+**Proposal:**
+- **Archive files** beside the queue (config `archive`, default `<queue dir>/archive/`), one
+  per month (`QUEUE-2026-11.md`), holding whole entries in the queue's own format.
+- **queue-tool reads the archive's ids** as landed (`done`, or `done-partial`) for dependency
+  resolution, `next-id`, `read`'s counts and preflight. `lintQueue` refuses an id in both files.
+- **`queue-tool archive --older-than <days> [--dry-run]`** moves `done` and `done-partial`
+  entries. It keeps any entry whose id an open item's `Plan`, `Depends on` or `Scope` names,
+  and any parent that is `blocked: split into …` with an open child. It prints what it moved
+  and why it kept the rest. Run by the owner, or offered at plan § 6. Never during a run: it
+  refuses while an item is in progress, as release does.
+- **Prompts** (implementer, planner, reviewer) say that an id not found in the queue is in the
+  archive folder.
+- **For-owner lines** stay in the queue's section whatever their id's status: wrap-up's tidy
+  and plan § 7 already govern them.
+
+**Done when:**
+- `queue-tool.test.mjs` covers the archive. With half a sample's done items archived:
+  dependents of archived items still read their dependencies as landed; `next-id` skips
+  archived ids; an id in both files is refused; and an entry an open item names stays put.
+- A dry run on a real project's queue lists what would move. A `read` before and after shows
+  every open item's resolved dependencies and statuses unchanged.
+- The run, plan and silk skills mention the archive where they read the queue.
+- `npm run verify` is green, followed by a release.
