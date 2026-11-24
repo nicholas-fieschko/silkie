@@ -328,7 +328,7 @@ the entry holds `Land as` (the work was reviewed); unreviewed work is read, not 
   paste `/rc silk q <MM/DD>`.
   Next: § Unblocking Part 1.
 
-## Plan's watch ends while the run still goes (2026-11-24)
+## Plan's watch ends while the run still goes; a dead run recovers itself (2026-11-24)
 
 **Seen:** `/silk` launched a run, and plan § 1b's watch (`launch.mjs questions --watch 60` under
 a Monitor) printed `run-ended` twice in the first five minutes while the run kept working. One
@@ -352,7 +352,34 @@ Monitor expires. The owner says the run died (run's `run-in-progress` handling),
 `--force` preflight clears the marker. `inProgressItems` and preflight's `run-in-progress`
 check may read the same marker, but that is the implementer's call; say which.
 
+**Part 2: a dead run is recovered without `--force`** (owner, 2026-11-24: smoother recovery
+from killed or crashed runs). Today a run that dies (its session exits, the machine sleeps)
+leaves items `in-progress`, and the next preflight refuses until the owner says it died and
+passes `--force`. The marker can carry a liveness signal instead.
+- **The signal:** the run's transcript folder. A workflow run writes its agents' transcripts
+  and `journal.jsonl` under its transcript dir, and a live run touches some file there every
+  few seconds (checked 2026-11-24 mid-run: newest file 1 s old, journal 45 s). The runner
+  script can't name that folder, but the launching session gets it from the Workflow call's
+  result (run id and transcript dir). So run § 2 records them in `RUN` right after the call,
+  with `launch.mjs mark --run <id> --dir <path>`, a new subcommand.
+- **Dead** means `RUN` names a folder whose newest file is older than a threshold. The
+  implementer measures the threshold from journals: the longest quiet gap in a healthy run,
+  with a margin. A guess to start from is 15 minutes.
+- **Preflight:** a `run-in-progress` whose `RUN` reads dead becomes `resumed-dead-run`. The
+  preflight then does what `--force` does today (the new run resumes those items) and reports
+  the dead run's id and how long it has been quiet, in place of asking. A `RUN` with no folder
+  (a run launched before this change) keeps today's ask. `--force` stays as the manual override.
+- **Plan's watch:** a dead `RUN` also ends the watch, with `run-died <id>` in place of
+  `run-ended`, so the session offers to start the run again (plan § 6's offer).
+- **Not in scope:** resuming a dead run's Workflow from its cache (`resumeFromRunId`). The
+  owner's session is gone by then, and a fresh run resuming the items is the recovery that
+  already works.
+
 **Done when:**
+- `launch.test.mjs` covers liveness over a temp folder with set mtimes (fresh, keeps the
+  refusal and the watch; stale, gives `resumed-dead-run` and `run-died`; no folder recorded,
+  today's ask), plus `mark`'s argument handling. Each case can fail for its own reason.
+- run § 1's stop list and § 2 name `mark` and `resumed-dead-run`.
 - `launch.test.mjs` covers the watch over four states (no `RUN`, nothing in progress, ends;
   `RUN` present with nothing in progress, keeps watching; `RUN` present with an item in
   progress, keeps watching; a question appearing while `RUN` is present, printed once). Each
