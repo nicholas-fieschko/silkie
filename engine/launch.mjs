@@ -147,8 +147,13 @@ export function parseRunArgs(text, config) {
 function git(repo, argv, env) {
   const r = spawnSync('git', ['-C', repo, ...argv], {
     encoding: 'utf8',
+    // A long-lived queue outgrew Node's 1 MB default; a cut-short read then looked like an
+    // absent branch, and the run's parked questions were missed.
+    maxBuffer: 64 * 1024 * 1024,
     ...(env && Object.keys(env).length ? { env: { ...process.env, ...env } } : {}),
   });
+  // A spawn that failed (a buffer overrun, git missing) is not git answering "no".
+  if (r.error) throw r.error;
   return {
     ok: r.status === 0,
     out: (r.stdout || '').trim(),

@@ -750,6 +750,22 @@ describe("questions, for /silkie:plan's watch", () => {
     ]);
   });
 
+  it("reads the run's queue past 1 MB, Node's default output buffer", async () => {
+    // A long-lived project's queue reached 5.2 MB; spawnSync's default maxBuffer cut the read
+    // short and the run's parked questions were silently missed.
+    const dir = makeRepo();
+    const padded = setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)').replace(
+      /(### W02 [^\n]*\n)/,
+      `$1- Note: ${'x'.repeat(1_500_000)}\n`,
+    );
+    onIntegration(dir, padded);
+    const r = await questions(dir);
+    assert.deepEqual(
+      r.items.map((i) => `${i.id}@${i.where}`),
+      ['W02@auto/integration'],
+    );
+  });
+
   it('leaves out what --seen names, so a re-armed watch asks nothing twice', async () => {
     const dir = makeRepo();
     onIntegration(dir, setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)'));

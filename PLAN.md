@@ -356,6 +356,7 @@ check may read the same marker, but that is the implementer's call; say which.
 from killed or crashed runs). Today a run that dies (its session exits, the machine sleeps)
 leaves items `in-progress`, and the next preflight refuses until the owner says it died and
 passes `--force`. The marker can carry a liveness signal instead.
+
 - **The signal:** the run's transcript folder. A workflow run writes its agents' transcripts
   and `journal.jsonl` under its transcript dir, and a live run touches some file there every
   few seconds (checked 2026-11-24 mid-run: newest file 1 s old, journal 45 s). The runner
@@ -376,6 +377,7 @@ passes `--force`. The marker can carry a liveness signal instead.
   already works.
 
 **Done when:**
+
 - `launch.test.mjs` covers liveness over a temp folder with set mtimes (fresh, keeps the
   refusal and the watch; stale, gives `resumed-dead-run` and `run-died`; no folder recorded,
   today's ask), plus `mark`'s argument handling. Each case can fail for its own reason.
@@ -394,12 +396,13 @@ passes `--force`. The marker can carry a liveness signal instead.
 **Seen:** three times in one day, the plan slot wrote a `dependsOn` paragraph such as "A132c
 (done …). No order with A151, A153 or A155: every 'before' figure comes from a fresh run…".
 `parseDepends` (`engine/queue-tool.mjs`) drops only parenthetical text, so every id in the
-prose became a dependency. Items that said they had *no* order ended up waiting on each other,
+prose became a dependency. Items that said they had _no_ order ended up waiting on each other,
 and A153 and A155 each waited on the other, so neither would ever be picked. A preflight
 reports these as `notPlanned` ("depends on … (needs-plan)") but never as a cycle, and the owner
 found them by reading the parsed ids.
 
 **Proposal (smallest version):**
+
 - **The plan schema's `dependsOn` becomes a list of ids** (`{ type: 'array', items: id }`), and
   any reason goes in a separate `dependsWhy` string. `planSpec` writes
   `- Depends on: <ids> (<why>)`, the form `parseDepends` already reads correctly.
@@ -409,6 +412,7 @@ found them by reading the parsed ids.
   dependency written by hand still shows up through the cycle lint rather than silently.
 
 **Done when:**
+
 - A runner test pins the schema (an id array) and `planSpec`'s output line, so a draft with
   prose can't be written as dependencies.
 - `queue-tool.test.mjs` has cases for a two-item cycle, a self-dependency and a clean chain:
@@ -416,6 +420,10 @@ found them by reading the parsed ids.
 - `npm run verify` is green, followed by a release.
 
 ## `launch.mjs` loses the run's queue past 1 MB (2026-11-24)
+
+**Done** (2026-11-24): `git()` takes a 64 MB buffer and throws when the spawn itself fails;
+`launch.test.mjs` reads a run queue padded past 1 MB. The other `engine/` git calls already
+set 64 MB (`queue-tool.mjs`).
 
 **Seen:** a run parked P113 on a question, and plan's watch never showed it. `questionItems` and
 `inProgressItems` read `auto/integration`'s queue with `spawnSync('git', ['show', …])` through
@@ -443,6 +451,7 @@ release refuses while an item is in progress), then this.
 
 **Why it needs the engine, not a hand edit:** the engine reads landed status only from the
 queue file.
+
 - `parseDepends` resolves against the statuses in that file, so a moved `done` dependency
   reads as unknown and its dependents never build.
 - `next-id` scans only that file, so it could reuse an archived id.
@@ -450,6 +459,7 @@ queue file.
   For-owner lines name done ids.
 
 **Proposal:**
+
 - **Archive files** beside the queue (config `archive`, default `<queue dir>/archive/`), one
   per month (`QUEUE-2026-11.md`), holding whole entries in the queue's own format.
 - **queue-tool reads the archive's ids** as landed (`done`, or `done-partial`) for dependency
@@ -465,6 +475,7 @@ queue file.
   and plan § 7 already govern them.
 
 **Done when:**
+
 - `queue-tool.test.mjs` covers the archive. With half a sample's done items archived:
   dependents of archived items still read their dependencies as landed; `next-id` skips
   archived ids; an id in both files is refused; and an entry an open item names stays put.
