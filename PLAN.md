@@ -327,3 +327,37 @@ the entry holds `Land as` (the work was reviewed); unreviewed work is read, not 
   function in the owner's `~/.zshrc`, added 2026-11-21); a session already open is told to
   paste `/rc silk q <MM/DD>`.
   Next: § Unblocking Part 1.
+
+## Plan's watch ends while the run still goes (2026-11-24)
+
+**Seen:** `/silk` launched a run, and plan § 1b's watch (`launch.mjs questions --watch 60` under
+a Monitor) printed `run-ended` twice in the first five minutes while the run kept working. One
+item had already landed and a planner had drafted another. The watch takes "no item
+`in-progress` on auto/integration or the trunk" to mean the run is over (`questions()` in
+`engine/launch.mjs`). That is also true:
+
+- before the first pick, while auto/integration still holds the last run's queue;
+- between picks, when one item has landed and the next hasn't started;
+- while only plan slots work, since drafting doesn't set `in-progress`.
+
+So a question the run parks after any such gap reaches the owner only at wrap-up, which is what
+the watch exists to prevent. Wrap-up's own commit can't serve as the end signal either: it is
+made only when the For-owner tidy changed something.
+
+**Proposal (smallest version):** the run marks itself live. It writes `RUN` under the worktree
+root (`${AUTO}/RUN`, beside `STOP`), holding its run id and start time, at setup, and removes it
+as wrap-up's last step. `questions --watch` ends on `run-ended` only when `RUN` is absent and
+no item is in progress. A run that dies leaves `RUN` behind, so the watch lasts until its
+Monitor expires. The owner says the run died (run's `run-in-progress` handling), and the
+`--force` preflight clears the marker. `inProgressItems` and preflight's `run-in-progress`
+check may read the same marker, but that is the implementer's call; say which.
+
+**Done when:**
+- `launch.test.mjs` covers the watch over four states (no `RUN`, nothing in progress, ends;
+  `RUN` present with nothing in progress, keeps watching; `RUN` present with an item in
+  progress, keeps watching; a question appearing while `RUN` is present, printed once). Each
+  case can fail for its own reason.
+- The runner's setup and wrap-up write and remove the marker, and the parity or runner test
+  that reads `queue-run.js` pins both.
+- plan § 1b and run's "Updates for the owner" say what ends the watch.
+- `npm run verify` is green, followed by a release, since projects load the live worktree.
