@@ -414,3 +414,21 @@ found them by reading the parsed ids.
 - `queue-tool.test.mjs` has cases for a two-item cycle, a self-dependency and a clean chain:
   the first two are reported, the chain is not.
 - `npm run verify` is green, followed by a release.
+
+## `launch.mjs` loses the run's queue past 1 MB (2026-11-24)
+
+**Seen:** a run parked P113 on a question, and plan's watch never showed it. `questionItems` and
+`inProgressItems` read `auto/integration`'s queue with `spawnSync('git', ['show', …])` through
+`git()` in `engine/launch.mjs`, which sets no `maxBuffer`. Node's default is 1 MB, and the
+project's queue file had grown to 5.2 MB. So the call failed (ENOBUFS), `ok` was false, and
+both functions fell back to the trunk's copy, which holds a run's parked questions only after
+wrap-up. This also explains some of the watch's early `run-ended` lines (§ above): the
+`in-progress` statuses were on the branch it couldn't read.
+
+**Proposal:** give `git()` a `maxBuffer` well above any queue (64 MB), and treat a failed
+`git show` of the integration queue as an error to report, not an empty queue. Check the other
+`spawnSync` and `execSync` calls across `engine/` for the same default.
+
+**Done when:** a `launch.test.mjs` case runs `questions` over a repo whose
+`auto/integration` queue is larger than 1 MB and finds the parked question. A failed read is
+reported, and the test fails on the old `git()`. Then `npm run verify` and a release.
