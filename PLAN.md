@@ -388,3 +388,29 @@ passes `--force`. The marker can carry a liveness signal instead.
   that reads `queue-run.js` pins both.
 - plan § 1b and run's "Updates for the owner" say what ends the watch.
 - `npm run verify` is green, followed by a release, since projects load the live worktree.
+
+## A plan's prose in `Depends on` becomes dependencies (2026-11-24)
+
+**Seen:** three times in one day, the plan slot wrote a `dependsOn` paragraph such as "A132c
+(done …). No order with A151, A153 or A155: every 'before' figure comes from a fresh run…".
+`parseDepends` (`engine/queue-tool.mjs`) drops only parenthetical text, so every id in the
+prose became a dependency. Items that said they had *no* order ended up waiting on each other,
+and A153 and A155 each waited on the other, so neither would ever be picked. A preflight
+reports these as `notPlanned` ("depends on … (needs-plan)") but never as a cycle, and the owner
+found them by reading the parsed ids.
+
+**Proposal (smallest version):**
+- **The plan schema's `dependsOn` becomes a list of ids** (`{ type: 'array', items: id }`), and
+  any reason goes in a separate `dependsWhy` string. `planSpec` writes
+  `- Depends on: <ids> (<why>)`, the form `parseDepends` already reads correctly.
+- **Lint for cycles.** `lintQueue` (or `read`) reports a dependency cycle and a self-dependency
+  as a problem naming the ids, and preflight shows it beside `notPlanned`.
+- **The parser itself is unchanged.** Hand-written entries keep working, and a prose
+  dependency written by hand still shows up through the cycle lint rather than silently.
+
+**Done when:**
+- A runner test pins the schema (an id array) and `planSpec`'s output line, so a draft with
+  prose can't be written as dependencies.
+- `queue-tool.test.mjs` has cases for a two-item cycle, a self-dependency and a clean chain:
+  the first two are reported, the chain is not.
+- `npm run verify` is green, followed by a release.
