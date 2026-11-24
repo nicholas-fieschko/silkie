@@ -800,7 +800,7 @@ describe('the landing verify', () => {
       .map((a) => a.replace(/^'|'$/g, ''));
     assert.doesNotThrow(() => parseArgs(argv));
     assert.equal(parseArgs(argv).command, 'refresh');
-    assert.equal(parseArgs(argv).o.repo, '/Users/nick/dev/p2p-auto/integration');
+    assert.equal(parseArgs(argv).o.repo, `${P2P_PROJECT.worktreeRoot}/integration`);
     assert.equal(parseArgs(argv).o.project, '/Users/nick/dev/p2p-expense-tracker');
     assert.match(prompt, /VERIFY FAIL timeout.*--resume/s);
     assert.match(prompt, /Up to 2 resumes/);

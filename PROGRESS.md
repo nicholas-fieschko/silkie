@@ -532,3 +532,34 @@ skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no
   The guards check that commit too (third review): `trunkGuards` takes the rev, and catch-up runs
   `preMergeCheck` in a worktree of its own at the commit, removed after, not in the run's. A check
   worktree a killed catch-up left (a Bash call timing out mid-check) is removed at the next one.
+
+## 2026-11-24: work mode, phases 0 and 1 (PLAN.md § Work mode)
+
+- **Phase 0, Windows.** The first `npm test` on Windows (Node 22.14, Git for Windows 2.55,
+  global `core.autocrlf=true`) had 6 failures, and `launch.test.mjs` crashed before running.
+  All were the tests' own assumptions; the engine needed no change.
+  - A POSIX absolute path: `/tmp/auto` resolves to `F:\tmp\auto`.
+  - A bare path given to `import()`: it now goes through `pathToFileURL`.
+  - Separators compared as strings.
+  - An IANA `TZ`, which Git for Windows ignores: now `UTC-14`, the POSIX form.
+  - `HOME`, where `homedir()` on Windows reads `USERPROFILE`.
+  - A Windows path inside a `RegExp`.
+  - Checkouts converted to CRLF by autocrlf. The tests' repos now set `core.autocrlf false`.
+  - Now: 403 tests, 401 pass, 2 skipped.
+- **CRLF in the engine, deferred to phase 2.** A CRLF queue file makes `read` drop every heading.
+  Phase 2 picks this up, since at work an editor can save one.
+- **Template paths.** The template test filled `worktreeRoot` with backslashes, which the config's
+  JS string reads as escapes. Brainstorm § 4 now says to write it with forward slashes.
+- **Line endings.** A root `.gitattributes` (`* text=auto eol=lf`) keeps a Windows checkout
+  passing Prettier's `endOfLine: lf`.
+- **Not done: `format:check`.** `npm ci` got a 401 from the machine's npm registry, so Prettier
+  hasn't run here. The new tables in PLAN.md are unaligned until `npm run format`.
+- **Phase 1, Debate/Confirm.**
+  - Brainstorm § 2 tags each decision before asking. Confirm goes to the rounds; Debate is
+    talked through one at a time and settled before anything is written from it. § 4 records a
+    debated decision as `(<owner>, <date>, debated)`.
+  - Plan § 3 tags the "not yet theirs" pile the same way. § 4's shared decisions and question
+    items confirm a Debate's outcome in the dialog only after it is talked through.
+  - Brainstorm also never asks what its own steps decide.
+  - `skills.test.mjs` checks both skills carry the split.
+  - Not yet run: a brainstorm of a sample idea, which needs the owner.

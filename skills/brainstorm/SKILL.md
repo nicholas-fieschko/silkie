@@ -55,11 +55,19 @@ sorting. A project still holding `plan/ideas/inbox.md` has it moved there (`git 
 
 ## 2. The interview
 
-- **Rounds of up to four questions** with AskUserQuestion, your recommendation first and marked
-  `(Recommended)`, each standing on its own (the owner may see only the dialog). Ask what is
-  the owner's to decide: purpose, audience, scope, money, risk appetite, taste, privacy, law
-  they accept. Free text is welcome: when an answer arrives as a paragraph, log it verbatim and
-  draw the decisions out of it rather than asking again.
+- **Confirm or Debate, before asking.** Tag each decision of the owner's. **Confirm**: a
+  recommendation with a clear basis (the code, a precedent, a decision already recorded); it goes
+  in a round below and should take a minute. **Debate**: a fork that sets scope or is hard to
+  reverse (what ships, a stored schema or a contract, a deploy or rollback plan, anything that
+  reverses an earlier decision), or one whose evidence is thin. A Debate is not a dialog option:
+  take it one at a time, in conversation, with the trade-off and your pick, and settle it before
+  anything is written from it. Quick picks on forks like these tend to be reopened days later.
+- **Rounds of up to four questions** with AskUserQuestion, for the Confirm decisions: your
+  recommendation first and marked `(Recommended)`, each standing on its own (the owner may see
+  only the dialog). Ask what is the owner's to decide: purpose, audience, scope, money, risk
+  appetite, taste, privacy, law they accept. Free text is welcome: when an answer arrives as a
+  paragraph, log it verbatim and draw the decisions out of it rather than asking again. Never
+  ask what this skill's own steps already decide, such as whether to go on or what comes next.
 - **Look up, don't ask, what a source can settle**: a vendor's terms or prices, a provider's
   acceptable-use rules, a library's maturity and maintenance, what a law requires, how others
   solve it. Send one agent per question, in parallel and in the background
@@ -109,8 +117,9 @@ What to cover, in whatever order the conversation goes:
 ## 4. Write it down
 
 Every decision is written as `(<owner>, <date>)` with its reason, in `plan/decisions.md`, and
-where it applies (the spec, a feature plan). A proposal the owner hasn't confirmed is marked a
-proposal.
+where it applies (the spec, a feature plan); a debated one as `(<owner>, <date>, debated)`, so a
+later session knows it was argued rather than picked. A proposal the owner hasn't confirmed is
+marked a proposal.
 
 **New project**, in this order:
 
@@ -120,7 +129,8 @@ proposal.
    non-goals.
 3. `plan/decisions.md` and `plan/milestones.md`.
 4. `.claude/silkie.config.mjs` from the template: `worktreeRoot` a sibling folder
-   (`<project>-auto`), the trunk (`main` unless the owner says otherwise), the owner's name,
+   (`<project>-auto`, with forward slashes even on Windows: a backslash in the config's JS string
+   is an escape), the trunk (`main` unless the owner says otherwise), the owner's name,
    the lanes the stack implies (as few as work in parallel cleanly: one lane is fine), and
    verify commands. When the project has no code yet, write the commands it will have, and
    make the first queue item the one that creates them.

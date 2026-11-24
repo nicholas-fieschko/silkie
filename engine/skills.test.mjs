@@ -373,4 +373,18 @@ describe('the skills', () => {
     assert.match(fix, /Without `Land as` the work was never\s+reviewed/);
     assert.match(fix, /their OK on this\s+diff is its review/);
   });
+
+  it('brainstorm and plan tag each decision Confirm or Debate, and record a debated one', () => {
+    for (const name of ['brainstorm', 'plan']) {
+      const text = skill(name);
+      assert.match(text, /\*\*Confirm\*\*/, name);
+      assert.match(text, /\*\*Debate\*\*/, name);
+      assert.match(
+        text,
+        /A\s+Debate is (not a dialog option|talked through in conversation)/,
+        name,
+      );
+      assert.match(text, /`\(<owner>, <(date|today)>, debated\)`/, name);
+    }
+  });
 });

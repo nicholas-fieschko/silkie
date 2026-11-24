@@ -227,6 +227,14 @@ Sort the decisions into two piles:
 - **Not yet theirs:** what a planner, a reviewer or an earlier session chose, such as a
   library, a schema shape, a cost, a test strategy or a scope cut. These are the questions.
 
+Tag each question **Confirm** or **Debate**. Confirm: a recommendation with a clear basis (the
+code, a precedent, a decision already recorded); § 4 asks it in a dialog. Debate: a fork that
+sets scope or is hard to reverse (what ships, a stored schema or a contract, a deploy or
+rollback plan, anything that reverses an earlier decision), or one whose evidence is thin. A
+Debate is talked through in conversation, one at a time, with the trade-off and your pick,
+before any question about the items resting on it; record the outcome as
+`(<owner>, <today>, debated)`, so a later session knows it was argued rather than picked.
+
 Several items often share one set of decisions, such as a feature's "§ The provider seam". Ask
 the shared ones once, first, before the items that rest on them.
 
@@ -328,10 +336,11 @@ AskUserQuestion, up to four questions per call, one item or one shared decision 
 (the batch below is the one exception). The owner may see only the dialog, so each question
 stands on its own: name the item, and say what it builds in a clause.
 
-- **A shared decision:** the question is the decision ("W42 keeps one customer record per
-  household rather than per person: simpler, but two invoices if a household splits. Keep
-  it?"). Your recommendation first, marked `(Recommended)`, then the realistic alternatives,
-  each with a description that gives its cost.
+- **A shared decision** (Confirm; a Debate was settled in § 3): the question is the decision
+  ("W42 keeps one customer record per household rather than per person: simpler, but two
+  invoices if a household splits. Keep it?"). Your recommendation first, marked
+  `(Recommended)`, then the realistic alternatives, each with a description that gives its
+  cost.
 - **Plans with nothing left to ask, in one question.** A `planned` item goes in the batch
   only when all of this holds:
   - § 3a ended **ready** or **ready with fixes** for it, in a recorded review;
@@ -394,7 +403,8 @@ stands on its own: name the item, and say what it builds in a clause.
   settling it needs code read or debugged. The hand-off writes nothing: the entry already holds
   the question, the evidence and `Partial work`. Give the owner the line to start it with,
   `/silkie:plan <id>`, and leave the item as it is. A short factual question from the owner
-  ("how simple is this?") is answered from the code, then the item is asked again.
+  ("how simple is this?") is answered from the code, then the item is asked again. A question
+  § 3 tagged Debate is talked through first, as § 3 says; the dialog then confirms its outcome.
 - **A precondition only the owner can meet** (a spot check, a secret to write): record their
   answers, and set `Status: blocked: <the precondition>` rather than `ready`, so a build doesn't
   start and stop on it. Say what's left in a single "Waiting on <owner>" line.

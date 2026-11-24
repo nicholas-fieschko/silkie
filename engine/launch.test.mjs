@@ -20,7 +20,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadConfig } from './config.mjs';
 import {
@@ -50,7 +50,9 @@ import { configure, parseQueue, run as queueTool } from './queue-tool.mjs';
 import { compile, createHarness, doneImpl } from '../test/runner-harness.mjs';
 
 const SAMPLE_DIR = fileURLToPath(new URL('../test/fixtures/sample', import.meta.url));
-const SAMPLE = (await import(join(SAMPLE_DIR, '.claude/silkie.config.mjs'))).default;
+const SAMPLE = (
+  await import(pathToFileURL(join(SAMPLE_DIR, '.claude/silkie.config.mjs')).href)
+).default;
 const config = await loadConfig(SAMPLE_DIR);
 configure(config);
 const twoLanes = {
@@ -255,6 +257,8 @@ function makeRepo({ queue = QUEUE, over = {} } = {}) {
   writeFileSync(join(dir, 'plan/QUEUE.md'), queue);
   writeFileSync(join(dir, 'app.txt'), 'app\n');
   git(root, 'init', '-q', '-b', 'main', dir);
+  // The tests compare file text byte for byte, so a Windows autocrlf mustn't reach the checkout.
+  git(dir, 'config', 'core.autocrlf', 'false');
   git(dir, 'config', 'user.name', 'Test');
   git(dir, 'config', 'user.email', 't@example.com');
   commitAll(dir, 'start');
@@ -299,7 +303,7 @@ function withOrigin(dir) {
   git(dir, 'fetch', '-q', 'origin');
   git(dir, 'branch', '-q', '--set-upstream-to', 'origin/main', 'main');
   const other = `${dir}-other`;
-  git(root, 'clone', '-q', bare, other);
+  git(root, 'clone', '-q', '-c', 'core.autocrlf=false', bare, other);
   git(other, 'config', 'user.name', 'Other');
   git(other, 'config', 'user.email', 'o@example.com');
   return other;
@@ -1073,7 +1077,7 @@ describe('preflight', () => {
     );
     assert.ok(world.events.includes('probe:silkie:finding-verifier'));
     assert.ok(world.events.includes('setup'));
-    assert.match(world.prompts.setup, new RegExp(`AUTO DIR: ${r.worktreeRoot}`));
+    assert.ok(world.prompts.setup.includes(`AUTO DIR: ${r.worktreeRoot}\n`));
   });
 });
 
@@ -1173,7 +1177,7 @@ describe('preflight, with the opt-in identity keys', () => {
   });
 
   it('gitEnv reaches the git commands it runs', async () => {
-    const dir = makeRepo({ over: { gitEnv: { TZ: 'Pacific/Kiritimati' } } });
+    const dir = makeRepo({ over: { gitEnv: { TZ: 'UTC-14' } } });
     writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
     const r = await preflight(dir, { commitPlans: true });
     assert.equal(r.ok, true, JSON.stringify(r));
@@ -1522,8 +1526,9 @@ describe('stop', () => {
   it('reads ~ in worktreeRoot as the home folder, as the preflight and runner do', async () => {
     const home = join(root, 'home');
     mkdirSync(home, { recursive: true });
-    const saved = process.env.HOME;
-    process.env.HOME = home;
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    // homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    Object.assign(process.env, { HOME: home, USERPROFILE: home });
     try {
       assert.equal(homedir(), home);
       const dir = makeRepo({ over: { worktreeRoot: '~/site-auto' } });
@@ -1543,12 +1548,17 @@ describe('stop', () => {
       });
       const world = makeWorld({ implement: { W01: [doneImpl('W01')] } });
       await runWith(world, pre.args);
-      assert.ok(world.prompts['wrap-up'].includes(`--stop-file '${r.file}'`));
+      // The runner joins its paths with "/", not Windows' "\": r.file and marker differ there.
+      const auto = join(home, 'site-auto');
+      assert.ok(world.prompts['wrap-up'].includes(`--stop-file '${auto}/STOP'`));
       // And its marker: written first, removed by wrap-up's finish.
-      assert.ok(world.prompts['probe:tool-runner'].includes(`--run-file '${marker}'`));
-      assert.ok(world.prompts['wrap-up'].includes(`--run-file '${marker}'`));
+      assert.ok(world.prompts['probe:tool-runner'].includes(`--run-file '${auto}/RUN'`));
+      assert.ok(world.prompts['wrap-up'].includes(`--run-file '${auto}/RUN'`));
     } finally {
-      process.env.HOME = saved;
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -658,6 +658,8 @@ function makeRepo({ slots = ['app', 'app-2'] } = {}) {
   const g = (cwd, ...args) =>
     execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
   g(project, 'init', '-q', '-b', 'dev');
+  // The tests compare file text byte for byte, so a Windows autocrlf mustn't reach the checkout.
+  g(project, 'config', 'core.autocrlf', 'false');
   writeFileSync(
     join(project, QUEUE_REL),
     FIXTURE.replace('in-progress (app-2)', 'ready'),
@@ -1693,7 +1695,7 @@ describe('park', () => {
     r.write(r.slot('app'), 'src/credentials.ts', 'export const resolve = 1;\n');
     const out = park(r, 'app', 'A02');
     const moved = join(r.auto, 'quarantine/A02/apps/api/AuthKey_ABC.p8');
-    assert.deepEqual(out.quarantined, [moved]);
+    assert.deepEqual(out.quarantined.map(normalize), [moved]);
     assert.equal(readFileSync(moved, 'utf8'), 'PRIVATE\n');
     const saved = r.g(r.project, 'ls-tree', '-r', '--name-only', 'wip/A02').split('\n');
     assert.ok(!saved.includes('apps/api/AuthKey_ABC.p8'));
@@ -3557,7 +3559,8 @@ describe('identity keys', () => {
 
   it('gitEnv reaches every git command it runs', () => {
     const r = makeRepo();
-    withConfig(r, { gitEnv: { TZ: 'Pacific/Kiritimati' } }, () => {
+    // POSIX form, UTC+14: Git for Windows ignores IANA zone names.
+    withConfig(r, { gitEnv: { TZ: 'UTC-14' } }, () => {
       assert.equal(pick(r, { slots: 'app', max: 1 }).ok, true);
     });
     assert.match(r.g(r.integration, 'log', '-1', '--format=%ai'), /\+1400$/);

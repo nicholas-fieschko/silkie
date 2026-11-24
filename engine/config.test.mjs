@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -41,7 +41,10 @@ describe('the project config', () => {
       resolve({ worktreeRoot: '~/site-auto' }).worktreeRoot,
       join(homedir(), 'site-auto'),
     );
-    assert.equal(resolve({ worktreeRoot: '/tmp/auto/' }).worktreeRoot, '/tmp/auto');
+    assert.equal(
+      resolve({ worktreeRoot: '/tmp/auto/' }).worktreeRoot,
+      resolvePath('/tmp/auto'),
+    );
   });
 
   it('refuses a lane id /silkie:run would read as one of its own words', () => {
