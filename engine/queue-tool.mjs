@@ -1596,7 +1596,7 @@ function fillVerify(template, vars) {
 // Outside the lock: the item's one full verify, run by the tool rather than reported by an agent.
 // A pass is recorded against the committed tree verify saw; land refuses any other tree. Until
 // 2026-11-20 land took an agent's --verify-passed, and asked for even that only when the rebase
-// moved code: fan-platform's review found W01 landed on the agent's word alone. `--resume` is
+// moved code: another project's review found W01 landed on the agent's word alone. `--resume` is
 // passed on to a verify that resumes past its own deadline.
 function cmdVerify(o) {
   const { branch } = o;
