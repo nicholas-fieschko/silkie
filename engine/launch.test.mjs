@@ -351,6 +351,32 @@ describe('preflight', () => {
     assert.equal(git(dir, 'merge-base', '--is-ancestor', 'auto/integration', 'main'), '');
   });
 
+  it('says so when the fast-forward lands changes no verify ran on since the last item', async () => {
+    const dir = makeRepo();
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'landed.txt'), 'W01\n');
+    commitAll(dir, 'Do W01\n\nQueue item W01.');
+    git(dir, 'switch', '-q', 'main');
+
+    const verified = await preflight(dir, { dryRun: true });
+    assert.doesNotMatch(verified.notes.join('\n'), /no verify has run on/);
+
+    // As a pick leaves it: the trunk's code merged in after the last landed item.
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'app.txt'), 'merged at a pick\n');
+    commitAll(dir, 'queue: pick W02');
+    git(dir, 'switch', '-q', 'main');
+
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, ['fast-forwarded main to auto/integration (2 commits)']);
+    assert.match(
+      r.notes.join('\n'),
+      /main took changes no verify has run on, merged at a pick \(app\.txt\): run verify/,
+    );
+  });
+
   it("merges the config's alsoMerge refs, and skips one that isn't there", async () => {
     const dir = makeRepo({ over: { alsoMerge: ['origin/release', 'origin/gone'] } });
     const other = withOrigin(dir);

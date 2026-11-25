@@ -987,6 +987,22 @@ describe('rebase', () => {
     assert.match(out.problem, /uncommitted changes:\s+M app\.txt/);
   });
 
+  it('says the lockfile moved under a slot that rebased cleanly, and only then', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app,app-2', max: 2 });
+    startItem(r, 'app', 'A02');
+    landItem(r, 'app-2', 'A04', 'package-lock.json', '{ "lockfileVersion": 3 }\n');
+    const out = rebase(r, 'app', 'A02');
+    assert.equal(out.rebased, true, JSON.stringify(out));
+    assert.equal(out.lockfileMoved, true);
+
+    const quiet = makeRepo();
+    pick(quiet, { slots: 'app,app-2', max: 2 });
+    startItem(quiet, 'app', 'A02');
+    landItem(quiet, 'app-2', 'A04', 'other.txt', 'A04\n');
+    assert.equal(rebase(quiet, 'app', 'A02').lockfileMoved, undefined);
+  });
+
   it('combines two slots appending to the same PROGRESS.md instead of conflicting', () => {
     const progress =
       'plan/expense-tracker-epic/features/16-dependency-upgrades/PROGRESS.md';

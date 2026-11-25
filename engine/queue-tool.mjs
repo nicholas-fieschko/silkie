@@ -946,6 +946,20 @@ export const isRunnerCommit = (c, legacyBefore = Infinity) =>
   ITEM_MARKER.test(c.body) ||
   (c.time < legacyBefore && LEGACY_RUNNER_SUBJECT.test(c.subject));
 
+// A pick merges the trunk whole, code included, and nothing verifies that merge until the next
+// item lands on top of it: what verify can see that changed on `head` since its last landed
+// item (or since it left the trunk, with none).
+export function unverifiedSince(repo, trunk, head) {
+  const lastLanded = commitsIn(repo, `${trunk}..${head}`, [], ['--first-parent']).find(
+    (c) => ITEM_MARKER.test(c.body),
+  );
+  const since = lastLanded ? lastLanded.sha : git(repo, ['merge-base', trunk, head]);
+  return {
+    lastLanded,
+    files: affectsVerify(lines(git(repo, ['diff', '--name-only', since, head]))),
+  };
+}
+
 function legacyCutoff(repo) {
   const times = lines(
     git(repo, ['log', '--all', '--format=%ct', '--grep=^Queue-Runner: ']),
@@ -1661,9 +1675,11 @@ function rebaseSlot(o) {
   if (base === onto) {
     return { ok: true, rebased: false, base, onto, changedUnder: [], needsVerify: false };
   }
-  const changedUnder = affectsVerify(
-    lines(git(slotDir, ['diff', '--name-only', base, onto])),
-  );
+  const under = lines(git(slotDir, ['diff', '--name-only', base, onto]));
+  const changedUnder = affectsVerify(under);
+  // A clean rebase leaves the slot's node_modules as it was: verify would then pass or fail on
+  // packages the tree no longer names.
+  const lockfileMoved = under.some((f) => /(^|\/)package(-lock)?\.json$/.test(f));
   const rebase = tryGit(slotDir, ['rebase', onto]);
   if (!rebase.ok) {
     const conflicts = lines(
@@ -1703,6 +1719,7 @@ function rebaseSlot(o) {
     onto,
     changedUnder: changedUnder.slice(0, 20),
     needsVerify: changedUnder.length > 0,
+    ...(lockfileMoved ? { lockfileMoved } : {}),
   };
 }
 
@@ -1973,16 +1990,9 @@ function cmdFinish(o, trailers) {
       }
     }
   }
-  // A pick merges the trunk whole, code included, and nothing verifies that merge until the next
-  // item lands on top of it. The trunk fast-forwards only to a tree that verify has seen.
+  // The trunk fast-forwards only to a tree that verify has seen.
   if (ffPossible) {
-    const lastLanded = commitsIn(repo, `${TRUNK}..HEAD`, [], ['--first-parent']).find(
-      (c) => ITEM_MARKER.test(c.body),
-    );
-    const since = lastLanded ? lastLanded.sha : git(repo, ['merge-base', TRUNK, 'HEAD']);
-    const unverified = affectsVerify(
-      lines(git(repo, ['diff', '--name-only', since, 'HEAD'])),
-    );
+    const { lastLanded, files: unverified } = unverifiedSince(repo, TRUNK, 'HEAD');
     if (unverified.length) {
       ffPossible = false;
       ffProblem = `auto/integration has changes no verify has run on since ${lastLanded ? lastLanded.short : TRUNK}, merged from ${TRUNK} at a pick (${unverified.slice(0, 5).join(', ')}): merge, then run verify`;

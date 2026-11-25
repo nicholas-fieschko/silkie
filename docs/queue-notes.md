@@ -244,8 +244,10 @@ before it.
 - **Commits.** One commit per item lands on `auto/integration` by fast-forward, plus
   `queue: <id> in progress (<slot>)` when it is picked and `queue: <id> done` (or the park
   status) when it finishes. Parked work goes to `wip/<id>` (`wip/<id>-2` if an earlier park left
-  that branch). `dev`, the trunk (`TRUNK` in `queue-tool.mjs` and `queue-run.js`), moves only by
-  fast-forward at wrap-up, and only with `mergeToTrunk`. A run writes to neither `staging` nor
+  that branch). `dev`, the trunk (`TRUNK` in `queue-tool.mjs` and `queue-run.js`), moves by
+  fast-forward at wrap-up, and only with `mergeToTrunk`; the next launch's preflight also
+  brings it up to `auto/integration`, whatever `no-merge` said, and notes any change it took
+  that no verify has run on. A run writes to neither `staging` nor
   `main`: those change only by pull request, and `promote` (`scripts/promote.mjs`) commits only
   on `release/*` and `hotfix/*` and is run only by a person. Nothing is pushed. This is the one
   exception to the CLAUDE.md git rule. `trunk.guard.test.mjs` fails on a `main` in either runner
@@ -353,8 +355,7 @@ Wrap up tidies "For the owner", removing only lines a later item or landing sett
 runner state no longer true, and commits that as `queue: tidy For the owner after run`. Then
 `queue-tool.mjs finish` removes the stop file, merges your queue answers and plan edits from
 `dev` (anything under `plan/` that verify doesn't read, so `dev` can still fast-forward), and
-reports what the diff calls for afterwards (`npm install`, a reinstall for a regenerated
-migration, a prebuild for a native module). With `mergeToTrunk: true` it also fast-forwards
+reports what the diff calls for afterwards (`npm install`, a prebuild for a native module). With `mergeToTrunk: true` it also fast-forwards
 `dev`. It never makes a merge commit on `dev`, and it leaves `dev` alone if
 `auto/integration` holds anything verify can see that no verify has run on (your code commits
 on `dev`, merged at a pick after the last landing), or if the fast-forward would overwrite an

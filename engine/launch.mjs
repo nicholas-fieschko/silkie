@@ -39,6 +39,7 @@ import {
   loadHooks,
   parseQueue,
   trunkGuards,
+  unverifiedSince,
 } from './queue-tool.mjs';
 
 export const RUNNER = fileURLToPath(new URL('./queue-run.js', import.meta.url));
@@ -434,6 +435,14 @@ export async function preflight(
       ? ''
       : trunkGuards(repo, project.trunk, join(project.worktreeRoot, 'integration'));
     if (guard) return stop('pre-merge-check', { problem: guard });
+    // Wrap-up refuses this fast-forward and says to verify; here the trunk still moves, so the
+    // two copies of the queue stay one, and the owner is told what wrap-up would have said.
+    const unverified = unverifiedSince(repo, project.trunk, INTEGRATION_BRANCH).files;
+    if (unverified.length) {
+      notes.push(
+        `${project.trunk} ${dryRun ? 'would take' : 'took'} changes no verify has run on, merged at a pick (${unverified.slice(0, 5).join(', ')}): run verify before relying on it`,
+      );
+    }
     const merging = couldFastForward && (committedPlans || (dryRun && planFiles.length));
     if (dryRun) {
       notes.push(

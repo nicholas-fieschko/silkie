@@ -1431,6 +1431,9 @@ ${TRAILER}
    - "conflict": "files": the tool already aborted the rebase. Return ready false, its "files" as
      conflictFiles, and a one-line problem. Don't resolve it here: the runner hands it to a
      resolver and has the result reviewed.
+   - "lockfileMoved" true: a package.json or the lockfile changed under this slot, so what is
+     installed is no longer what the tree names. \`cd ${slot.dir} && npm ci\` before the next
+     step, or verify runs on the old packages. If it fails, return ready false with its error.
 ${
   REFRESH
     ? `4. ${REFRESH.title || 'REFRESH'}. Run
