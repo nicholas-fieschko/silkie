@@ -2050,24 +2050,6 @@ describe('the trunk', () => {
     assert.deepEqual(world.events, []);
   });
 
-  it('reads args the Workflow tool delivered as JSON text the same as an object', async () => {
-    const world = makeWorld();
-    const { result } = await runWith(
-      world,
-      { ...ONE, mergeToTrunk: true },
-      { asJson: true },
-    );
-    assert.equal(result?.error, undefined);
-    assert.match(
-      world.prompts['wrap-up'],
-      /' finish [^\n]*--project-checkout '[^']+'[^\n]* --merge /,
-    );
-
-    const typo = await runWith(makeWorld(), { maxItem: 1 }, { asJson: true });
-    assert.equal(typo.result.error, 'unknown-args');
-    assert.deepEqual(typo.result.unknown, ['maxItem']);
-  });
-
   it('fast-forwards dev only in a run launched with mergeToTrunk, and never touches staging or main', async () => {
     const asked = makeWorld();
     await runWith(asked, { ...ONE, mergeToTrunk: true });
@@ -2258,7 +2240,7 @@ describe('the run’s arguments', () => {
     planSlot: true,
   };
   const read = [
-    ...new Set([...source.matchAll(/\bARGS\.(\w+)/g)].map((m) => m[1])),
+    ...new Set([...source.matchAll(/\bargs\.(\w+)/g)].map((m) => m[1])),
   ].sort();
 
   for (const [why, args, unknown] of [

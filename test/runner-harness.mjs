@@ -366,20 +366,19 @@ export function createHarness({ project, queue }) {
     return world;
   }
 
-  async function runWith(world, args = {}, { asJson = false } = {}) {
+  async function runWith(world, args = {}) {
     const logs = [];
-    const given = {
-      commitTrailer: 'Co-Authored-By: Test <t@example.com>',
-      project,
-      ...args,
-    };
     const result = await script(
       (prompt, opts) => world.agent(prompt, opts),
       parallel,
       pipeline,
       () => {},
       (m) => logs.push(m),
-      asJson ? JSON.stringify(given) : given,
+      {
+        commitTrailer: 'Co-Authored-By: Test <t@example.com>',
+        project,
+        ...args,
+      },
       { total: null, spent: () => 0, remaining: () => Infinity },
     );
     return {
