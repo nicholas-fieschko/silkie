@@ -51,6 +51,10 @@ export const meta = {
 // mergeToTrunk. Nothing here writes to `staging` or `main`, which change only by pull request.
 // Never a push.
 
+// The Workflow tool has delivered a large args object as its JSON text (2026-11-25: a 21.7 KB
+// project config), and Object.keys on that string fails at the VM boundary before anything starts.
+const ARGS = typeof args === 'string' ? JSON.parse(args) : args;
+
 // A key this script does not read is a typo or a name from before a rename, and ignoring it
 // changes the run without saying so: `maxItem: 1` is a run with no limit.
 const KNOWN_ARGS = [
@@ -64,20 +68,20 @@ const KNOWN_ARGS = [
   'ignoreUncommittedPlans',
   'planSlot',
 ];
-const unknownArgs = Object.keys(args || {}).filter((key) => !KNOWN_ARGS.includes(key));
+const unknownArgs = Object.keys(ARGS || {}).filter((key) => !KNOWN_ARGS.includes(key));
 if (unknownArgs.length) {
   log(
     `Unknown argument${unknownArgs.length > 1 ? 's' : ''} ${unknownArgs.join(', ')}; this run takes ${KNOWN_ARGS.join(', ')}. Nothing was started.`,
   );
   return { error: 'unknown-args', unknown: unknownArgs, known: KNOWN_ARGS };
 }
-if (!args || !args.project || !args.project.root || !args.project.tool) {
+if (!ARGS || !ARGS.project || !ARGS.project.root || !ARGS.project.tool) {
   log(
     'No project config: launch through /silkie:run, which passes `queue-tool.mjs config` as project.',
   );
   return { error: 'no-project' };
 }
-const P = args.project;
+const P = ARGS.project;
 
 // Fills a config template's {{name}} placeholders (config.mjs). One this prompt doesn't supply is
 // a config mistake, and fails here rather than reaching an agent as literal braces.
@@ -119,20 +123,20 @@ const txt = (name, vars = {}) =>
 const DEVICES = P.devices || null;
 const LANE_CONFIG = Object.fromEntries(P.lanes.map((l, n) => [l.id, { ...l, index: n }]));
 
-const LANES = (args && args.lanes) || P.lanes.map((l) => l.id);
+const LANES = (ARGS && ARGS.lanes) || P.lanes.map((l) => l.id);
 const SLOT_COUNTS = {
   ...Object.fromEntries(P.lanes.map((l) => [l.id, l.slots ?? 1])),
-  ...((args && args.slots) || {}),
+  ...((ARGS && ARGS.slots) || {}),
 };
-const MAX_ITEMS = (args && args.maxItems) || Infinity;
-const ALLOW_DEPLOY = Boolean(args && args.allowDeploy);
+const MAX_ITEMS = (ARGS && ARGS.maxItems) || Infinity;
+const ALLOW_DEPLOY = Boolean(ARGS && ARGS.allowDeploy);
 // With the config's deploy.check, deploys follow the login pick by pick: each pick that starts a
 // build checks it, and those items get the rules it says. Without one, Setup's answer holds all run.
 const DEPLOY_CHECK = Boolean(ALLOW_DEPLOY && P.deploy && P.deploy.check);
 let deployNow = false; // whether an item picked now may deploy
-const MERGE_TO_TRUNK = Boolean(args && args.mergeToTrunk);
+const MERGE_TO_TRUNK = Boolean(ARGS && ARGS.mergeToTrunk);
 const TRAILER_GIVEN =
-  (args && args.commitTrailer) ||
+  (ARGS && ARGS.commitTrailer) ||
   'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>';
 // Config commitTrailers keeps only the attribution lines with those keys (config.mjs
 // keepTrailers); unset, every line the session gave.
@@ -246,9 +250,9 @@ const SLOTS = LANES.flatMap((lane) =>
 // Each planner reads its own checkout, `${AUTO}/<slot id>`: a plan pick resets the checkout it
 // hands out, so a shared one would move under a planner still reading it.
 const PLAN_SLOT_COUNT =
-  !args || args.planSlot === undefined || args.planSlot === true
+  !ARGS || ARGS.planSlot === undefined || ARGS.planSlot === true
     ? 1
-    : Math.max(0, Math.min(Number(args.planSlot) || 0, MAX_SLOTS_PER_LANE));
+    : Math.max(0, Math.min(Number(ARGS.planSlot) || 0, MAX_SLOTS_PER_LANE));
 const PLAN_SLOTS = Array.from({ length: PLAN_SLOT_COUNT }, (_, n) => {
   const id = n ? `plan-${n + 1}` : 'plan';
   return { id, lane: 'plan', dir: `${AUTO}/${id}` };
@@ -2604,7 +2608,7 @@ if (!toolProbe || toolProbe.probe !== TOOL_PROBE) {
 
 // A workflow can't stop to ask, so a run that would skip the owner's uncommitted plan edits refuses
 // to start and returns them; the launching session asks whether to commit them.
-if (!(args && args.ignoreUncommittedPlans)) {
+if (!(ARGS && ARGS.ignoreUncommittedPlans)) {
   const planEdits = await agent(
     `Check ${OWNER}'s own checkout for plan edits that aren't committed yet.
 
