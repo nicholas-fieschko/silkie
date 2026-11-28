@@ -2336,6 +2336,7 @@ describe('the run’s arguments', () => {
     commitTrailer: 'Co-Authored-By: Test <t@example.com>',
     ignoreUncommittedPlans: false,
     planSlot: true,
+    launchToken: 'tok-1',
   };
   const read = [
     ...new Set(
@@ -2396,9 +2397,85 @@ describe('the run’s arguments', () => {
   });
 });
 
+describe("a launch's own copy of the script", () => {
+  const copy = compile(
+    source.replace(
+      'const LAUNCH_ARGS = null;',
+      `const LAUNCH_ARGS = ${JSON.stringify({ ...ONE, project: P2P_PROJECT, launchToken: 'tok-9' })};`,
+    ),
+  );
+  const launch = async (world, args) => {
+    const logs = [];
+    const result = await copy(
+      (prompt, opts) => world.agent(prompt, opts),
+      parallel,
+      pipeline,
+      () => {},
+      (m) => logs.push(m),
+      args,
+      { total: null, spent: () => 0, remaining: () => Infinity },
+    );
+    return { result, logs };
+  };
+
+  it('runs on its own arguments, and presents its token to run-start', async () => {
+    const world = makeWorld();
+    const { result } = await launch(world, undefined);
+    assert.equal(result.error, undefined, JSON.stringify(result));
+    assert.deepEqual(
+      world.events.filter((e) => e.startsWith('start:')),
+      ['start:A01'],
+    );
+    const first = world.prompts['probe:tool-runner'];
+    assert.ok(
+      first.includes(`--launch-file '${P2P_PROJECT.worktreeRoot}/LAUNCH'`),
+      first,
+    );
+    assert.ok(first.includes("--launch-token 'tok-9'"));
+  });
+
+  for (const [why, args] of [
+    ['an object', { maxItems: 9 }],
+    ['a string', '{"maxItems":9}'],
+  ]) {
+    it(`refuses args given beside it as ${why}: ignored, they would change the run unsaid`, async () => {
+      const world = makeWorld();
+      const { result, logs } = await launch(world, args);
+      assert.equal(result.error, 'args-with-launch-copy');
+      assert.deepEqual(world.events, []);
+      assert.match(logs.join('\n'), /Launch again with the scriptPath alone/);
+    });
+  }
+
+  for (const why of ['once', 'twice']) {
+    it(`starts nothing when run-start calls it stale (${why === 'once' ? 'the first answer' : 'after the probe fell back'}), and leaves the marker`, async () => {
+      const stale = {
+        ok: false,
+        staleLaunch: true,
+        problem: 'stale-launch: already used',
+      };
+      const world =
+        why === 'once'
+          ? makeWorld({ toolProbe: stale, runStart: stale })
+          : makeWorld({ toolProbe: null, runStart: stale });
+      const { result, logs } = await runWith(world, ONE);
+      assert.equal(result.error, 'stale-launch');
+      assert.ok(!world.events.includes('run-end'), "the marker may be a live run's");
+      assert.deepEqual(world.events, ['probe:tool-runner', 'run-start']);
+      assert.match(logs.join('\n'), /not the launch the last preflight prepared/);
+    });
+  }
+});
+
 describe('the launching message, relayed to every agent', () => {
   for (const relayed of [
     '',
+    'none',
+    'No such block.',
+    '(empty)',
+    '""',
+    '<command-message>silk</command-message>\n<command-name>/silk</command-name>',
+    'silkie:silk',
     '<command-message>silkie:silk</command-message>\n<command-name>/silkie:silk</command-name>',
     '<command-message>silkie:run</command-message> <command-name>/silkie:run</command-name> <command-args>1 no-merge</command-args>',
     '/silk 2',
@@ -2418,6 +2495,13 @@ describe('the launching message, relayed to every agent', () => {
     "i'd like to also run the brainstorm on the inbox",
     'Logged in to dev aws; you can move forward on running with deploy',
     'please do not /silk yet',
+    'please do not /silkie:run yet, plan W11c first',
+    'why did silkie:run park W03? look into it',
+    'ok /silkie:run 3',
+    '/silkie:run-review',
+    '/silkie:plan then /silkie:run',
+    '/silky',
+    'none of the above, /silk',
   ]) {
     it(`starts nothing when it is ${JSON.stringify(relayed.slice(0, 40))}`, async () => {
       const world = makeWorld({ relayed });
@@ -2425,16 +2509,47 @@ describe('the launching message, relayed to every agent', () => {
       assert.equal(result.error, 'relayed-request');
       assert.equal(result.relayed, relayed);
       assert.match(result.ask, /type \/silkie:run/);
+      assert.match(result.ask, /Do not launch again from this turn/);
       assert.ok(logs.some((l) => l.includes(relayed.slice(0, 30))));
       // Its marker goes, and nothing touched the queue or a worktree.
       assert.deepEqual(world.events, ['probe:tool-runner', 'probe:relay', 'run-end']);
     });
   }
 
-  it('starts when the probe dies: nothing says a message was relayed', async () => {
+  it('starts when the probe dies, and says the check did not run', async () => {
     const world = makeWorld({ dies: { 'probe:relay': 1 } });
-    const { result } = await runWith(world, ONE);
+    const { result, logs } = await runWith(world, ONE);
     assert.equal(result.error, undefined);
+    assert.ok(logs.some((l) => /relayed launching message did not run/.test(l)));
+    const clean = await runWith(makeWorld(), ONE);
+    assert.ok(!clean.logs.some((l) => /did not run/.test(l)));
+  });
+
+  for (const relayed of ['"/silk 2"', '> /silkie:run', '`/silk`', '  \n ']) {
+    it(`starts when the request comes back as ${JSON.stringify(relayed)}`, async () => {
+      const { result } = await runWith(makeWorld({ relayed }), ONE);
+      assert.equal(result.error, undefined);
+    });
+  }
+
+  it('refuses a long message as it does a short one', async () => {
+    const relayed = `${'please think about the inbox first. '.repeat(12)}then /silkie:run`;
+    const { result } = await runWith(makeWorld({ relayed }), ONE);
+    assert.equal(result.error, 'relayed-request');
+    assert.equal(result.markerLeft, undefined);
+  });
+
+  it('says so when its marker could not be removed: it would hold the next launch', async () => {
+    const world = makeWorld({ relayed: 'yes', dies: { 'run-end': 1 } });
+    const { result } = await runWith(world, ONE);
+    assert.equal(result.error, 'relayed-request');
+    assert.equal(result.markerLeft, `${P2P_PROJECT.worktreeRoot}/RUN`);
+  });
+
+  it('asks on the steps model when the small one failed the tool probe', async () => {
+    const world = makeWorld({ toolProbe: null });
+    await runWith(world, ONE);
+    assert.equal(world.opts['probe:relay'].model, 'sonnet');
   });
 
   it('asks the small agent only to report, on the tool model', async () => {
@@ -2523,10 +2638,30 @@ describe('a spec changed as an agent copied it', () => {
     });
   }
 
-  it('is not sent a third time', async () => {
+  it('is not sent a third time; a land parks for its retry without preparing again', async () => {
     const world = makeWorld({ miscopies: { 'land:A01': 2 } });
+    const { queue } = await runWith(world, ONE);
+    assert.deepEqual(
+      world.events.filter((e) => e.startsWith('land:A01')),
+      ['land:A01', 'land:A01:retry'],
+    );
+    assert.equal(world.miscopies['land:A01'], 0, 'both copies were refused');
+    assert.equal(
+      world.prepAttempts.A01,
+      1,
+      'no second prepare-land, with its full verify',
+    );
+    assert.equal(queue.A01.status, 'land-retry');
+    assert.match(queue.A01.statusText, /land spec did not reach the tool as sent, twice/);
+  });
+
+  it('a result that says it worked stands, whatever else the relay put in it', async () => {
+    const world = makeWorld({
+      land: { A01: [{ queueProblem: 'x', specMismatch: true }] },
+    });
     await runWith(world, ONE);
-    assert.equal(world.events.filter((e) => e.startsWith('land:A01')).length, 2);
+    assert.ok(world.events.includes('landed:A01'));
+    assert.ok(!world.events.includes('land:A01:retry'), world.events.join(' '));
   });
 
   it('a tool failure of another kind is not retried', async () => {

@@ -1420,17 +1420,20 @@ function readSpec(readStdin, o = {}) {
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
   // An agent retyped the spec into the command. One that differs from what the runner sent is
   // refused before it is parsed or anything is written, so the runner can send it again.
-  if (o['spec-len'] !== undefined || o['spec-hash'] !== undefined) {
-    const got = raw.trim();
-    const hash = specHash(got);
-    if (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash']) {
-      throw Object.assign(
-        new Error(
-          `spec-mismatch: the spec arrived as ${got.length} characters (hash ${hash}), and the runner sent ${o['spec-len']} (hash ${o['spec-hash']}): it was changed in copying. Nothing was written.`,
-        ),
-        { specMismatch: true },
-      );
-    }
+  // Both flags always: a command retyped without them would otherwise write whatever arrived.
+  const got = raw.trim();
+  const hash = specHash(got);
+  if (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash']) {
+    const sent =
+      o['spec-len'] === undefined || o['spec-hash'] === undefined
+        ? 'the command came without --spec-len and --spec-hash, which say what the runner sent'
+        : `the runner sent ${o['spec-len']} (hash ${o['spec-hash']})`;
+    throw Object.assign(
+      new Error(
+        `spec-mismatch: the spec arrived as ${got.length} characters (hash ${hash}), and ${sent}: it was changed in copying. Nothing was written.`,
+      ),
+      { specMismatch: true },
+    );
   }
   // Everything an agent writes into the queue comes through a spec: summaries, problems,
   // Unmet, For <owner>, Decisions, planner drafts, park reasons.
@@ -2075,15 +2078,35 @@ export function readRunMarker(file) {
     return {}; // unreadable: a marker, with nothing known about its run
   }
 }
+// A launch is the preflight's to prepare: it leaves a token in LAUNCH under the worktree root
+// and in the script it writes, and the run that presents it takes it. A script launched again
+// later (from memory, by a resume, or the engine's own file with hand-made arguments) presents
+// none that is waiting, and is refused before it touches a marker that may be a live run's.
 function cmdRunStart(o) {
   const file = o['run-file'];
   if (!file) throw new Error('--run-file is required');
+  const launchFile = o['launch-file'];
+  const token = o['launch-token'];
   const found = readRunMarker(file) || {};
+  // The same launch asking twice (the probe's second try) is answered as the first time.
+  if (token && found.launch === token) return { ok: true, probe: RUN_PROBE, file };
+  const waiting =
+    launchFile && existsSync(launchFile) ? readFileSync(launchFile, 'utf8').trim() : '';
+  if (!token || !launchFile || waiting !== token) {
+    throw Object.assign(
+      new Error(
+        `stale-launch: ${token ? 'this launch was already used, or a later preflight replaced it' : 'the script was launched without a preflight'}; the preflight (/silkie:run) prepares each launch`,
+      ),
+      { staleLaunch: true },
+    );
+  }
+  rmSync(launchFile);
   const marked = Date.parse(found.markedAt);
   const mine = marked && Date.now() - marked < MARK_IS_THIS_LAUNCH_MS;
   writeRunMarker(file, {
     ...(mine ? found : {}),
     startedAt: new Date().toISOString(),
+    launch: token,
   });
   return { ok: true, probe: RUN_PROBE, file };
 }
@@ -2469,6 +2492,7 @@ export function run(argv, readStdin = () => '') {
     return {
       ok: false,
       ...(e.specMismatch ? { specMismatch: true } : {}),
+      ...(e.staleLaunch ? { staleLaunch: true } : {}),
       problem: String(e.message || e).trim(),
     };
   }

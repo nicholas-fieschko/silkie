@@ -3,7 +3,7 @@ export const meta = {
   description:
     "Work through a project's queue unattended: every ready item that has a free slot runs at once, each implemented, reviewed, adversarially verified, fixed, and committed to auto/integration; a plan slot drafts needs-plan items for the owner to review",
   whenToUse:
-    'Launched by /silkie:run, which passes the project config; not by hand. Read docs/queue-notes.md first.',
+    "Launched by /silkie:run, whose preflight writes the launch's own copy of this file with its arguments inside; not by hand. Read docs/queue-notes.md first.",
   phases: [
     {
       title: 'Setup',
@@ -32,7 +32,10 @@ export const meta = {
 
 // ============ CONFIGURATION ============
 //
-//   Workflow({ scriptPath: '<engine>/engine/queue-run.js', args: {
+// The arguments, which the preflight (launch.mjs) writes into the launch's own copy of this file
+// as LAUNCH_ARGS; the session calls Workflow({ scriptPath: <that copy> }) and passes none:
+//
+//   {
 //     project: { … },                // the resolved config: `queue-tool.mjs config --repo .`
 //     maxItems: 1,                   // items started this run; default: no limit
 //     slots: { app: 2 },             // workers per lane (default: each lane's `slots`, at most 3)
@@ -43,7 +46,8 @@ export const meta = {
 //     ignoreUncommittedPlans: false, // true starts despite uncommitted edits under plan/
 //     planSlot: true,                // false: no plan slot drafting needs-plan items; a number
 //                                    // (at most 3) runs that many planners side by side
-//   }})
+//     launchToken: '…',              // this launch's, which run-start takes once
+//   }
 //
 // Unattended runs commit, which CLAUDE.md otherwise forbids. The exception is narrow and is
 // stated in CLAUDE.md § "Working with this user": commits go to the slot branches, wip/<id> and
@@ -63,12 +67,21 @@ const KNOWN_ARGS = [
   'commitTrailer',
   'ignoreUncommittedPlans',
   'planSlot',
+  'launchToken',
 ];
 // launch.mjs writes each launch its own copy of this file with the run's arguments on the next
 // line, and the session calls Workflow with that copy alone: copied by a model into the call,
 // 24 KB of config arrived as a string four times, and once could have arrived changed.
 const LAUNCH_ARGS = null;
-const ARGS = LAUNCH_ARGS || (typeof args === 'undefined' ? undefined : args);
+const GIVEN_ARGS = typeof args === 'undefined' || args === null ? undefined : args;
+if (LAUNCH_ARGS && GIVEN_ARGS !== undefined) {
+  // Ignored in silence, `args: { maxItems: 1 }` would be a run with no limit.
+  log(
+    'This script holds its own arguments, and the Workflow call gave `args` as well. Nothing was started. Launch again with the scriptPath alone; what the run takes is set by the /silkie:run arguments its preflight was given.',
+  );
+  return { error: 'args-with-launch-copy' };
+}
+const ARGS = LAUNCH_ARGS || GIVEN_ARGS;
 if (typeof ARGS === 'string') {
   log(
     'The arguments arrived as one string, not an object: the Workflow call was given `args` as JSON text. Nothing was started. Launch again with the scriptPath the preflight prints and no `args` at all.',
@@ -84,7 +97,7 @@ if (unknownArgs.length) {
 }
 if (!ARGS || !ARGS.project || !ARGS.project.root || !ARGS.project.tool) {
   log(
-    'No project config: launch through /silkie:run, which passes `queue-tool.mjs config` as project.',
+    "No project config: launch through /silkie:run, with the scriptPath its preflight prints (the launch's own copy of this script, the config inside).",
   );
   return { error: 'no-project' };
 }
@@ -409,9 +422,10 @@ async function runTool(label, phase, command, schema) {
   const first = await agent(RUN_TOOL(command), opts);
   // Refused before anything was written, so a second try is safe, on the steps model: the
   // small one has just shown it can't copy this spec.
-  if (!first || !first.specMismatch) return first;
+  // Only a refusal: `ok: true` with the flag set is a relay's slip, and its result stands.
+  if (!first || first.ok !== false || !first.specMismatch) return first;
   log(
-    `${label}: its spec was changed in copying (${first.problem}); sending it once more`,
+    `${label}: its spec was changed in copying (${first.problem || 'no detail'}); sending it once more`,
   );
   return agent(RUN_TOOL(command), {
     ...opts,
@@ -1867,6 +1881,13 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
         `landing verify did not pass: ${firstLine(land.problem || 'no pass on record')}`,
       );
     }
+    // Its spec was changed in copying, twice. Preparing again (a full verify) answers a
+    // different question; the next run's retry sends the spec afresh.
+    if (land.specMismatch) {
+      return parkForRetry(
+        `the land spec did not reach the tool as sent, twice: ${firstLine(land.problem || '')}`,
+      );
+    }
     if (land.planChanged) {
       return parkWith(
         `needs-review: plan changed on ${TRUNK} mid-run (${firstLine(land.why)})`,
@@ -2642,6 +2663,7 @@ const RUN_START_SCHEMA = {
     ok: { type: 'boolean' },
     probe: { type: 'string' },
     problem: { type: 'string' },
+    staleLaunch: { type: 'boolean' },
   },
   required: ['ok'],
 };
@@ -2649,7 +2671,12 @@ const runStart = (label) =>
   runTool(
     label,
     'Setup',
-    toolCommand('run-start', { repo: PROJECT, 'run-file': RUN_FILE }),
+    toolCommand('run-start', {
+      repo: PROJECT,
+      'run-file': RUN_FILE,
+      'launch-file': `${AUTO}/LAUNCH`,
+      'launch-token': ARGS.launchToken,
+    }),
     RUN_START_SCHEMA,
   );
 // Removes the marker when the run ends anywhere but wrap-up's `finish`. A marker left behind
@@ -2673,6 +2700,14 @@ if (!toolProbe || toolProbe.probe !== TOOL_PROBE) {
   // second one could then start over it.
   toolProbe = await runStart('run-start');
 }
+if (toolProbe && toolProbe.staleLaunch) {
+  // Not this launch's to run: a copy of the script from an earlier preflight, launched again
+  // (from memory, or by a resume). The marker there now, if any, is another run's, and stays.
+  log(
+    `This is not the launch the last preflight prepared (${toolProbe.problem}). Nothing was started. Run /silkie:run again: its preflight writes a fresh script.`,
+  );
+  return { error: 'stale-launch', problem: toolProbe.problem };
+}
 if (!toolProbe || !toolProbe.ok) {
   log(
     `The run could not write its marker ${RUN_FILE}${toolProbe && toolProbe.problem ? ` (${toolProbe.problem})` : ''}. Nothing was started.`,
@@ -2687,7 +2722,12 @@ if (!toolProbe || !toolProbe.ok) {
 // "/silkie:plan W11c", "i'd like to also run the brainstorm on the inbox"; a park agent ran a
 // brainstorm, and an implementer parked to ask what the run was for. Only the run commands are
 // harmless there, and a turn a notification started relays nothing; anything else starts nothing.
-const RUN_COMMAND = /silkie:(silk|run)\b|^\s*\/silk\b/;
+// The request has to BE the command, from its first character: as a slash command arrives
+// (<command-message>silkie:silk</command-message>…), or as typed. "don't /silkie:run yet" is not.
+const RUN_COMMAND =
+  /^(?:<command-(?:message|name)>\s*\/?(?:silkie:(?:silk|run)|silk)\s*<\/command-(?:message|name)>|\/?silkie:(?:silk|run)(?![\w-])|\/silk(?![\w:-]))/;
+// What a small model writes for "no such block" when it doesn't leave the field empty.
+const NOTHING_RELAYED = /^["'(\[]*(?:none|empty|nothing|n\/a|no such block)?[.)"'\]]*$/i;
 const relay = await agent(
   `Report what you were given before this task. If this conversation began with a block headed
 "[Workflow harness — user request]", copy the request it relays (the indented text under that
@@ -2705,16 +2745,25 @@ string. Run nothing and read nothing.`,
     ...(toolModel ? { model: toolModel } : {}),
   },
 );
-const relayed = relay && typeof relay.relayed === 'string' ? relay.relayed.trim() : '';
-if (relayed && !RUN_COMMAND.test(relayed)) {
+if (!relay) {
+  log(
+    'The check for a relayed launching message did not run; the run goes on without it.',
+  );
+}
+const said = relay && typeof relay.relayed === 'string' ? relay.relayed.trim() : '';
+const relayed = NOTHING_RELAYED.test(said) ? '' : said;
+// A model may hand the request back quoted.
+if (relayed && !RUN_COMMAND.test(relayed.replace(/^[\s"'`>]+/, ''))) {
   log(
     `Every agent of this run was handed the launching turn's message as ${OWNER}'s request, over its own task: "${relayed.slice(0, 200)}". Nothing was started.`,
   );
-  await endRun();
+  const ended = await endRun();
   return {
     error: 'relayed-request',
     relayed,
-    ask: `Ask ${OWNER} to type /silkie:run (with the run's arguments) as a message of its own, and launch from that turn; or launch from a turn a task notification started. See /silkie:run § 2.`,
+    // Left behind, it reads as a live run and holds the next launch: remove it by hand.
+    ...(ended && ended.ok ? {} : { markerLeft: RUN_FILE }),
+    ask: `Tell ${OWNER} no run started, quoting the relayed message, and ask them to type /silkie:run (with the run's arguments) as a message of its own. Do not launch again from this turn: what they typed may have been meant for the run. See /silkie:run § 0.`,
   };
 }
 
@@ -2747,7 +2796,7 @@ Return ok true and the list (empty if clean).`,
     return {
       error: 'uncommitted-plan-changes',
       files: planEdits.uncommittedPlanFiles,
-      ask: `Ask ${OWNER} whether to commit these on ${TRUNK} so the run picks them up. Then relaunch, or pass ignoreUncommittedPlans: true to run without them.`,
+      ask: `Ask ${OWNER} whether to commit these on ${TRUNK} so the run picks them up, then launch again through the preflight (/silkie:run), which commits them with --commit-plans.`,
     };
   }
 }

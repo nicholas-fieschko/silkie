@@ -726,6 +726,11 @@ function makeRepo({ slots = ['app', 'app-2'] } = {}) {
 
 const tool = (r, command, flags = {}, spec) => {
   const argv = [command, '--repo', r.integration];
+  // As the runner sends a spec: with its length and hash.
+  if (spec) {
+    const json = JSON.stringify(spec);
+    argv.push('--spec-len', String(json.length), '--spec-hash', specHash(json));
+  }
   for (const [k, v] of Object.entries(flags)) {
     if (v === true) argv.push(`--${k}`);
     else for (const x of [].concat(v)) argv.push(`--${k}`, String(x));
@@ -744,15 +749,72 @@ const pick = (r, flags = {}) =>
 const subjects = (r, n) => r.g(r.integration, 'log', `-${n}`, '--format=%s').split('\n');
 
 describe("the run's marker", () => {
+  // A launch as the preflight prepares it: its token waiting in LAUNCH.
+  const prepared = (r, token = 'tok-1') => {
+    const launch = join(r.auto, 'LAUNCH');
+    writeFileSync(launch, `${token}\n`);
+    return { 'launch-file': launch, 'launch-token': token };
+  };
+
   it('run-start writes it, making its folder, and answers the probe', () => {
     const r = makeRepo();
     const marker = join(r.auto, 'not-yet', 'RUN');
     const before = Date.now();
-    const out = tool(r, 'run-start', { 'run-file': marker });
+    const out = tool(r, 'run-start', { 'run-file': marker, ...prepared(r) });
     assert.deepEqual(out, { ok: true, probe: 'queue-tool-probe', file: marker });
     const written = JSON.parse(readFileSync(marker, 'utf8'));
     assert.ok(Date.parse(written.startedAt) >= before - 1000);
+    assert.equal(written.launch, 'tok-1');
+    assert.equal(existsSync(join(r.auto, 'LAUNCH')), false, 'the token is taken');
   });
+
+  it('run-start answers the same launch a second time, and writes nothing new', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    const flags = { 'run-file': marker, ...prepared(r) };
+    tool(r, 'run-start', flags);
+    const first = readFileSync(marker, 'utf8');
+    assert.deepEqual(tool(r, 'run-start', flags), {
+      ok: true,
+      probe: 'queue-tool-probe',
+      file: marker,
+    });
+    assert.equal(readFileSync(marker, 'utf8'), first);
+  });
+
+  for (const [why, given, said] of [
+    [
+      'a token already used by another run',
+      { 'launch-token': 'tok-old' },
+      /already used/,
+    ],
+    [
+      'a token a later preflight replaced',
+      { 'launch-token': 'tok-old', waiting: 'tok-new' },
+      /later preflight replaced it/,
+    ],
+    ['no token at all', {}, /launched without a preflight/],
+  ]) {
+    it(`run-start refuses ${why}, and leaves a live run's marker as it is`, () => {
+      const r = makeRepo();
+      const marker = join(r.auto, 'RUN');
+      const launch = join(r.auto, 'LAUNCH');
+      const live = `${JSON.stringify({ runId: 'wf_live', dir: '/t/wf_live', launch: 'tok-live' })}\n`;
+      writeFileSync(marker, live);
+      if (given.waiting) writeFileSync(launch, given.waiting);
+      const out = tool(r, 'run-start', {
+        'run-file': marker,
+        'launch-file': launch,
+        ...(given['launch-token'] ? { 'launch-token': given['launch-token'] } : {}),
+      });
+      assert.equal(out.ok, false);
+      assert.equal(out.staleLaunch, true);
+      assert.match(out.problem, /^stale-launch: /);
+      assert.match(out.problem, said);
+      assert.equal(readFileSync(marker, 'utf8'), live);
+      if (given.waiting) assert.equal(readFileSync(launch, 'utf8'), given.waiting);
+    });
+  }
 
   it("run-start keeps the launching session's run id and folder", () => {
     const r = makeRepo();
@@ -765,7 +827,7 @@ describe("the run's marker", () => {
         markedAt: new Date(Date.now() - 5000).toISOString(),
       }),
     );
-    tool(r, 'run-start', { 'run-file': marker });
+    tool(r, 'run-start', { 'run-file': marker, ...prepared(r) });
     const written = JSON.parse(readFileSync(marker, 'utf8'));
     assert.equal(written.runId, 'wf_a');
     assert.equal(written.dir, '/t/wf_a');
@@ -776,7 +838,7 @@ describe("the run's marker", () => {
     const r = makeRepo();
     const marker = join(r.auto, 'RUN');
     writeFileSync(marker, 'not json');
-    assert.equal(tool(r, 'run-start', { 'run-file': marker }).ok, true);
+    assert.equal(tool(r, 'run-start', { 'run-file': marker, ...prepared(r) }).ok, true);
     assert.ok(JSON.parse(readFileSync(marker, 'utf8')).startedAt);
   });
 
@@ -2194,10 +2256,28 @@ describe('the plan slot at a pick', () => {
 
   it('another failure is not a spec mismatch', () => {
     const r = makeRepo();
-    const out = run(['apply', '--repo', r.integration], () => '{ not json');
+    const out = run(['apply', '--repo', r.integration], () => '');
     assert.equal(out.ok, false);
+    assert.match(out.problem, /expected the spec as JSON on stdin/);
     assert.equal(out.specMismatch, undefined);
   });
+
+  for (const command of ['apply', 'park', 'land']) {
+    it(`${command} refuses a spec that arrives without the runner's flags, or not as they say`, () => {
+      const r = makeRepo();
+      const head = r.g(r.integration, 'rev-parse', 'HEAD');
+      const bare = run([command, '--repo', r.integration], () => '{"id":"A01"}');
+      assert.equal(bare.specMismatch, true, JSON.stringify(bare));
+      assert.match(bare.problem, /came without --spec-len and --spec-hash/);
+      const wrong = run(
+        [command, '--repo', r.integration, '--spec-len', '5', '--spec-hash', '00000000'],
+        () => '{"id":"A01"}',
+      );
+      assert.equal(wrong.specMismatch, true, JSON.stringify(wrong));
+      assert.match(wrong.problem, /the runner sent 5 \(hash 00000000\)/);
+      assert.equal(r.g(r.integration, 'rev-parse', 'HEAD'), head);
+    });
+  }
 
   it('hashes as the runner does: 32-bit FNV-1a over UTF-16 units', () => {
     assert.equal(specHash(''), '811c9dc5');

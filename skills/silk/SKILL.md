@@ -23,11 +23,14 @@ whole queue.
 
 ## 1. Launch, if there is work
 
+A typed `/silk` is a turn that may launch (run § 0). If the owner types anything else before
+the launch, run § 0 holds: launch nothing, tell them to type `/silkie:run` with the arguments
+for the run, and go on to § 2 here, whose watch picks that run up.
+
 Run run § 1's preflight with the arguments above, then:
 
-- **`ok: true`**: follow run § 2 (its rule for which turn may launch; the `Workflow` call,
-  already a background task, with the `scriptPath` alone; then `mark` with its run id and
-  transcript dir) and run § 3
+- **`ok: true`**: follow run § 2 (the `Workflow` call, already a background task, with the
+  `scriptPath` alone; then `mark` with its run id and transcript dir) and run § 3
   and its "Updates for the owner" for the start note and the progress cadence. If this session
   isn't connected to Remote Control (`ListAgents` says "Remote Control is off" when it isn't),
   end the start note with the line to paste, `/rc silk q <MM/DD>` with today's date.

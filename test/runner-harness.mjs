@@ -25,7 +25,7 @@ export const source = readFileSync(SOURCE, 'utf8').replace(
 );
 const AsyncFunction = (async () => {}).constructor;
 // The runner's text as the workflow runtime runs it. `text` may be a launch's own copy
-// (launch.mjs writeLaunchScript), whose arguments are in it.
+// (launch.mjs launchScript), whose arguments are in it.
 export const compile = (text) =>
   new AsyncFunction(
     'agent',
@@ -191,8 +191,9 @@ export function createHarness({ project, queue, run = script }) {
         return null;
       }
       // The tool refusing a spec the agent changed in copying it (world.miscopies: label → times).
-      if (world.miscopies && world.miscopies[label] > 0) {
-        world.miscopies[label]--;
+      const sent = label.replace(/:retry$/, '');
+      if (world.miscopies && world.miscopies[sent] > 0) {
+        world.miscopies[sent]--;
         return {
           ok: false,
           specMismatch: true,

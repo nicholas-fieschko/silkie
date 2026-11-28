@@ -12,6 +12,31 @@ Arguments: $ARGUMENTS
 Everything here happens in this checkout, the session's working directory. Nothing here
 pushes, and nothing writes to a branch other than the trunk the config names.
 
+## 0. Whether this turn may launch
+
+Check this before the preflight, which already moves the trunk. The harness hands every agent
+of a run the newest message the owner typed in the launching turn, as "the user's request", and
+tells the agent it wins over its own task. A "yes", a remark or `/silkie:plan W11c` relayed that
+way has made a park agent run a brainstorm and an implementer stop to ask what the run was for.
+So a run is launched only when one of these holds:
+
+- this turn began with the owner's `/silk` or `/silkie:run` (with or without arguments), and
+  they have typed nothing since; or
+- this turn began with a task notification or a Monitor event (a run's completion notice, a
+  watch line), and the owner has typed nothing since: nothing is relayed then.
+
+An AskUserQuestion answer is not a typed message and changes neither. In any other turn (one
+that began with an answer typed in chat, with another command, or in which the owner typed
+something while you worked) do not run the preflight and do not launch: say in one line that a
+run can only start from its own command, ask the owner to type `/silkie:run` with the
+arguments (theirs, plus anything they have just asked for, such as `no-deploy`), and stop. If
+they type while the preflight or its questions are under way, the same holds from then on.
+
+The run checks this itself. A notice that it ended with `relayed-request` means it started
+nothing: tell the owner so, quoting `relayed`, say the start note no longer holds, `CronDelete`
+the updates job, and ask them to type `/silkie:run` with the arguments. Do not launch again in
+that turn, although a notice began it: what they typed may have been meant for the run.
+
 ## 1. Preflight
 
 Run this, as one Bash call, with the arguments above on the `args:` line exactly as given (empty
@@ -66,34 +91,28 @@ pass them on in the closing lines.
 
 ## 2. Launch
 
-**First, whether this turn may launch.** The harness hands every agent of a run the newest
-message the owner typed in the launching turn, as "the user's request", and tells the agent it
-wins over its own task. A "yes", a remark or `/silkie:plan W11c` relayed that way has made a park
-agent run a brainstorm and an implementer stop to ask what the run was for. So call `Workflow`
-only when one of these holds:
+On `"ok": true`, in a turn that may launch (§ 0), call `Workflow` with `scriptPath` set to the
+JSON's `scriptPath` and **nothing else: no `args`**, and never `resumeFromRunId`. That file is
+this launch's own copy of the runner, written by the preflight under the checkout's git folder
+with the run's arguments inside it (the resolved config, what the arguments above asked for,
+the attribution lines), so nothing is copied by hand. The JSON's `passed` says what went in,
+for § 3.
 
-- this turn began with the owner's `/silk` or `/silkie:run` (with or without arguments), and
-  they have typed nothing since; or
-- this turn began with a task notification or a Monitor event (a run's completion notice, a
-  watch line), and the owner has typed nothing since: nothing is relayed then.
+The script is good for that one launch, at once. Each preflight removes the one before and
+prepares its own, so launch only the path the latest `"ok": true` printed, in the same turn;
+never a path remembered from earlier, and never after a preflight that stopped. A run that died
+is not resumed by the Workflow tool's own resume advice: a new `/silkie:run` resumes its items.
 
-An AskUserQuestion answer is not a typed message and changes neither. In any other turn (one
-that began with an answer typed in chat, with another command, or in which the owner typed
-something while you worked) do not launch: say in one line that a run can only start from its
-own command, ask the owner to type `/silkie:run` with the arguments, and stop. The run checks
-this itself: it ends at once with `relayed-request`, having started nothing, and the same ask
-applies.
+A run that ends at once, having started nothing, says why in `error`:
 
-On `"ok": true`, in a turn that may launch, call `Workflow` with `scriptPath` set to the JSON's
-`scriptPath` and **nothing else: no `args`**. That file is this launch's own copy of the
-runner, written by the preflight under the checkout's git folder with the run's arguments
-inside it (the resolved config, what the arguments above asked for, the attribution lines), so
-nothing is copied by hand. The JSON's `passed` says what went in, for § 3. A second preflight
-writes the file again: launch the path the latest one printed.
+- `args-with-launch-copy`, `args-as-string`, or a failure naming the "workflow VM boundary":
+  the call was given `args`. Call again with the `scriptPath` alone.
+- `stale-launch`: the script was not the launch the last preflight prepared. Run the preflight
+  again, in a turn that may launch.
+- `relayed-request`: § 0.
 
-If the run ends at once with `args-as-string` or a "workflow VM boundary" error, the call was
-given `args`: call again with the `scriptPath` alone. If the Workflow tool refuses the script's
-path, don't change any setting: report the refusal and the path, and stop.
+If the Workflow tool refuses the script's path, don't change any setting: report the refusal
+and the path, and stop.
 
 Right after the call returns, record the run in its marker, with the `Run ID` (`wf_…`) and
 `Transcript dir` from the call's result, as real values:

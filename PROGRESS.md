@@ -399,3 +399,20 @@ run-start`, which is also the tool-runner probe, so no agent was added), wrap-up
   no crypto) to every command with a spec; `apply`, `park` and `land` refuse one that differs
   before parsing it (`specMismatch`, "spec-mismatch: …"), and `runTool` sends it once more, on
   the steps model.
+- From the two reviews before release:
+  - **A launch is good once.** The preflight leaves a token in `LAUNCH` under the worktree root
+    and in the script; `run-start` takes it, and a script launched again (from memory, by a
+    resume, or the engine's own file with hand-made arguments) ends as `stale-launch` without
+    touching a marker that may be a live run's. Each preflight removes the script and token
+    of the one before, and a dry run prints no `scriptPath`.
+  - `args` given beside a launch copy ends the run (`args-with-launch-copy`); ignored, a
+    `maxItems` passed that way would have been a run with no limit.
+  - The guard takes only a request that is the command from its first character (`don't
+/silkie:run yet` used to pass), reads "none" and the like as nothing relayed, and says so
+    when its agent died or the marker couldn't be removed.
+  - Run § 0 puts the turn check before the preflight, which already moves the trunk; after a
+    `relayed-request` the session only asks, in that turn too. Plan § 6 starts no run and
+    asks nothing: it says to type `/silk`.
+  - Spec commands refuse a spec that comes without both flags; a retry needs `ok: false`; a
+    land whose spec is refused twice parks as `land-retry` without preparing (and verifying)
+    again.

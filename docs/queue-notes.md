@@ -154,7 +154,9 @@ run will use (rn-staff-engineer, rn-test-reviewer, product-gate, visual-qa, find
 any probe fails, the run stops before it touches git or the queue, and returns
 `error: 'agent-types-missing'`.
 
-In that session, say "use a workflow" and:
+In that session, say "use a workflow" and (P2P's launch as it was; silkie's `/silkie:run` now
+writes the launch's own copy of the runner with these arguments inside and passes the Workflow
+tool that path alone, never `args`):
 
 ```js
 Workflow({

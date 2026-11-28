@@ -26,6 +26,7 @@ import {
   clock,
   DEAD_AFTER_MS,
   inProgressItems,
+  launchFile,
   launchScript,
   mark,
   NEVER_STARTED_MS,
@@ -346,8 +347,14 @@ describe('preflight', () => {
     );
     assert.equal(git(dir, 'status', '--porcelain'), '', "out of git's sight");
     assert.deepEqual(
-      { ...r.args, project: undefined },
-      { mergeToTrunk: true, maxItems: 1, planSlot: false, project: undefined },
+      { ...r.args, project: undefined, launchToken: undefined },
+      {
+        mergeToTrunk: true,
+        maxItems: 1,
+        planSlot: false,
+        project: undefined,
+        launchToken: undefined,
+      },
     );
     assert.deepEqual(r.args.project, await projectConfig(dir));
     assert.equal(r.args.project.tool, TOOL);
@@ -875,11 +882,56 @@ describe('preflight', () => {
     );
   });
 
-  it('a dry run writes no script, and says where the launch would', async () => {
+  it('a dry run prepares no launch: no script, no token, and no path to launch', async () => {
     const dir = makeRepo();
-    const r = await preflight(dir, { dryRun: true });
-    assert.equal(r.scriptPath, join(realpathSync(dir), '.git/silkie/queue-run.js'));
-    assert.equal(existsSync(r.scriptPath), false);
+    const real = await preflight(dir, { argsText: '1' });
+    const before = readFileSync(real.scriptPath, 'utf8');
+    const token = readFileSync(launchFile(real.args.project), 'utf8');
+    const r = await preflight(dir, { argsText: '5', dryRun: true });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.scriptPath, undefined);
+    assert.equal(
+      readFileSync(real.scriptPath, 'utf8'),
+      before,
+      'and it leaves the last one',
+    );
+    assert.equal(readFileSync(launchFile(real.args.project), 'utf8'), token);
+  });
+
+  it('a preflight that stops leaves nothing launchable from the one before', async () => {
+    const dir = makeRepo();
+    const ok = await preflight(dir, { argsText: '1' });
+    assert.ok(existsSync(ok.scriptPath) && existsSync(launchFile(ok.args.project)));
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- edit -->\n`);
+    assert.equal((await preflight(dir)).stop, 'uncommitted-plans');
+    assert.equal(existsSync(ok.scriptPath), false);
+    assert.equal(existsSync(launchFile(ok.args.project)), false);
+  });
+
+  it("a refusal for a live run leaves that run's launch alone", async () => {
+    const dir = makeRepo();
+    const ok = await preflight(dir, { argsText: '1' });
+    await markedRun(dir, { quiet: 5_000 });
+    assert.equal((await preflight(dir)).stop, 'run-in-progress');
+    assert.ok(
+      existsSync(launchFile(ok.args.project)),
+      'its first command may yet take it',
+    );
+    assert.ok(existsSync(ok.scriptPath));
+  });
+
+  it('prepares one launch: the token in the script is the one waiting, new each time', async () => {
+    const dir = makeRepo();
+    const first = await preflight(dir, { argsText: '1' });
+    const waiting = () => readFileSync(launchFile(first.args.project), 'utf8').trim();
+    assert.match(first.args.launchToken, /^[0-9a-f]{16}$/);
+    assert.equal(waiting(), first.args.launchToken);
+    assert.ok(
+      readFileSync(first.scriptPath, 'utf8').includes(`"launchToken":"${waiting()}"`),
+    );
+    const second = await preflight(dir, { argsText: '1' });
+    assert.notEqual(second.args.launchToken, first.args.launchToken);
+    assert.equal(waiting(), second.args.launchToken);
   });
 
   it('each launch writes its own arguments over the last', async () => {
@@ -1399,15 +1451,29 @@ describe('mark, which records the launched run in its marker', () => {
     assert.equal(runLiveness(cfg).state, 'live', 'a fresh launch, no agent yet');
   });
 
+  // The runner's first command, for a launch the preflight prepared.
+  const runStart = (dir, cfg, token = 'tok-1') => {
+    mkdirSync(cfg.worktreeRoot, { recursive: true });
+    writeFileSync(launchFile(cfg), token);
+    return queueTool([
+      'run-start',
+      '--repo',
+      dir,
+      '--run-file',
+      runFile(cfg),
+      '--launch-file',
+      launchFile(cfg),
+      '--launch-token',
+      token,
+    ]);
+  };
+
   it("run-start drops a marker `mark` made long ago: another run's", async () => {
     const dir = makeRepo();
     const { cfg } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
-    assert.equal(
-      queueTool(['run-start', '--repo', dir, '--run-file', runFile(cfg)]).ok,
-      true,
-    );
+    assert.equal(runStart(dir, cfg).ok, true);
     const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
-    assert.deepEqual(Object.keys(marker), ['startedAt']);
+    assert.deepEqual(Object.keys(marker), ['startedAt', 'launch']);
     assert.equal(runLiveness(cfg).state, 'unknown');
   });
 
@@ -1415,18 +1481,19 @@ describe('mark, which records the launched run in its marker', () => {
     const dir = makeRepo();
     const cfg = await projectConfig(dir);
     const folder = transcriptDir('wf_b');
-    const runStart = () =>
-      queueTool(['run-start', '--repo', dir, '--run-file', runFile(cfg)]);
-    assert.equal(runStart().ok, true);
+    assert.equal(runStart(dir, cfg).ok, true);
     const startedAt = JSON.parse(readFileSync(runFile(cfg), 'utf8')).startedAt;
     assert.ok(startedAt);
     await mark(dir, { run: 'wf_b', dir: folder });
     assert.equal(JSON.parse(readFileSync(runFile(cfg), 'utf8')).startedAt, startedAt);
-    // The other order: the session's mark, then the runner's first command.
-    assert.equal(runStart().probe, 'queue-tool-probe');
+    // The other order, for the next launch: the session's mark, then the runner's first command.
+    rmSync(runFile(cfg));
+    await mark(dir, { run: 'wf_b', dir: folder });
+    assert.equal(runStart(dir, cfg, 'tok-2').probe, 'queue-tool-probe');
     const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
     assert.equal(marker.runId, 'wf_b');
     assert.equal(marker.dir, folder);
+    assert.equal(marker.launch, 'tok-2');
   });
 
   for (const label of ['run-end', 'wrap-up']) {

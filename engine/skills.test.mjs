@@ -43,34 +43,68 @@ describe('the skills', () => {
 
   it('/silkie:run launches only from a turn whose message is the run command, or a notice', () => {
     const run = skill('run');
-    const launch = run.slice(
-      run.indexOf('## 2. Launch'),
-      run.indexOf('Right after the call'),
+    const at = (heading) => {
+      const n = run.indexOf(heading);
+      assert.notEqual(n, -1, `run has "${heading}"`);
+      return n;
+    };
+    assert.ok(
+      at('## 0. Whether') < at('## 1. Preflight'),
+      'checked before the trunk moves',
     );
-    assert.match(launch, /began with the owner's `\/silk` or `\/silkie:run`/);
-    assert.match(launch, /began with a task notification or a Monitor event/);
-    assert.match(launch, /An AskUserQuestion answer is not a typed message/);
-    assert.match(launch, /do not launch:[^]*ask the owner to type `\/silkie:run`/);
-    assert.match(launch, /`relayed-request`/);
-    // The other skills that launch defer to that rule instead of restating it.
-    assert.match(skill('silk'), /run § 2 \(its rule for which turn may launch/);
+    const rule = run.slice(at('## 0. Whether'), at('## 1. Preflight'));
+    assert.match(
+      rule,
+      /began with the owner's `\/silk` or `\/silkie:run`[^]*typed nothing since; or/,
+    );
+    assert.match(
+      rule,
+      /began with a task notification or a Monitor event[^]*typed nothing since/,
+    );
+    assert.match(rule, /An AskUserQuestion answer is not a typed message/);
+    assert.match(
+      rule,
+      /typed\s+something while you worked\) do not run the preflight and do not launch/,
+    );
+    assert.match(rule, /ask the owner to type `\/silkie:run`/);
+    assert.match(rule, /`relayed-request`[^]*Do not launch again in\s+that turn/);
+    // /silk says what becomes of its planning half; plan starts no run at all.
+    assert.match(skill('silk'), /run § 0 holds: launch nothing[^]*go on to § 2 here/);
     const close = skill('plan').slice(skill('plan').indexOf('## 6. Close'));
     assert.match(close, /type `\/silk` to start a run/);
-    assert.match(close, /skills\/run\/SKILL\.md` § 2/);
-    assert.doesNotMatch(close, /AskUserQuestion: \*\*Start the run\*\*/);
+    assert.match(close, /This skill starts no run\s+itself and doesn't ask to/);
+    assert.doesNotMatch(skill('plan'), /AskUserQuestion: \*\*Start the run\*\*/);
+    assert.doesNotMatch(close, /follow run §§ 1/);
   });
 
-  it('/silkie:run passes the Workflow call a script path and no args', () => {
+  it('/silkie:run passes the Workflow call a script path and no args, once', () => {
     const run = skill('run');
-    const launch = run.slice(
-      run.indexOf('## 2. Launch'),
-      run.indexOf('Right after the call'),
+    const from = run.indexOf('## 2. Launch');
+    const to = run.indexOf('Right after the call returns');
+    assert.ok(from !== -1 && to > from);
+    const launch = run.slice(from, to);
+    assert.match(
+      launch,
+      /`scriptPath` and \*\*nothing else: no `args`\*\*, and never `resumeFromRunId`/,
     );
-    assert.match(launch, /`scriptPath` and \*\*nothing else: no `args`\*\*/);
-    assert.match(launch, /`args-as-string` or a "workflow VM boundary" error/);
+    assert.match(
+      launch,
+      /launch only the path the latest `"ok": true` printed, in the same turn/,
+    );
+    assert.match(launch, /never after a preflight that stopped/);
+    for (const error of [
+      'args-with-launch-copy',
+      'args-as-string',
+      'stale-launch',
+      'relayed-request',
+    ]) {
+      assert.match(launch, new RegExp(`\`${error}\``));
+    }
+    assert.match(launch, /"workflow VM boundary"/);
     assert.doesNotMatch(run, /copied exactly/);
     assert.doesNotMatch(run, /add-dir/);
     assert.match(run, /what\s+was passed \(`passed`:/);
+    assert.match(skill('silk'), /with the\s+`scriptPath` alone/);
   });
 
   it('/silkie:run records the launched run in its marker, and names a resumed dead run', () => {
@@ -84,9 +118,8 @@ describe('the skills', () => {
     );
     assert.match(launch, /`mark` comes before the start note/);
     // The skills that follow run § 2 by summary name it too.
-    assert.match(skill('silk'), /run § 2 \([^)]*the `Workflow` call[^)]*then `mark`/);
-    const close = skill('plan').slice(skill('plan').indexOf('## 6. Close'));
-    assert.match(close, /background `Workflow` launch, `mark` right after it/);
+    assert.match(skill('silk'), /run § 2 \(the `Workflow` call[^)]*then `mark`/);
+
     const tell = run.slice(run.indexOf('## 3. Tell'), run.indexOf('## Updates'));
     assert.match(tell, /`resumedDeadRun`[^]*`resumed-dead-run`/);
     const updates = run.slice(run.indexOf('## Updates for the owner'));

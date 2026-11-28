@@ -34,6 +34,7 @@
 // then `run-ended` and exits once the run's marker is gone, or `run-died <id>` once the marker's
 // transcript folder has gone quiet: a Monitor's event stream for /silkie:plan's watch.
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -220,8 +221,9 @@ export function notPlanned(items, planSlot, lanes) {
 // config. Copied by the launching model into the Workflow call, they arrived as a string four
 // times (one stray brace, and the harness refuses a string that long before the script starts).
 // So each launch gets a copy of queue-run.js with its arguments written into it, under the
-// checkout's git folder: inside the project, where the Workflow tool reads without being asked,
-// and out of git's sight.
+// checkout's git folder: inside the project (unless the checkout is a linked worktree, whose
+// git folder is the main checkout's), where the Workflow tool reads without being asked, and
+// out of git's sight.
 const LAUNCH_ARGS_LINE = 'const LAUNCH_ARGS = null;';
 export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
   if (source.split(LAUNCH_ARGS_LINE).length !== 2) {
@@ -236,6 +238,9 @@ export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
   );
   return source.replace(LAUNCH_ARGS_LINE, () => `const LAUNCH_ARGS = ${json};`);
 }
+// The token of the launch a preflight prepared, which that run's first command takes once
+// (queue-tool run-start): the script is launchable for that one launch, not from memory later.
+export const launchFile = (project) => join(project.worktreeRoot, 'LAUNCH');
 export function launchScriptPath(repo, env) {
   const dir = git(repo, ['rev-parse', '--absolute-git-dir'], env);
   if (!dir.ok) throw new Error(`no git folder for ${repo}: ${dir.err}`);
@@ -579,6 +584,11 @@ export async function preflight(
       `${runName} died with nothing in progress (${liveness.why}); its marker goes at this launch`,
     );
   }
+  // Whatever an earlier preflight prepared is no longer the launch: this one decides afresh.
+  if (!dryRun) {
+    rmSync(launchFile(project), { force: true });
+    rmSync(launchScriptPath(repo, project.gitEnv), { force: true });
+  }
   // A stop request belongs to the run it was made for, and none is live (or --force says so).
   const stopFile = join(project.worktreeRoot, 'STOP');
   if (existsSync(stopFile)) {
@@ -777,11 +787,14 @@ export async function preflight(
     ...args,
     ...(attribution.length ? { commitTrailer: attribution.join('\n') } : {}),
     project,
+    launchToken: randomBytes(8).toString('hex'),
   };
   const scriptPath = launchScriptPath(repo, project.gitEnv);
   if (!dryRun) {
     mkdirSync(join(scriptPath, '..'), { recursive: true });
     writeFileSync(scriptPath, launchScript(launchArgs));
+    mkdirSync(project.worktreeRoot, { recursive: true });
+    writeFileSync(launchFile(project), `${launchArgs.launchToken}\n`);
   }
 
   return {
@@ -794,8 +807,8 @@ export async function preflight(
     worktreeRoot: project.worktreeRoot,
     integration: join(project.worktreeRoot, 'integration'),
     // The launch's own copy of the runner, its arguments inside: the Workflow call takes this
-    // path and no `args`.
-    scriptPath,
+    // path and no `args`. A dry run wrote none, so it names none to launch.
+    ...(dryRun ? {} : { scriptPath }),
     args: launchArgs,
   };
 }
@@ -903,7 +916,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // The arguments are in the script the session launches. Printed, the config would only be
   // 24 KB for the session to read and be tempted to pass along.
   if (result.args) {
-    const { project, ...passed } = result.args;
+    const { project, launchToken, ...passed } = result.args;
     result = { ...result, args: undefined, passed };
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
