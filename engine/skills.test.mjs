@@ -82,61 +82,76 @@ describe('the skills', () => {
     const from = silk.indexOf('## 3. The next run starts by itself');
     assert.notEqual(from, -1);
     const next = silk.slice(from);
-    assert.match(next, /they are not asked "start a run\?" again/);
+    const has = (text, re) => assert.match(text, re);
+    has(next, /they are not asked "start a run\?" again/);
     // The arguments and the switch live in a file, not in what the session remembers.
-    assert.match(next, /<scratchpad>\/silkie-watch\.md/);
-    assert.match(next, /Read them from the file, never from memory/);
-    // What keeps it off from the start, and each thing that turns it off.
-    assert.match(
+    has(next, /<scratchpad>\/silkie-watch\.md/);
+    has(next, /Read them from the file, never\s+from memory/);
+    has(
       next,
-      /starts \*\*on\*\*, unless the\s+arguments hold an item count or `no-merge`/,
+      /write the switch there each time it changes\. No file, or no such line, is\s+\*\*off\*\*/,
+    );
+    // What keeps it off from the start, and each thing that turns it off.
+    has(
+      next,
+      /starts \*\*on\*\*, unless the first preflight's `passed` holds `maxItems` or\s+`"mergeToTrunk": false`/,
     );
     const off = next.slice(
       next.indexOf('It goes **off**'),
       next.indexOf('**When a launch is due.**'),
     );
     for (const cause of [
-      /stays off until the owner types\s+`\/silk` again/,
-      /has an `error`/,
+      /stays off until the owner types `\/silk` again/,
       /`stopRequested: true`/,
       /a `trunkConflict`/,
-      /a `stoppedBecause` other\s+than `no unblocked work left`/,
+      /a `stoppedBecause` other than\s+`no unblocked work left`/,
+      /or an `error`\. Not for `args-with-launch-copy`, `args-as-string` or\s+`stale-launch`/,
       /no item that ended `done`, `done-partial` or `planned`/,
       /the owner runs `\/silkie:stop`/,
-      /the watch says `run-died`/,
+      /starts a run themselves with `\/silkie:run`/,
+      /says `run-died`/,
       /types anything that isn't an AskUserQuestion answer/,
+      /write `auto-launch: off`, and say so in one line/,
+      /type `\/silk <the file's arguments>`/,
     ]) {
-      assert.match(off, cause);
+      has(off, cause);
     }
     // When it launches: two moments, in a turn that may, and no other.
     const due = next.slice(
       next.indexOf('**When a launch is due.**'),
       next.indexOf('**The launch.**'),
     );
-    assert.match(
-      due,
-      /With auto-launch on, no run going, and a turn that may launch \(run\s+§ 0/,
-    );
-    assert.match(due, /at\s+either of these moments, and no other/);
-    assert.match(due, /\*\*A run's completion notice\*\*/);
-    assert.match(due, /On `run-ended`\s+alone, wait for the notice/);
-    assert.match(due, /\*\*An answer that makes an item `ready`\*\*/);
+    has(due, /With auto-launch on, no run going, and a turn that may launch \(run\s+§ 0/);
+    has(due, /at\s+either of these moments, and no other/);
+    has(due, /\*\*A run's completion notice\*\*/);
+    has(due, /On `run-ended`\s+alone, wait for the notice/);
+    has(due, /\*\*An answer that makes an item `ready`\*\*/);
+    has(due, /only once its completion notice has been read/);
     // How: one watch per run, the same arguments, and no question the owner didn't ask for.
     const how = next.slice(next.indexOf('**The launch.**'));
-    assert.match(how, /Stop the watch of the run that ended/);
-    assert.match(how, /with the arguments from the file/);
-    assert.match(
+    has(how, /with the arguments from the file/);
+    has(how, /\*\*`ok: true`\*\*: stop the watch of the run that ended/);
+    has(
       how,
       /\*\*`uncommitted-plans`\*\*: do not ask, and never pass `--commit-plans` here/,
     );
-    assert.match(how, /\*\*`run-in-progress`\*\*:[^]*never `--force`\s+here/);
-    assert.match(
+    has(how, /reaches plan § 6's close with\s+this still in the way, say so there/);
+    has(
       how,
-      /\*\*Any other stop\*\*: report it as run says, turn auto-launch off/,
+      /\*\*`run-in-progress`\*\*:[^]*keep or arm the watch on\s+it[^]*never `--force` here/,
+    );
+    has(
+      how,
+      /\*\*Any other stop\*\*: turn auto-launch off and do what § 1 here says for that stop/,
     );
     assert.doesNotMatch(silk, /AskUserQuestion: \*\*Start/);
+    has(
+      silk,
+      /A run the owner starts with\s+`\/silkie:run` is theirs[^]*§ 3 starts none after it/,
+    );
+    has(silk, /A second `\/silk` in a session[^]*keeps the watch that is going/);
     // Plan agrees about a run that died.
-    assert.match(
+    has(
       skill('plan'),
       /No run is started for\s+them after a run that died, in `\/silk` either/,
     );
@@ -149,57 +164,56 @@ describe('the skills', () => {
     const to = ask.indexOf('- **An item to approve on its own**');
     assert.ok(from !== -1 && to > from);
     const batch = ask.slice(from, to);
+    const has = (text, re) => assert.match(text, re);
     // Who gets in: every condition, joined by "all of this holds".
-    assert.match(
-      batch,
-      /A `planned` item goes in the batch\s+only when all of this holds:/,
-    );
-    assert.match(
+    has(batch, /A `planned` item goes in the batch\s+only when all of this holds:/);
+    has(
       batch,
       /§ 3a ended \*\*ready\*\* or \*\*ready with fixes\*\* for it, in a recorded review;/,
     );
-    assert.match(
+    has(
       batch,
-      /none of its "not yet theirs" choices \(§ 3\) touches what the config's `text\.ownerDecides`\s+names/,
+      /none of its "not yet theirs" choices \(§ 3\) touches what the config's `text\.ownerDecides`\s+names, read as the config words it and no wider/,
     );
-    assert.match(batch, /its entry holds no `Question:`/);
-    assert.match(
+    has(batch, /its entry holds no `Question:`/);
+    has(
       batch,
       /its `Timing` asks nothing of the owner, and it waits on no precondition of theirs/,
     );
     // The dialog stands alone.
-    assert.match(batch, /`multiSelect: true`/);
-    assert.match(batch, /it carries everything, and no brief is printed\s+first/);
-    assert.match(batch, /recommended: all/);
-    assert.match(batch, /One left unticked stays planned/);
-    assert.match(batch, /the planner's choices in a\s+clause/);
-    assert.match(batch, /each fix the review folded in/);
-    assert.match(batch, /\*\*Two to four options a question, never one\*\*/);
-    assert.match(batch, /has its own `header`, so no two questions read alike/);
+    has(batch, /`multiSelect: true`/);
+    has(batch, /it carries everything, and no brief is printed\s+first/);
+    has(batch, /recommended: all/);
+    has(batch, /One left unticked stays planned/);
+    has(batch, /the planner's choices in a\s+clause/);
+    has(batch, /each fix the review folded in/);
+    has(batch, /\*\*Two to four options a question, never one\*\*/);
+    has(batch, /has its own `header`, so no two questions read alike/);
     // What an answer means.
-    assert.match(batch, /a tick approves that item \(§ 5\) and no other/);
-    assert.match(
+    has(batch, /a tick approves that item \(§ 5\) and no other/);
+    has(batch, /No tick is a Hold: it stays\s+`planned`, with no second question/);
+    has(
       batch,
-      /No tick is a Hold: it stays\s+`planned`, with no second question/,
+      /followed as written when they name items, and reach no\s+further than the question they were typed under/,
     );
-    assert.match(batch, /followed as written when they name items/);
-    assert.match(
+    has(
       batch,
-      /A change they ask of an item takes it out of the batch, tick or not/,
+      /A change they ask of an item, or a doubt they voice about it, takes it out\s+of the batch, tick or not/,
     );
-    assert.match(batch, /A single batchable item is asked on its own/);
-    assert.match(
+    has(batch, /A single batchable item is asked on its own/);
+    has(
       ask,
       /Whatever has a real question \(a choice that is the owner's to\s+make, a `Question:` on the entry/,
     );
-    assert.match(ask, /\(the batch below is the one exception\)/);
+    has(ask, /\(the batch below is the one exception\)/);
     assert.doesNotMatch(
       ask,
       /Never put more than one item's approval in a single question/,
     );
+    assert.doesNotMatch(ask, /left unticked in it/);
     const apply = plan.slice(plan.indexOf('## 5. Apply'), plan.indexOf('## 6. Close'));
-    assert.match(apply, /ticked in one § 4 batch may share a commit/);
-    assert.match(apply, /Never commit an item still being talked through/);
+    has(apply, /ticked in one § 4 batch may share a commit/);
+    has(apply, /Never commit an item still being talked through/);
   });
 
   it('/silkie:run passes the Workflow call a script path and no args, once', () => {

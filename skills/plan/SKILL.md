@@ -320,8 +320,10 @@ stands on its own: name the item, and say what it builds in a clause.
   only when all of this holds:
   - § 3a ended **ready** or **ready with fixes** for it, in a recorded review;
   - none of its "not yet theirs" choices (§ 3) touches what the config's `text.ownerDecides`
-    names: those are the owner's, and are asked. Its other choices (a name, a library within
-    the stack, a test strategy) don't keep it out;
+    names, read as the config words it and no wider: those are the owner's, and are asked. A
+    scope cut is product behaviour, and a choice that is hard to undo once data or users rest
+    on it is theirs too. Its other choices (a name, a library within the stack, a test
+    strategy, an internal shape) don't keep it out, whatever other sections ask about;
   - its entry holds no `Question:` (the owner held it once, with a reason);
   - its `Timing` asks nothing of the owner, and it waits on no precondition of theirs.
 
@@ -341,11 +343,14 @@ stands on its own: name the item, and say what it builds in a clause.
 
   Then, per item: a tick approves that item (§ 5) and no other. No tick is a Hold: it stays
   `planned`, with no second question; name those in one line after, with "say so to talk one
-  through". Words the owner types are followed as written when they name items ("all of
-  them", "all but W32"). A change they ask of an item takes it out of the batch, tick or not:
-  apply it (§ 5) and ask that item on its own. A single batchable item is asked on its own.
+  through". Words the owner types are followed as written when they name items, and reach no
+  further than the question they were typed under ("all of them" is that question's items;
+  "all but W32"). A change they ask of an item, or a doubt they voice about it, takes it out
+  of the batch, tick or not: apply the change (§ 5), answer the doubt, and ask that item on
+  its own. A single batchable item is asked on its own.
 
-- **An item to approve on its own** (anything the batch doesn't take, or left unticked in it):
+- **An item to approve on its own** (anything the batch doesn't take, or took out for a change
+  or a doubt):
   a brief of at most 15 lines in the `preview` of every option, so it shows whichever option is
   focused:
 

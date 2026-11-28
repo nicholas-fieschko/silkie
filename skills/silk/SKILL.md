@@ -25,7 +25,12 @@ whole queue.
 
 A typed `/silk` is a turn that may launch (run § 0). If the owner types anything else before
 the launch, run § 0 holds: launch nothing, tell them to type `/silkie:run` with the arguments
-for the run, and go on to § 2 here, whose watch picks that run up.
+for the run, and go on to § 2 here, whose watch picks that run up. A run the owner starts with
+`/silkie:run` is theirs, with its own arguments: § 3 starts none after it.
+
+A second `/silk` in a session that already follows one keeps the watch that is going (one
+watch to a run) and the ids in the watch file, and replaces only the file's arguments and
+switch (§ 3).
 
 Run run § 1's preflight with the arguments above, then:
 
@@ -64,24 +69,30 @@ This section says when the session launches the next run without asking, and it 
 because nobody is asked.
 
 **Keep the arguments and one switch** in `<scratchpad>/silkie-watch.md` (plan § 1b's file),
-written at § 1: the arguments this `/silk` was given, word for word, and `auto-launch: on` or
-`off`. Read them from the file, never from memory. Auto-launch starts **on**, unless the
-arguments hold an item count or `no-merge`: a count is a limit on the session, which a second
-run would pass, and the preflight of a second run brings the trunk up to the last run's work,
-which `no-merge` asked not to happen. It goes **off**, and stays off until the owner types
-`/silk` again, when any of these happens:
+as two lines of their own beside the ids it holds, written at § 1: `arguments: <what this
+/silk was given, word for word>` and `auto-launch: on` or `off`. Read them from the file, never
+from memory, and write the switch there each time it changes. No file, or no such line, is
+**off**. Auto-launch starts **on**, unless the first preflight's `passed` holds `maxItems` or
+`"mergeToTrunk": false` (an item count, or `no-merge`, however it was spelled): a count is a
+limit on the session, which a second run would pass, and the preflight of a second run brings
+the trunk up to the last run's work, which `no-merge` asked not to happen. It goes **off**,
+and stays off until the owner types `/silk` again, when any of these happens:
 
-- a run's result has an `error` (run § 2 gives the remedy for the three that are this
-  session's own call), `stopRequested: true`, a `trunkConflict`, or a `stoppedBecause` other
-  than `no unblocked work left`;
+- a run's result has `stopRequested: true`, a `trunkConflict`, a `stoppedBecause` other than
+  `no unblocked work left`, or an `error`. Not for `args-with-launch-copy`, `args-as-string` or
+  `stale-launch`, this session's own slips: run § 2's remedy is followed, once, and the switch
+  stays as it was;
 - a run's `outcomes` hold no item that ended `done`, `done-partial` or `planned`: a run that
   moved nothing would move nothing again;
-- the owner runs `/silkie:stop`, or the watch says `run-died` (plan § 1b: a run is never
-  started over one that only looks dead);
+- the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`, or the watch
+  says `run-died` (plan § 1b: a run is never started over one that only looks dead);
 - the owner types anything that isn't an AskUserQuestion answer in a turn where a launch was
-  due. Then say "N items are ready: type `/silk` to start a run", once.
+  due.
 
-Whenever it goes off, say so in one line, with why.
+Whenever it goes off, write `auto-launch: off`, and say so in one line, with why and, when
+items are `ready`, the command that starts the next run with the same arguments: "N items are
+ready: type `/silk <the file's arguments>`". That line, arguments included, also stands in
+for plan § 6's wherever this session would say it.
 
 **When a launch is due.** With auto-launch on, no run going, and a turn that may launch (run
 § 0: this `/silk` turn or one a notification began, nothing typed in it since), launch at
@@ -90,18 +101,23 @@ either of these moments, and no other:
 1. **A run's completion notice**, after its wrap-up update. The notice, not the watch's
    `run-ended` line: only the notice holds the result the switch is read from. On `run-ended`
    alone, wait for the notice.
-2. **An answer that makes an item `ready`** (plan § 5's commit of it), with no run going.
+2. **An answer that makes an item `ready`** (plan § 5's commit of it), with no run going; and
+   when a run of this session has ended, only once its completion notice has been read and
+   the switch settled from it.
 
-**The launch.** Stop the watch of the run that ended (its Monitor task), so one watch follows
-one run. Run run § 1's preflight with the arguments from the file, then:
+**The launch.** Run run § 1's preflight with the arguments from the file, then:
 
-- **`ok: true`**: run § 2 and § 3 as § 1 here does (the `Workflow` call with the `scriptPath`
-  alone, `mark`, the start note, which says in a clause that this run follows the last one,
-  the progress job), then arm one watch.
+- **`ok: true`**: stop the watch of the run that ended (its Monitor task), so one watch
+  follows one run; then run § 2 and § 3 as § 1 here does (the `Workflow` call with the
+  `scriptPath` alone, `mark`, the start note, which says in a clause that this run follows
+  the last one, the progress job), then arm one watch.
 - **`nothing-ready`**: nothing to launch; go on planning, or close.
 - **`uncommitted-plans`**: do not ask, and never pass `--commit-plans` here. The files are
-  this session's own plan edits, which plan § 5 commits item by item once the owner has
-  answered. Go on planning; the next § 5 commit is moment 2.
-- **`run-in-progress`**: another run is going. Say so in one line and go on; never `--force`
-  here.
-- **Any other stop**: report it as run says, turn auto-launch off, and go on planning.
+  plan edits in flight, which plan § 5 commits item by item once the owner has answered. Go
+  on planning; the next § 5 commit is moment 2. If the session reaches plan § 6's close with
+  this still in the way, say so there in one line, naming the files, and ask run § 1's
+  question about committing them: the one place a relaunch asks anything.
+- **`run-in-progress`**: another run is going. Say so in one line, keep or arm the watch on
+  it (plan § 1b), and go on; never `--force` here.
+- **Any other stop**: turn auto-launch off and do what § 1 here says for that stop, which for
+  a trunk that can't take commits ends the planning too.

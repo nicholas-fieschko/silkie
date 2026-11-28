@@ -788,6 +788,10 @@ export async function preflight(
     ...(attribution.length ? { commitTrailer: attribution.join('\n') } : {}),
     project,
     launchToken: randomBytes(8).toString('hex'),
+    // This preflight has just refused uncommitted plan edits. The run's own check, seconds
+    // later, would only meet the next ones of a session planning beside it (/silk), and end
+    // the run for them; each pick still names plan files it could not take.
+    ignoreUncommittedPlans: true,
   };
   const scriptPath = launchScriptPath(repo, project.gitEnv);
   if (!dryRun) {
@@ -916,7 +920,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // The arguments are in the script the session launches. Printed, the config would only be
   // 24 KB for the session to read and be tempted to pass along.
   if (result.args) {
-    const { project, launchToken, ...passed } = result.args;
+    const { project, launchToken, ignoreUncommittedPlans, ...passed } = result.args;
     result = { ...result, args: undefined, passed };
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

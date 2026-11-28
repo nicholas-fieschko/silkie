@@ -354,6 +354,8 @@ describe('preflight', () => {
         planSlot: false,
         project: undefined,
         launchToken: undefined,
+        // The preflight made this check itself, a moment ago.
+        ignoreUncommittedPlans: true,
       },
     );
     assert.deepEqual(r.args.project, await projectConfig(dir));
@@ -980,6 +982,10 @@ describe('preflight', () => {
       world.events.filter((e) => e.startsWith('start:')),
       ['start:W01'],
       'maxItems came from the script',
+    );
+    assert.ok(
+      !world.events.includes('preflight:plans'),
+      "the run doesn't repeat the preflight's plan-edits check against a planning session",
     );
     assert.ok(world.events.includes('probe:silkie:finding-verifier'));
     assert.ok(world.events.includes('setup'));

@@ -425,7 +425,7 @@ Skill text, and one field in the run's result.
   `planned` item is batched when its review ended ready or ready with fixes, none of its
   planner's or reviewer's choices touches `text.ownerDecides` (owner, 2026-11-28: internal
   choices don't keep a plan out; 277 of one project's 487 entries carry plan decisions), its
-  entry holds no `Question:`, and it has no `Timing` or precondition for the owner. Two or
+  entry holds no `Question:`, and its `Timing` and preconditions ask nothing of the owner. Two or
   more go in one multi-select whose dialog stands alone: each option's description holds what
   the item builds, its Done when, its choices and the fixes folded in; two to four options a
   question. A tick approves its own item; no tick holds it, with no second question; typed
@@ -439,4 +439,6 @@ Skill text, and one field in the run's result.
   unblocked work left", a run that landed and planned nothing, `run-died`, or the owner typing
   when a launch was due. A relaunch never asks to commit plan edits and never forces. The run's
   result gained `stopRequested`, true also for a stop made after the last pick, which only
-  wrap-up finds. Plan alone never starts a run (plan § 6).
+  wrap-up finds. Plan alone never starts a run (plan § 6). The preflight now passes
+  `ignoreUncommittedPlans`, having made that check itself: the run's own, seconds later, would
+  end a run for the edits of a session planning beside it.
