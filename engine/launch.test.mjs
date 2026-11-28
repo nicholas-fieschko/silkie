@@ -630,6 +630,20 @@ describe('preflight, archiving landed entries', () => {
     assert.match(readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8'), /old work/);
   });
 
+  it("says it would archive after the fast-forward, which a dry run doesn't make", async () => {
+    const dir = makeRepo({ queue: LANDED });
+    git(dir, 'switch', '-q', '-c', 'auto/integration');
+    writeFileSync(join(dir, 'landed.txt'), 'W01\n');
+    commitAll(dir, 'W01 landed');
+    git(dir, 'switch', '-q', 'main');
+    const r = await preflight(dir, { dryRun: true });
+    assert.match(
+      r.notes.join('\n'),
+      /would archive landed entries once main has taken auto\/integration/,
+    );
+    assert.doesNotMatch(r.notes.join('\n'), /queue not archived/);
+  });
+
   it('leaves them over items in progress (--force), and when the config says never', async () => {
     const forced = makeRepo({
       queue: LANDED.replace('- Status: needs-plan', '- Status: in-progress (web)'),

@@ -501,7 +501,13 @@ export async function preflight(
   // run's work and nothing is in progress: the run's first merge of the trunk is then one-sided.
   // Over items in progress (--force) it waits for a launch without them. A failure is a note:
   // the queue is only bigger than it needs to be.
-  if (!live.length && project.archive.afterDays !== false) {
+  if (!live.length && project.archive.afterDays !== false && dryRun && ahead) {
+    // The tool would refuse a trunk that hasn't taken auto/integration, which only the moves
+    // above (not made on a dry run) would fix.
+    notes.push(
+      `would archive landed entries once ${project.trunk} has taken ${INTEGRATION_BRANCH}`,
+    );
+  } else if (!live.length && project.archive.afterDays !== false) {
     const archived = runTool([
       'archive',
       '--repo',

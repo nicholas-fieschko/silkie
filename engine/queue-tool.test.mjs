@@ -3404,6 +3404,50 @@ describe('archive', () => {
     assert.equal(r.g(r.project, 'status', '--porcelain'), '');
   });
 
+  it('commits only the queue and its archive, whatever else is staged', () => {
+    const r = makeRepo();
+    r.write(r.project, 'app.txt', 'staged by the owner\n');
+    r.g(r.project, 'add', 'app.txt');
+    assert.equal(archive(r, { now }).ok, true);
+    assert.deepEqual(
+      r.g(r.project, 'show', '--name-only', '--format=', 'HEAD').split('\n').sort(),
+      [fileFor, QUEUE_REL].sort(),
+    );
+    assert.equal(r.g(r.project, 'diff', '--cached', '--name-only'), 'app.txt');
+  });
+
+  it('leaves an entry whose lane the config does not name', () => {
+    const r = makeRepo();
+    r.commit(
+      r.project,
+      QUEUE_REL,
+      queueText(r).replace('- Lane: platform', '- Lane: Platform'),
+      'a typo',
+    );
+    const result = archive(r, { now });
+    assert.deepEqual(result.moved, ['A01']);
+    assert.match(
+      queueText(r),
+      /### P01 · API\n- Status: done 4a8e3c9\n- Lane: Platform\n- Depends on/,
+    );
+  });
+
+  it('refuses a queue where two items share an id', () => {
+    const r = makeRepo();
+    r.commit(
+      r.project,
+      QUEUE_REL,
+      queueText(r).replace('### A04 · Fourth item', '### A01 · Reused id'),
+      'a reused id',
+    );
+    const before = queueText(r);
+    assert.match(
+      archive(r, { now }).problem,
+      /two items share an id in .*: A01; renumber one first/,
+    );
+    assert.equal(queueText(r), before);
+  });
+
   it('refuses over an uncommitted queue edit, and off the trunk', () => {
     const r = makeRepo();
     writeFileSync(join(r.project, QUEUE_REL), `${queueText(r)}\n`);

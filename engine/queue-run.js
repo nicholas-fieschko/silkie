@@ -2809,7 +2809,7 @@ const wrapUp = await locked(() =>
    uncommitted work since landed). Merge exact duplicates into one line. Keep every device check,
    product question, copy review and credentialed step that is still open, and do not reword
    lines you keep. When unsure, keep the line. Then remove any "- For ${OWNER}: see …" pointer on an
-   item that no longer has a line in the section.
+   item that no longer has a line in the section. ${ARCHIVED}
    If anything changed: \`git -C ${INTEGRATION} add ${QUEUE_REL}\` and commit with the message
    "queue: tidy For ${OWNER} after run", a blank line, then:
 ${TRAILER}

@@ -448,7 +448,7 @@ queue for each entry it moves (heading, the `Status` line as it was, `Lane`, `Ar
 so the parser, dependencies, `next-id`, the lints and For-owner lines read exactly as before and
 the engine needed no archive-reading code. No keep rule: on fan-platform keeping entries an open
 item's Plan or Scope names held back 47 of 61, and the stub already says where the entry went. The
-launch preflight archives at each launch (config `archive: { afterDays: 3, dir }`, `false` never),
+launch preflight archives at each launch (config `archive: { afterDays: 3, dir }`, `afterDays: false` never),
 after the trunk has taken the run's work and only with nothing in progress, so the run's first
 merge of the trunk is one-sided; the command refuses otherwise. Measured by dry run on 2026-11-28:
 P2P 5.59 MB to 0.66 MB (430 of 443 landed entries), fan-platform 1.26 MB to 0.64 MB (39 of 61).

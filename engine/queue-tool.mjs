@@ -665,7 +665,8 @@ export function archivePlan(text, { now, afterDays, landedAt }) {
   let young = 0;
   raws.forEach((raw, n) => {
     const item = items[n];
-    if (!UNBLOCKS.has(item.status) || isStub(raw)) return;
+    // A lane the config doesn't name has no section in the archive file to go to: it stays.
+    if (!UNBLOCKS.has(item.status) || isStub(raw) || !laneById(item.lane)) return;
     const at = landedAt(item.id, item.statusText);
     if (at !== null && now - at < afterDays * 86400) young++;
     else move.push(item.id);
@@ -2254,6 +2255,14 @@ function cmdArchive(o, trailers) {
       `uncommitted changes to the queue or its archive: ${lines(dirty).join(', ')}`,
     );
   const text = readQueueFile(repo);
+  // Stubbing works by id: a ready item that reuses a landed one's id would lose its plan to the
+  // archive (A54, 2026-10-29, was such a pair).
+  const dupes = duplicateIds(parseQueue(text));
+  if (dupes.length) {
+    throw new Error(
+      `two items share an id in ${QUEUE_REL}: ${dupes.join(', ')}; renumber one first`,
+    );
+  }
   const integration = tryGit(repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
   const busy = [
     ...parseQueue(text),
@@ -2291,8 +2300,15 @@ function cmdArchive(o, trailers) {
   mkdirSync(dirname(path), { recursive: true });
   const month = file.match(/QUEUE-(\d{4}-\d{2})\.md$/)[1];
   const archivedBefore = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  const archivedText = addToArchive(archivedBefore, entries, month);
+  const lost = entries.filter((e) => !archivedText.includes(e.block.join('\n')));
+  if (lost.length) {
+    throw new Error(
+      `${lost.map((e) => e.id).join(', ')} would not reach the archive file; nothing was moved`,
+    );
+  }
   try {
-    writeFileSync(path, addToArchive(archivedBefore, entries, month));
+    writeFileSync(path, archivedText);
     writeQueueFile(repo, after);
     git(repo, ['add', '--', QUEUE_REL, file]);
     git(repo, [
@@ -2301,6 +2317,10 @@ function cmdArchive(o, trailers) {
       `queue: archive ${plan.move.length} landed entries to ${file}`,
       '-m',
       [...trailers, RUNNER_TRAILER].join('\n'),
+      // By pathspec: a file the owner staged elsewhere stays out of a commit marked the runner's.
+      '--',
+      QUEUE_REL,
+      file,
     ]);
   } catch (e) {
     // A commit hook that refuses (fan-platform's leak scan has refused queue commits) must not
