@@ -1832,6 +1832,95 @@ describe('the agents that only run a queue-tool command', () => {
   });
 });
 
+describe("the run's marker", () => {
+  const RUN_FILE = `--run-file '${P2P_PROJECT.worktreeRoot}/RUN'`;
+
+  it('is written by the first command of Setup, before any other agent', async () => {
+    const world = makeWorld();
+    await runWith(world, { maxItems: 1 });
+    assert.equal(world.events[0], 'probe:tool-runner');
+    const first = world.prompts['probe:tool-runner'];
+    assert.match(first, /queue-tool\.mjs' run-start /);
+    assert.ok(first.includes(RUN_FILE), first);
+  });
+
+  it('Setup leaves a stop request alone: one made since launch is for this run', async () => {
+    const world = makeWorld();
+    await runWith(world, { maxItems: 1 });
+    assert.doesNotMatch(world.prompts.setup, /STOP/);
+    assert.match(world.prompts['pick:1'], /--stop-file '[^']*\/STOP'/);
+  });
+
+  it("is removed by wrap-up's finish, with no run-end beside it", async () => {
+    const world = makeWorld();
+    await runWith(world, { maxItems: 1 });
+    const finish = /node [^\n]* finish [^\n]*/.exec(world.prompts['wrap-up'])[0];
+    assert.ok(finish.includes(RUN_FILE), finish);
+    assert.ok(!world.events.includes('run-end'));
+  });
+
+  it('is removed by a run-end when wrap-up does not finish', async () => {
+    const world = makeWorld({ dies: { 'wrap-up': 1 } });
+    const { logs } = await runWith(world, { maxItems: 1 });
+    assert.ok(logs.some((l) => /Wrap-up did not finish/.test(l)));
+    assert.equal(world.events.at(-1), 'run-end');
+    assert.match(world.prompts['run-end'], /queue-tool\.mjs' run-end /);
+    assert.ok(world.prompts['run-end'].includes(RUN_FILE));
+  });
+
+  it('is removed by a run-end when finish itself fails', async () => {
+    const world = makeWorld({ finishExtra: { ok: false, problem: 'git said no' } });
+    await runWith(world, { maxItems: 1 });
+    assert.equal(world.events.at(-1), 'run-end');
+  });
+
+  for (const [why, options, error] of [
+    [
+      'plan edits are uncommitted',
+      { planEdits: ['plan/QUEUE.md'] },
+      'uncommitted-plan-changes',
+    ],
+    ['Setup fails', { dies: { setup: 1 } }, 'setup-failed'],
+    ['the plan-edits check dies', { dies: { 'preflight:plans': 1 } }, 'preflight-failed'],
+    [
+      'an agent type is missing',
+      { dies: { 'probe:finding-verifier': 1 } },
+      'agent-types-missing',
+    ],
+  ]) {
+    it(`is removed when ${why}, which ends the run before wrap-up`, async () => {
+      const world = makeWorld(options);
+      const { result } = await runWith(world, { maxItems: 1 });
+      assert.equal(result.error, error);
+      assert.equal(world.events.at(-1), 'run-end');
+      assert.ok(!world.events.includes('wrap-up'));
+    });
+  }
+
+  it('is written again on the steps model when the small one did not relay it', async () => {
+    const world = makeWorld({ toolProbe: null });
+    const { result } = await runWith(world, { maxItems: 1 });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(world.events.slice(0, 2), ['probe:tool-runner', 'run-start']);
+    assert.equal(world.opts['run-start'].model, 'sonnet');
+    assert.match(world.prompts['run-start'], /queue-tool\.mjs' run-start /);
+  });
+
+  for (const [why, runStart] of [
+    ['dies', null],
+    ['fails', { ok: false, problem: 'EACCES: permission denied' }],
+  ]) {
+    it(`starts nothing when the write ${why} twice: a run with no marker looks like no run`, async () => {
+      const world = makeWorld({ toolProbe: null, runStart });
+      const { result, logs } = await runWith(world, { maxItems: 1 });
+      assert.equal(result.error, 'run-marker-failed');
+      // The run-end is for a marker the session's own `mark` may have made.
+      assert.deepEqual(world.events, ['probe:tool-runner', 'run-start', 'run-end']);
+      assert.ok(logs.some((l) => /could not write its marker/.test(l)));
+    });
+  }
+});
+
 describe('each stage’s model', () => {
   const draft = {
     outcome: 'planned',

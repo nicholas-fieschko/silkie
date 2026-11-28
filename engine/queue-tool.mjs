@@ -2024,6 +2024,54 @@ export function trunkGuards(repo, trunk, checkDir) {
   return '';
 }
 
+// The run's own marker, `RUN` under the worktree root (launch.mjs reads it: a run is live while
+// it stands and the transcript folder it names is being written). `run-start` is the runner's
+// first command and keeps what `launch.mjs mark` may already have recorded for this launch (the
+// run id and transcript folder, which the script can't know); the preflight cleared any marker
+// from an earlier run. Its `probe` is the runner's check that the agent relays the JSON.
+export const RUN_PROBE = 'queue-tool-probe';
+// Written whole or not at all: `mark` and run-start write it seconds apart, and a reader that
+// caught half a file would take the run for one that recorded no folder.
+export function writeRunMarker(file, marker) {
+  mkdirSync(dirname(file), { recursive: true });
+  const partial = `${file}.${process.pid}.tmp`;
+  writeFileSync(partial, `${JSON.stringify(marker)}\n`);
+  renameSync(partial, file);
+}
+// What `mark` recorded for this launch is at most minutes old when run-start reads it. Anything
+// older is another run's (a launch that skipped the preflight, which clears it): its folder
+// would make this run read dead.
+const MARK_IS_THIS_LAUNCH_MS = 10 * 60_000;
+export function readRunMarker(file) {
+  if (!existsSync(file)) return null;
+  try {
+    const marker = JSON.parse(readFileSync(file, 'utf8'));
+    return marker && typeof marker === 'object' && !Array.isArray(marker) ? marker : {};
+  } catch {
+    return {}; // unreadable: a marker, with nothing known about its run
+  }
+}
+function cmdRunStart(o) {
+  const file = o['run-file'];
+  if (!file) throw new Error('--run-file is required');
+  const found = readRunMarker(file) || {};
+  const marked = Date.parse(found.markedAt);
+  const mine = marked && Date.now() - marked < MARK_IS_THIS_LAUNCH_MS;
+  writeRunMarker(file, {
+    ...(mine ? found : {}),
+    startedAt: new Date().toISOString(),
+  });
+  return { ok: true, probe: RUN_PROBE, file };
+}
+// For a run that ends before wrap-up (Setup failed, plan edits uncommitted): `finish` never runs.
+function cmdRunEnd(o) {
+  const file = o['run-file'];
+  if (!file) throw new Error('--run-file is required');
+  const removed = existsSync(file);
+  if (removed) rmSync(file);
+  return { ok: true, removed };
+}
+
 function cmdFinish(o, trailers) {
   const { repo } = o;
   const project = o['project-checkout'];
@@ -2120,6 +2168,10 @@ function cmdFinish(o, trailers) {
       else mergeProblem = ff.err.split('\n').slice(0, 6).join(' ');
     }
   }
+  // Last: the run is over once its marker goes, and plan's watch then says so.
+  const runFile = o['run-file'];
+  const runRemoved = Boolean(runFile && existsSync(runFile));
+  if (runRemoved) rmSync(runFile);
   return {
     ok: true,
     merged,
@@ -2136,6 +2188,7 @@ function cmdFinish(o, trailers) {
     deletedWip,
     counts: countStatuses(items),
     stopRemoved,
+    runRemoved,
     ...(trunkConflict ? { trunkConflict } : {}),
   };
 }
@@ -2350,6 +2403,8 @@ const COMMANDS = {
   land: cmdLand,
   'plan-changes': cmdPlanChanges,
   finish: cmdFinish,
+  'run-start': cmdRunStart,
+  'run-end': cmdRunEnd,
   'next-id': cmdNextId,
   refresh: cmdRefresh,
 };

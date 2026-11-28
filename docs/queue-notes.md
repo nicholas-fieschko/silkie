@@ -218,7 +218,8 @@ before it.
   nothing new; items in flight finish, land or park as usual, then wrap-up runs and removes the
   file. That is the clean stop. Don't stop a run by telling it to in a message (see Launching).
 - **A hard stop** (TaskStop, a dead session, a closed laptop) is safe too, just less tidy. The
-  queue file is the state, so running again resumes: Setup removes a stale STOP, aborts a
+  queue file is the state, so running again resumes (silkie's preflight judges the dead run by
+  its `RUN` marker and resumes its items without `--force`): Setup removes a stale STOP, aborts a
   rebase or merge left in progress, switches a worktree a dying park left on `wip/<id>` back to
   its slot branch (the resumed implementer is told where that work is), turns a slot's unlanded
   item commit back into uncommitted work (`reset --soft` to the merge base, sha in the setup log), and shuts down the slot devices

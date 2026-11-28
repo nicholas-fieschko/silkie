@@ -330,6 +330,32 @@ the entry holds `Land as` (the work was reviewed); unreviewed work is read, not 
 
 ## Plan's watch ends while the run still goes; a dead run recovers itself (2026-11-24)
 
+**Done** (2026-11-28, PROGRESS.md), with four differences from the proposal below:
+
+- **The threshold is 30 minutes, not 15**, measured over 133 runs' transcripts: the longest
+  quiet gap in a run that went on working was 18.1 minutes, and seven runs had one of 15 to 18
+  (a stalled model request with no other agent working). Runs that slept with the machine (2
+  to 5 hours, three of them) can't be told from dead ones.
+- **Items in progress with no marker are resumed without asking** (owner, 2026-11-28). Three
+  of the four `--force` launches in one project followed a run that had finished wrap-up and
+  left an item in progress; only one followed a run that died. Those items count as work for
+  the launch even with nothing else ready. Today's ask is kept for a live run, and for a
+  marker that names no transcript folder (the session never ran `mark`). So the run refuses to
+  go past Setup unless its marker was written, and the first release needs no run going: a run
+  launched before it has no marker.
+- **The marker, not the queue, says a run is live**, for the preflight (which now refuses a run
+  between picks too), the watch and `/silkie:stop`. The watch ends on `run-ended` after two
+  polls with no marker, in-progress items or not.
+- **A launch that never started an agent** (arguments the runner refused) reads dead 20
+  seconds after `mark`, so its marker doesn't hold the next launch for half an hour.
+- **Sleep.** A run quiet for 30 minutes is still live for the first five minutes after the
+  machine wakes (macOS `kern.waketime`), since three real runs slept for hours and went on.
+  The five minutes are a guess.
+- **Setup no longer removes `STOP`.** The preflight removes one no live run owns, and `stop`
+  writes only for a live run, so a `STOP` present at Setup was made for this run.
+- **`mark` checks its arguments against each other** (the folder ends in the run id) and
+  writes nothing for a run whose journal already shows its wrap-up or `run-end`.
+
 **Seen:** `/silk` launched a run, and plan § 1b's watch (`launch.mjs questions --watch 60` under
 a Monitor) printed `run-ended` twice in the first five minutes while the run kept working. One
 item had already landed and a planner had drafted another. The watch takes "no item

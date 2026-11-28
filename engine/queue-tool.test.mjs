@@ -742,6 +742,67 @@ const pick = (r, flags = {}) =>
   });
 const subjects = (r, n) => r.g(r.integration, 'log', `-${n}`, '--format=%s').split('\n');
 
+describe("the run's marker", () => {
+  it('run-start writes it, making its folder, and answers the probe', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'not-yet', 'RUN');
+    const before = Date.now();
+    const out = tool(r, 'run-start', { 'run-file': marker });
+    assert.deepEqual(out, { ok: true, probe: 'queue-tool-probe', file: marker });
+    const written = JSON.parse(readFileSync(marker, 'utf8'));
+    assert.ok(Date.parse(written.startedAt) >= before - 1000);
+  });
+
+  it("run-start keeps the launching session's run id and folder", () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    writeFileSync(
+      marker,
+      JSON.stringify({
+        runId: 'wf_a',
+        dir: '/t/wf_a',
+        markedAt: new Date(Date.now() - 5000).toISOString(),
+      }),
+    );
+    tool(r, 'run-start', { 'run-file': marker });
+    const written = JSON.parse(readFileSync(marker, 'utf8'));
+    assert.equal(written.runId, 'wf_a');
+    assert.equal(written.dir, '/t/wf_a');
+    assert.ok(written.startedAt);
+  });
+
+  it('run-start writes over a marker it cannot read', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    writeFileSync(marker, 'not json');
+    assert.equal(tool(r, 'run-start', { 'run-file': marker }).ok, true);
+    assert.ok(JSON.parse(readFileSync(marker, 'utf8')).startedAt);
+  });
+
+  it('run-end removes it, and says so when there was none', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    writeFileSync(marker, '{}\n');
+    assert.deepEqual(tool(r, 'run-end', { 'run-file': marker }), {
+      ok: true,
+      removed: true,
+    });
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(tool(r, 'run-end', { 'run-file': marker }), {
+      ok: true,
+      removed: false,
+    });
+  });
+
+  for (const command of ['run-start', 'run-end']) {
+    it(`${command} refuses without --run-file`, () => {
+      const out = tool(makeRepo(), command);
+      assert.equal(out.ok, false);
+      assert.match(out.problem, /--run-file is required/);
+    });
+  }
+});
+
 describe('pick', () => {
   it('merges dev and never main, whose release merges reach a run only through dev', () => {
     const r = makeRepo();
@@ -2453,6 +2514,20 @@ describe('finish', () => {
     assert.notEqual(r.g(r.project, 'rev-parse', 'dev'), head(r));
   });
 
+  it("removes the run's marker last, and says whether there was one", () => {
+    const r = makeRepo();
+    landSomething(r);
+    const marker = join(r.auto, 'RUN');
+    assert.equal(finish(r, { 'run-file': marker }).runRemoved, false);
+    writeFileSync(marker, '{}\n');
+    assert.equal(finish(r).runRemoved, false, 'not without --run-file');
+    assert.ok(existsSync(marker));
+    const out = finish(r, { 'run-file': marker });
+    assert.equal(out.ok, true, out.problem);
+    assert.equal(out.runRemoved, true);
+    assert.equal(existsSync(marker), false);
+  });
+
   it("removes the stop file, deletes landed items' wip branches and says what to run after merging", () => {
     const r = makeRepo();
     landSomething(r);
@@ -3341,7 +3416,8 @@ describe('archive', () => {
     const young = archive(r, { now: at + 2 * 86400, 'older-than': 3, 'dry-run': true });
     assert.deepEqual([young.moved, young.young], [['A01'], 1]);
     // However the status writes the sha: uppercase, or git's shortest abbreviation.
-    for (const written of [sha.toUpperCase(), sha.slice(0, 4)]) {
+    // A sha of digits alone has no upper case to write, and committing it again would fail.
+    for (const written of [sha.toUpperCase(), sha.slice(0, 4)].filter((w) => w !== sha)) {
       r.commit(
         r.project,
         QUEUE_REL,

@@ -26,8 +26,9 @@ SILKIE_INPUT
 ```
 
 It reads `.claude/silkie.config.mjs` (trunk, lanes, owner, `alsoMerge`, the deploy section),
-then, in this order: refuses unless the checkout is on the trunk; refuses if a run already has
-items in progress; stops on uncommitted edits under the plan folder (below); fetches the
+then, in this order: refuses unless the checkout is on the trunk; refuses while a run is live
+(its `RUN` marker under the worktree root stands and its transcript folder is being written);
+removes a `STOP` no live run owns; stops on uncommitted edits under the plan folder (below); fetches the
 trunk's upstream remote, if there is one; fast-forwards the trunk to `auto/integration` (the
 last run's work); merges in what the upstream holds that the trunk lacks; then each ref the
 config's `alsoMerge` names; and only then counts the `ready` items per lane. It never stashes,
@@ -38,12 +39,16 @@ It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more i
 - **`arguments`**: tell the owner the `problems` in one line each, and do not launch.
 - **`nothing-ready`**: say so in one line (the `counts` say what the queue holds instead),
   add the `notPlanned` line from § 3 if any, and what `moved` lists, and do not launch.
-- **`run-in-progress`**: another run is working in this project (`items` are in progress); a
-  second would share its worktrees and slots. Do not launch. Tell the owner in its `problem`'s
-  words and ask (AskUserQuestion) whether that run has ended, recommending to wait for it (or
-  `/silkie:stop` it). Only if the owner says it died or was cancelled, run the same preflight
-  again, with the same heredoc, plus `--force`; the new run resumes those items. Never pass
-  `--force` on your own judgment.
+- **`run-in-progress`**: another run is live in this project (`run` is what its marker says,
+  `items` what it has in progress); a second would share its worktrees and slots. Do not
+  launch. Tell the owner in its `problem`'s words and ask (AskUserQuestion) whether that run
+  has ended, recommending to wait for it (or `/silkie:stop` it). Only if the owner says it died
+  or was cancelled, run the same preflight again, with the same heredoc, plus `--force`; the
+  new run resumes what it left. Never pass `--force` on your own judgment. This stop is now
+  rare: a run that ended, or died, is recovered without it (`resumed-dead-run`, § 3), so it
+  means a run whose transcript folder was written in the last 30 minutes (or one launched in
+  the last seconds, or quiet only while the machine slept, as `problem` says), or one whose marker
+  names no folder (its session never ran § 2's `mark`).
 - **`not-on-trunk`**, **`trunk-diverged`**, **`fetch-failed`**, **`merge-failed`**,
   **`pre-merge-check`**, **`plan-commit-failed`**, **`config`**, **`no-queue`**,
   **`not-a-repo`**: report the `problem` in git's words and the files it names, and what
@@ -77,6 +82,19 @@ If the Workflow tool refuses the script because it lies outside the project, don
 setting: tell the owner to allow it once with `/add-dir "${CLAUDE_PLUGIN_ROOT}"` (or a Read allow
 rule for that folder) and run `/silkie:run` again.
 
+Right after the call returns, record the run in its marker, with the `Run ID` (`wf_…`) and
+`Transcript dir` from the call's result, as real values:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" mark --repo . --run <run id> --dir "<transcript dir>"
+```
+
+The run's script can't know either, and the folder is how a later preflight or watch tells a
+run that died from one still going: without `mark`, a dead run takes the owner's `--force`
+again, and a watch on it never ends. `mark` comes before the start note and anything else. It
+refuses a folder that isn't that run's (the dir ends in the run id): copy both again from the
+call's result. If the call launched nothing (an error in place of a run id), skip it.
+
 Do not poll the run; its completion notice arrives on its own.
 
 ## 3. Tell the owner
@@ -84,7 +102,9 @@ Do not poll the run; its completion notice arrives on its own.
 After the call returns, two or three lines: how many items were ready per lane (`ready`), what
 was passed (item limit, lanes, planners, merge at wrap-up, deploys), whether the preflight moved
 the trunk (`moved`; the owner pushes it, if it has a remote), and that `/silkie:stop` winds the
-run down cleanly. Then one line naming the `notPlanned` items, the `needs-plan` items this run's
+run down cleanly. With `resumedDeadRun` in the JSON, one more line: this run resumes its `items`,
+left in progress by run `runId` (or "an earlier run"), and `why` (the `resumed-dead-run` note
+has the sentence). Then one line naming the `notPlanned` items, the `needs-plan` items this run's
 planners won't take and what holds each, ending "`/silkie:plan` takes them". None, no line.
 
 ## Updates for the owner
@@ -116,6 +136,10 @@ statuses and titles (with this checkout's absolute path for `--project`), and
    progress, what was parked and why in a clause, and anything that needs the owner now. When
    nothing moved, one line saying so. Note the job id. If the run has already finished when a
    job fires, delete the job and send nothing.
+   A watch on the run (plan § 1b) ends by itself: `run-ended` once the run's marker is gone,
+   `run-died <run id> (<why>)` once its transcript folder has been quiet for 30 minutes (or it
+   never started an agent). Neither needs a loop around it. On `run-died` no completion notice
+   will come: `CronDelete` the job then, and tell the owner the run died and why.
 3. **Wrap-up**, when the run's completion notice arrives: `CronDelete` the job first, then the
    agent's brief is the run's summary from the notice (pass it in) plus the queue's statuses:
    what was done, what was parked and what it waits on, whether the trunk moved (the owner

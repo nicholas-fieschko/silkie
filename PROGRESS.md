@@ -338,3 +338,39 @@ release` moves it to `main`.
   question, then goes back as `ready`.
 - Commits on the wip branch are allowed mid-run (§ 5's one exception to "only under planDir"):
   no run reads the branch until the item's status lets a pick take it.
+
+## 2026-11-28: the run's marker; a dead run recovers itself; the watch's end signal
+
+PLAN.md § "Plan's watch ends while the run still goes; a dead run recovers itself", both parts.
+
+- **`RUN` under the worktree root.** The runner's first command writes it (`queue-tool
+run-start`, which is also the tool-runner probe, so no agent was added), wrap-up's `finish
+--run-file` removes it last, and `run-end` removes it where a run ends before wrap-up (Setup
+  failed, plan edits uncommitted, an agent type missing, wrap-up died). A run whose marker
+  can't be written starts nothing (`run-marker-failed`).
+- **`launch.mjs mark --run <id> --dir <transcript dir>`**, run by the session right after the
+  Workflow call (run § 2), adds what the script can't know. Either write may come first.
+- **Liveness** (`runLiveness`): no marker, no run; a marker with no folder, unknown (the ask
+  and `--force`, as before); a folder written in the last 30 minutes, live; quieter, dead; no
+  agent transcript 20 seconds after `mark`, dead (a launch the runner refused).
+- **Preflight:** refuses a live run, in-progress items or not. Items left by a run that ended
+  (no marker) or died resume with a `resumed-dead-run` note and `resumedDeadRun` in the JSON.
+  The marker of the run being replaced is removed only when the preflight hands over a launch.
+- **The watch** ends on `run-ended` (no marker on two polls running) or `run-died <id> (<why>)`.
+  `questions` reports `running` from the marker; plan § 1 reads that in place of guessing from
+  statuses and commit times.
+- **`/silkie:stop`** writes nothing without a live run, and the preflight removes a `STOP` no
+  live run owns (a stale one had to be removed by hand once).
+- Measured, not guessed: see PLAN.md for the 30 minutes.
+- From the two reviews before release: a run quiet through a sleep stays live for five minutes
+  after the machine wakes; resumed items count as work when nothing else is ready; `mark`
+  refuses a folder that isn't the run's and writes nothing for a run already ended; Setup no
+  longer removes `STOP`; the silk and plan skills name `mark` where they summarise run § 2.
+- Also from the reviews: `run-start` drops a marker `mark` made more than ten minutes ago
+  (another run's); the marker is written by rename; the watch wants a minute without a marker,
+  however fast it polls; one unreadable file in the transcript folder no longer hides the rest;
+  a run that can't write its marker removes any the session's `mark` made. A test in the archive
+  suite that failed whenever a commit's short sha had no letter (about 1 run in 27) is fixed.
+- Left open: a marker with no folder (a session that skipped `mark`) whose run dies keeps a
+  watch going until the owner says so; `--seen` with no ids is refused, so the first watch of a
+  session with nothing seen must leave the flag out.

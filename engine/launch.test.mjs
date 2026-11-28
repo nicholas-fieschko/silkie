@@ -10,6 +10,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -20,18 +22,26 @@ import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from './config.mjs';
 import {
+  clock,
+  DEAD_AFTER_MS,
   inProgressItems,
+  mark,
+  NEVER_STARTED_MS,
   notPlanned,
+  parseWake,
   parseRunArgs,
   parseStdinInput,
   preflight,
   projectConfig,
   questions,
+  runFile,
+  runLiveness,
   RUNNER,
   stopRun,
   TOOL,
+  WAKE_GRACE_MS,
 } from './launch.mjs';
-import { configure, parseQueue } from './queue-tool.mjs';
+import { configure, parseQueue, run as queueTool } from './queue-tool.mjs';
 import { createHarness, doneImpl } from '../test/runner-harness.mjs';
 
 const SAMPLE_DIR = fileURLToPath(new URL('../test/fixtures/sample', import.meta.url));
@@ -244,6 +254,36 @@ function makeRepo({ queue = QUEUE, over = {} } = {}) {
   git(dir, 'config', 'user.email', 't@example.com');
   commitAll(dir, 'start');
   return dir;
+}
+
+// A run's marker as a launch leaves it: RUN under the worktree root, naming a transcript folder
+// whose newest file was written `quiet` ms ago. `agents: 0` is a launch that started none;
+// `dir: false` a marker the session never ran `mark` for (the runner's own write alone).
+const MINUTE = 60_000;
+// Whenever the machine running these tests last woke, the runs below never slept.
+clock.woke = () => 0;
+async function markedRun(
+  dir,
+  { quiet = 0, agents = 1, markedAgo = quiet, runId = 'wf_test-1', dir: named } = {},
+) {
+  const cfg = await projectConfig(dir);
+  mkdirSync(cfg.worktreeRoot, { recursive: true });
+  const transcripts = join(cfg.worktreeRoot, 'transcripts', runId);
+  const at = (ms) => new Date(Date.now() - ms);
+  if (named !== false) {
+    mkdirSync(transcripts, { recursive: true });
+    const files = ['journal.jsonl', ...(agents ? ['agent-a1.jsonl'] : [])];
+    for (const name of files) {
+      writeFileSync(join(transcripts, name), '{}\n');
+      utimesSync(join(transcripts, name), at(quiet), at(quiet));
+    }
+  }
+  const marker =
+    named === false
+      ? { startedAt: at(markedAgo).toISOString() }
+      : { runId, dir: transcripts, markedAt: at(markedAgo).toISOString() };
+  writeFileSync(runFile(cfg), `${JSON.stringify(marker)}\n`);
+  return { cfg, transcripts, file: runFile(cfg) };
 }
 
 // A bare origin the repo's main tracks, and a second clone that pushes to it.
@@ -513,22 +553,258 @@ describe('preflight', () => {
     assert.equal(r.counts.done, 2);
   });
 
-  it('refuses while a run has items in progress, unless forced', async () => {
+  const IN_PROGRESS = (q) => q.replace('Status: ready', 'Status: in-progress (web)');
+
+  it('refuses while a run is live, unless forced, and --force clears its marker', async () => {
     const dir = makeRepo();
-    runLanded(dir, (q) => q.replace('Status: ready', 'Status: in-progress (web)'));
+    runLanded(dir, IN_PROGRESS);
+    const { file } = await markedRun(dir, { quiet: 5 * MINUTE });
     const head = git(dir, 'rev-parse', 'HEAD');
     const r = await preflight(dir);
     assert.equal(r.stop, 'run-in-progress', JSON.stringify(r));
     assert.deepEqual(r.items, [{ id: 'W01', slot: 'web', where: 'auto/integration' }]);
+    assert.match(r.problem, /run wf_test-1 is going[^]*written 5 minutes ago/);
     assert.match(r.problem, /--force/);
     assert.equal(git(dir, 'rev-parse', 'HEAD'), head, 'nothing moved');
+    assert.ok(existsSync(file), 'the live run keeps its marker');
 
     const forced = await preflight(dir, { force: true });
     assert.equal(forced.ok, true, JSON.stringify(forced));
     assert.match(
       forced.notes.join('\n'),
-      /launched over in-progress items \(--force\): W01/,
+      /launched over run wf_test-1 \(--force\), in progress: W01/,
     );
+    assert.equal(forced.resumedDeadRun, undefined, 'forced, not judged dead');
+    assert.equal(existsSync(file), false, 'the new run writes its own marker');
+  });
+
+  it('refuses a live run between picks, with no item in progress', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: MINUTE });
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'run-in-progress', JSON.stringify(r));
+    assert.deepEqual(r.items, []);
+    assert.doesNotMatch(r.problem, /in progress:/);
+  });
+
+  it('a run just short of the quiet threshold is still live', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    await markedRun(dir, { quiet: DEAD_AFTER_MS - MINUTE });
+    assert.equal((await preflight(dir)).stop, 'run-in-progress');
+  });
+
+  it('resumes the items of a run gone quiet, naming it, with no --force', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const { file } = await markedRun(dir, { quiet: DEAD_AFTER_MS + 2 * MINUTE });
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun.runId, 'wf_test-1');
+    assert.equal(r.resumedDeadRun.quietMinutes, 32);
+    assert.deepEqual(
+      r.resumedDeadRun.items.map((i) => i.id),
+      ['W01'],
+    );
+    assert.match(
+      r.notes.join('\n'),
+      /resumed-dead-run: W01 [^\n]*left in progress by run wf_test-1 \(its transcript folder has been quiet for 32 minutes\)/,
+    );
+    assert.equal(existsSync(file), false, 'the dead marker is cleared at launch');
+  });
+
+  it('keeps a dead marker when it stops short of a launch, so the next try still names the run', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const { file } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- edit -->\n`);
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'uncommitted-plans', JSON.stringify(r));
+    assert.ok(existsSync(file));
+    const dry = await preflight(dir, { commitPlans: true, dryRun: true });
+    assert.equal(dry.resumedDeadRun.runId, 'wf_test-1', JSON.stringify(dry));
+    assert.ok(existsSync(file), 'a dry run clears nothing');
+  });
+
+  it('resumes items in progress with no marker at all: that run ended', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun.runId, null);
+    assert.equal(r.resumedDeadRun.quietMinutes, undefined);
+    assert.match(r.resumedDeadRun.why, /no run marker/);
+    assert.match(r.notes.join('\n'), /resumed-dead-run: W01 /);
+  });
+
+  it('asks, as before, about a marker that names no transcript folder', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const { file } = await markedRun(dir, { dir: false, markedAgo: 3 * 60 * MINUTE });
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'run-in-progress', JSON.stringify(r));
+    assert.equal(r.run.state, 'unknown');
+    assert.match(r.problem, /recorded no transcript folder[^]*--force/);
+    assert.ok(existsSync(file));
+    assert.equal((await preflight(dir, { force: true })).ok, true);
+  });
+
+  it('a launch that never started an agent soon stops counting as a run', async () => {
+    const dir = makeRepo();
+    const fresh = await markedRun(dir, { agents: 0, quiet: NEVER_STARTED_MS - 10_000 });
+    assert.equal(runLiveness(fresh.cfg).state, 'live', 'still starting');
+    // What an agent leaves beside its transcript is not one.
+    writeFileSync(join(fresh.transcripts, 'agent-a1.meta.json'), '{}');
+    const { cfg, file } = await markedRun(dir, {
+      agents: 0,
+      quiet: NEVER_STARTED_MS + 10_000,
+    });
+    const run = runLiveness(cfg);
+    assert.equal(run.state, 'dead');
+    assert.match(run.why, /never started an agent/);
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun, undefined, 'nothing was in progress to resume');
+    assert.equal(existsSync(file), false);
+  });
+
+  it('a marker whose folder is gone is live only while the launch is fresh', async () => {
+    const dir = makeRepo();
+    const { cfg, transcripts } = await markedRun(dir, { quiet: 5_000 });
+    rmSync(transcripts, { recursive: true });
+    assert.equal(runLiveness(cfg).state, 'live');
+    assert.equal(runLiveness(cfg, Date.now() + NEVER_STARTED_MS).state, 'dead');
+  });
+
+  it('a run quiet through a sleep is live until it has stayed quiet awake too', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const { cfg } = await markedRun(dir, { quiet: 3 * 60 * MINUTE });
+    const now = Date.now();
+    const justWoke = runLiveness(cfg, now, now - 2 * MINUTE);
+    assert.equal(justWoke.state, 'live');
+    assert.equal(justWoke.wokeMinutes, 2);
+    assert.equal(runLiveness(cfg, now, now - WAKE_GRACE_MS - MINUTE).state, 'dead');
+    clock.woke = () => Date.now() - 2 * MINUTE;
+    try {
+      const r = await preflight(dir);
+      assert.equal(r.stop, 'run-in-progress', JSON.stringify(r));
+      assert.match(
+        r.problem,
+        /may still be going[^]*quiet for 180 minutes, but this machine woke 2 minutes ago/,
+      );
+      // The watch and stop read the same clock: no run-died, and a stop request is written.
+      const said = [];
+      let polls = 0;
+      await questions(dir, {
+        watch: 60,
+        say: (l) => said.push(l),
+        wait: async () => {
+          if (++polls === 2) clock.woke = () => Date.now() - WAKE_GRACE_MS - MINUTE;
+        },
+      });
+      assert.deepEqual(said, [
+        'run-died wf_test-1 (its transcript folder has been quiet for 180 minutes)',
+      ]);
+      assert.equal(polls, 2, 'live while just woken, dead once the grace has passed');
+      clock.woke = () => Date.now() - 2 * MINUTE;
+      assert.equal((await stopRun(dir)).written, true);
+    } finally {
+      clock.woke = () => 0;
+    }
+  });
+
+  it("reads the machine's last wake from kern.waketime, in milliseconds", () => {
+    assert.equal(
+      parseWake('{ sec = 1795827475, usec = 240320 } Fri Nov 27 19:57:55 2026\n'),
+      1795827475000,
+    );
+    assert.equal(parseWake(''), 0, 'no such sysctl: never woke, so no grace');
+    assert.equal(parseWake('sysctl: unknown oid'), 0);
+  });
+
+  it('one file that vanishes as the folder is read does not hide the others', async () => {
+    const dir = makeRepo();
+    const { cfg, transcripts } = await markedRun(dir, {
+      quiet: MINUTE,
+      markedAgo: 20 * MINUTE,
+    });
+    symlinkSync(join(transcripts, 'gone'), join(transcripts, '.aaa.tmp'));
+    const run = runLiveness(cfg);
+    assert.equal(run.state, 'live', JSON.stringify(run));
+    assert.equal(run.quietMinutes, 1);
+  });
+
+  it('keeps a dead marker at a nothing-ready stop too', async () => {
+    const dir = makeRepo({
+      queue: QUEUE.replace(/Status: ready/g, 'Status: needs-plan'),
+    });
+    const { file } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'nothing-ready', JSON.stringify(r));
+    assert.ok(existsSync(file));
+  });
+
+  it('counts a resumed item at the plan-edits stop, and not one in a lane the run leaves out', async () => {
+    const dir = makeRepo({
+      queue: QUEUE.replace(/Status: ready/g, 'Status: needs-plan'),
+      over: { lanes: twoLanes.lanes },
+    });
+    runLanded(dir, (q) => q.replace('Status: needs-plan', 'Status: in-progress (web)'));
+    assert.equal((await preflight(dir, { argsText: 'api' })).stop, 'nothing-ready');
+    writeFileSync(
+      join(dir, 'plan/QUEUE.md'),
+      `${readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8')}\n<!-- edit -->\n`,
+    );
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'uncommitted-plans', JSON.stringify(r));
+    assert.deepEqual(r.readyIds, ['W01']);
+  });
+
+  it('counts the items it resumes as work, when nothing else is ready', async () => {
+    const dir = makeRepo({
+      queue: QUEUE.replace(/Status: ready/g, 'Status: needs-plan'),
+    });
+    runLanded(dir, (q) => q.replace('Status: needs-plan', 'Status: in-progress (web)'));
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.readyIds, ['W01']);
+    assert.deepEqual(r.ready, { web: 1 });
+    assert.equal(r.resumedDeadRun.items[0].id, 'W01');
+  });
+
+  it('says so when it replaces a dead run that left nothing in progress', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(
+      r.notes.join('\n'),
+      /run wf_test-1 died with nothing in progress \(its transcript folder has been quiet for 31 minutes\)/,
+    );
+  });
+
+  it('removes a STOP no live run owns, and leaves a live run its own', async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    const stopFile = join(cfg.worktreeRoot, 'STOP');
+    mkdirSync(cfg.worktreeRoot, { recursive: true });
+    writeFileSync(stopFile, '');
+    const dry = await preflight(dir, { dryRun: true });
+    assert.match(dry.notes.join('\n'), /would remove a stale .*STOP/);
+    assert.ok(existsSync(stopFile), 'a dry run removes nothing');
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(r.notes.join('\n'), /removed a stale .*STOP: no live run owned it/);
+    assert.equal(existsSync(stopFile), false);
+
+    writeFileSync(stopFile, '');
+    await markedRun(dir, { quiet: MINUTE });
+    assert.equal((await preflight(dir)).stop, 'run-in-progress');
+    assert.ok(existsSync(stopFile), "the live run's stop request stands");
+    // --force says that run is over: its stop request goes with it.
+    assert.equal((await preflight(dir, { force: true })).ok, true);
+    assert.equal(existsSync(stopFile), false);
   });
 
   it('finds in-progress items in the integration worktree too', async () => {
@@ -747,13 +1023,39 @@ describe('preflight, with the opt-in identity keys', () => {
 });
 
 describe('stop', () => {
-  it('writes STOP under the config worktree root', async () => {
+  it('writes STOP under the config worktree root, for a live run', async () => {
+    const dir = makeRepo();
+    const { cfg } = await markedRun(dir, { quiet: MINUTE });
+    const r = await stopRun(dir);
+    assert.equal(r.file, join(cfg.worktreeRoot, 'STOP'));
+    assert.equal(r.written, true);
+    assert.ok(existsSync(r.file));
+  });
+
+  it('writes it for a run whose marker names no folder: it may well be going', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { dir: false });
+    const r = await stopRun(dir);
+    assert.equal(r.written, true, JSON.stringify(r));
+    assert.ok(existsSync(r.file));
+  });
+
+  it('writes nothing with no run going, so no later run is stopped by it', async () => {
     const dir = makeRepo();
     const r = await stopRun(dir);
-    const cfg = await projectConfig(dir);
-    assert.equal(r.file, join(cfg.worktreeRoot, 'STOP'));
-    assert.ok(existsSync(r.file));
-    assert.equal(r.worktreeRootExisted, false);
+    assert.equal(r.ok, true);
+    assert.equal(r.written, false);
+    assert.match(r.why, /no run is going/);
+    assert.equal(existsSync(r.file), false);
+  });
+
+  it('writes nothing for a run that died', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
+    const r = await stopRun(dir);
+    assert.equal(r.written, false);
+    assert.match(r.why, /run wf_test-1 died/);
+    assert.equal(existsSync(r.file), false);
   });
 
   it('reads ~ in worktreeRoot as the home folder, as the preflight and runner do', async () => {
@@ -764,10 +1066,12 @@ describe('stop', () => {
     try {
       assert.equal(homedir(), home);
       const dir = makeRepo({ over: { worktreeRoot: '~/site-auto' } });
+      const { file: marker } = await markedRun(dir, { quiet: MINUTE });
+      assert.equal(marker, join(home, 'site-auto', 'RUN'));
       const r = await stopRun(dir);
       assert.equal(r.file, join(home, 'site-auto', 'STOP'));
       assert.ok(existsSync(r.file));
-      const pre = await preflight(dir, { argsText: '1' });
+      const pre = await preflight(dir, { argsText: '1', force: true });
       assert.equal(pre.ok, true, JSON.stringify(pre));
       assert.equal(pre.integration, join(home, 'site-auto', 'integration'));
       assert.equal(pre.args.project.worktreeRoot, join(home, 'site-auto'));
@@ -778,7 +1082,10 @@ describe('stop', () => {
       });
       const world = makeWorld({ implement: { W01: [doneImpl('W01')] } });
       await runWith(world, pre.args);
-      assert.ok(world.prompts.setup.includes(`rm -f ${r.file}`));
+      assert.ok(world.prompts['wrap-up'].includes(`--stop-file '${r.file}'`));
+      // And its marker: written first, removed by wrap-up's finish.
+      assert.ok(world.prompts['probe:tool-runner'].includes(`--run-file '${marker}'`));
+      assert.ok(world.prompts['wrap-up'].includes(`--run-file '${marker}'`));
     } finally {
       process.env.HOME = saved;
     }
@@ -810,48 +1117,164 @@ describe("questions, for /silkie:plan's watch", () => {
       r.items.map((i) => `${i.id}@${i.where}`),
       ['W02@auto/integration', 'W03@main'],
     );
-    assert.equal(r.running, true);
   });
 
-  it('with --watch, says each new question once, and run-ended when nothing is in progress', async () => {
+  // The watch over scripted polls: each wait runs the next step; with none left it is still
+  // watching, which ends the test's patience rather than the watch.
+  const STILL_WATCHING = new Error('still watching');
+  const watch = async (dir, steps = [], o = {}) => {
+    const said = [];
+    let polls = 0;
+    const ended = await questions(dir, {
+      watch: 60,
+      seen: [],
+      say: (line) => said.push(line),
+      wait: async () => {
+        if (polls >= steps.length) throw STILL_WATCHING;
+        await steps[polls++]();
+      },
+      ...o,
+    }).then(
+      () => true,
+      (e) => {
+        if (e !== STILL_WATCHING) throw e;
+        return false;
+      },
+    );
+    return { said, ended, polls };
+  };
+  const nothing = () => {};
+  const commitOnIntegration = (dir, edit, message) => {
+    git(dir, 'switch', '-q', 'auto/integration');
+    const now = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+    writeFileSync(join(dir, 'plan/QUEUE.md'), edit(now));
+    commitAll(dir, message);
+    git(dir, 'switch', '-q', 'main');
+  };
+
+  it('with --watch and no marker, nothing in progress: run-ended', async () => {
+    const dir = makeRepo();
+    const r = await watch(dir, [nothing]);
+    assert.deepEqual(r, { said: ['run-ended'], ended: true, polls: 1 });
+  });
+
+  it('one poll without a marker is not the end: a run just launched has yet to write it', async () => {
+    const dir = makeRepo();
+    const r = await watch(dir, [() => markedRun(dir, { dir: false }), nothing, nothing]);
+    assert.deepEqual(r, { said: [], ended: false, polls: 3 });
+  });
+
+  it('two polls without a marker end it only when they follow each other', async () => {
+    const dir = makeRepo();
+    let file;
+    const r = await watch(dir, [
+      async () => ({ file } = await markedRun(dir, { dir: false })),
+      () => rmSync(file),
+      nothing,
+    ]);
+    // Absent, present, absent, absent: the first absence doesn't count toward the end.
+    assert.deepEqual(r, { said: ['run-ended'], ended: true, polls: 3 });
+  });
+
+  it('polling faster than a minute still waits a minute without a marker', async () => {
+    const dir = makeRepo();
+    // Thirteen polls five seconds apart span the minute: twelve waits.
+    const short = await watch(dir, Array(11).fill(nothing), { watch: 5 });
+    assert.deepEqual(short, { said: [], ended: false, polls: 11 });
+    const enough = await watch(dir, Array(13).fill(nothing), { watch: 5 });
+    assert.deepEqual(enough, { said: ['run-ended'], ended: true, polls: 12 });
+  });
+
+  it('keeps watching while the marker stands with nothing in progress (between picks)', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: MINUTE });
+    const r = await watch(dir, [nothing, nothing, nothing]);
+    assert.deepEqual(r, { said: [], ended: false, polls: 3 });
+  });
+
+  it('keeps watching while the marker stands with an item in progress', async () => {
+    const dir = makeRepo();
+    onIntegration(dir, setStatus(QUEUE, 'W01', 'in-progress (web)'));
+    await markedRun(dir, { quiet: MINUTE });
+    const r = await watch(dir, [nothing, nothing]);
+    assert.deepEqual(r, { said: [], ended: false, polls: 2 });
+  });
+
+  it('ends on the marker, not the queue: an item left in progress by a run that ended', async () => {
+    const dir = makeRepo();
+    onIntegration(dir, setStatus(QUEUE, 'W01', 'in-progress (web)'));
+    const r = await watch(dir, [nothing]);
+    assert.deepEqual(r.said, ['run-ended']);
+  });
+
+  it('says a question that appears while the marker stands, once, then run-ended when it goes', async () => {
     const dir = makeRepo();
     let text = setStatus(QUEUE, 'W01', 'in-progress (web)');
     text = setStatus(text, 'W02', 'blocked: Sam (see Question)');
     onIntegration(dir, text);
-    const said = [];
-    let polls = 0;
-    const steps = [
-      // Second poll: the run parks W03 on a question.
-      () => {
-        git(dir, 'switch', '-q', 'auto/integration');
-        writeFileSync(
-          join(dir, 'plan/QUEUE.md'),
-          setStatus(text, 'W03', 'blocked: Sam (see Question)'),
-        );
-        commitAll(dir, 'queue: W03 blocked');
-        git(dir, 'switch', '-q', 'main');
-      },
-      // Third: W01 lands and the run ends.
-      () => {
-        git(dir, 'switch', '-q', 'auto/integration');
-        const now = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
-        writeFileSync(join(dir, 'plan/QUEUE.md'), setStatus(now, 'W01', 'done abc1234'));
-        commitAll(dir, 'queue: W01 done');
-        git(dir, 'switch', '-q', 'main');
-      },
-    ];
-    const r = await questions(dir, {
-      watch: 60,
-      seen: [],
-      say: (line) => said.push(line),
-      wait: async () => steps[polls++]?.(),
-    });
-    assert.equal(r, null);
-    assert.deepEqual(said, [
+    const { file } = await markedRun(dir, { quiet: MINUTE });
+    const r = await watch(dir, [
+      // The run parks W03 on a question.
+      () =>
+        commitOnIntegration(
+          dir,
+          (q) => setStatus(q, 'W03', 'blocked: Sam (see Question)'),
+          'queue: W03 blocked',
+        ),
+      nothing, // both questions still there: neither is said again
+      // W01 lands; the run goes on to wrap-up, its marker still there.
+      () =>
+        commitOnIntegration(
+          dir,
+          (q) => setStatus(q, 'W01', 'done abc1234'),
+          'queue: W01 done',
+        ),
+      () => rmSync(file), // wrap-up's finish
+      nothing,
+    ]);
+    assert.deepEqual(r.said, [
       'question W02 · Pricing page',
       'question W03 · Account page, after sign-in',
       'run-ended',
     ]);
+    assert.equal(r.polls, 5, 'two polls without the marker end it');
+  });
+
+  it('says run-died, with the run and why, once the marked folder has gone quiet', async () => {
+    const dir = makeRepo();
+    onIntegration(dir, setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)'));
+    await markedRun(dir, { quiet: DEAD_AFTER_MS - MINUTE });
+    let clock = Date.now();
+    const r = await watch(dir, [nothing, () => (clock += 2 * MINUTE)], {
+      now: () => clock,
+    });
+    assert.deepEqual(r.said, [
+      'question W02 · Pricing page',
+      'run-died wf_test-1 (its transcript folder has been quiet for 31 minutes)',
+    ]);
+    assert.equal(r.polls, 2, 'live on the first two polls');
+  });
+
+  it('without --watch, says whether a run is going by its marker', async () => {
+    const dir = makeRepo();
+    onIntegration(dir, setStatus(QUEUE, 'W01', 'in-progress (web)'));
+    const none = await questions(dir);
+    assert.equal(none.running, false, 'an item in progress is not a run');
+    assert.equal(none.run.state, 'none');
+    await markedRun(dir, { quiet: MINUTE });
+    const live = await questions(dir);
+    assert.equal(live.running, true);
+    assert.equal(live.run.runId, 'wf_test-1');
+    // A marker nobody can judge is a run until the owner says otherwise.
+    await markedRun(dir, { dir: false });
+    const unknown = await questions(dir);
+    assert.equal(unknown.run.state, 'unknown');
+    assert.equal(unknown.running, true);
+    // One that can't be read is the same, not no run at all.
+    writeFileSync(runFile(await projectConfig(dir)), '["not", "a marker"]');
+    assert.equal((await questions(dir)).run.state, 'unknown');
+    writeFileSync(runFile(await projectConfig(dir)), 'not json');
+    assert.equal((await questions(dir)).run.state, 'unknown');
   });
 
   it("reads the run's queue past 1 MB, Node's default output buffer", async () => {
@@ -873,8 +1296,141 @@ describe("questions, for /silkie:plan's watch", () => {
   it('leaves out what --seen names, so a re-armed watch asks nothing twice', async () => {
     const dir = makeRepo();
     onIntegration(dir, setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)'));
-    const said = [];
-    await questions(dir, { watch: 60, seen: ['W02'], say: (l) => said.push(l) });
-    assert.deepEqual(said, ['run-ended']);
+    const r = await watch(dir, [nothing], { seen: ['W02'] });
+    assert.deepEqual(r.said, ['run-ended']);
+    const unseen = await watch(dir, [nothing]);
+    assert.deepEqual(unseen.said, ['question W02 · Pricing page', 'run-ended']);
   });
+});
+
+describe('mark, which records the launched run in its marker', () => {
+  const cli = (dir, ...argv) => {
+    const r = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./launch.mjs', import.meta.url)), argv[0], '--repo', dir]
+        // The flags under test last, so one with no value has nothing after it to take.
+        .concat(argv.slice(1)),
+      { encoding: 'utf8' },
+    );
+    return { status: r.status, out: JSON.parse(r.stdout) };
+  };
+  const transcriptDir = (name) => {
+    const d = join(root, name);
+    mkdirSync(d, { recursive: true });
+    return d;
+  };
+
+  it('writes the run id and transcript folder, making the worktree root if need be', async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    const folder = transcriptDir('wf_4885c1b4-c61');
+    assert.equal(existsSync(cfg.worktreeRoot), false);
+    const r = cli(dir, 'mark', '--run', 'wf_4885c1b4-c61', '--dir', folder);
+    assert.equal(r.status, 0, JSON.stringify(r.out));
+    assert.equal(r.out.written, true);
+    assert.equal(r.out.file, runFile(cfg));
+    const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
+    assert.equal(marker.runId, 'wf_4885c1b4-c61');
+    assert.equal(marker.dir, folder);
+    assert.ok(Date.now() - Date.parse(marker.markedAt) < MINUTE);
+    assert.equal(runLiveness(cfg).state, 'live', 'a fresh launch, no agent yet');
+  });
+
+  it("run-start drops a marker `mark` made long ago: another run's", async () => {
+    const dir = makeRepo();
+    const { cfg } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
+    assert.equal(
+      queueTool(['run-start', '--repo', dir, '--run-file', runFile(cfg)]).ok,
+      true,
+    );
+    const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
+    assert.deepEqual(Object.keys(marker), ['startedAt']);
+    assert.equal(runLiveness(cfg).state, 'unknown');
+  });
+
+  it("keeps the runner's own write, whichever comes first", async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    const folder = transcriptDir('wf_b');
+    const runStart = () =>
+      queueTool(['run-start', '--repo', dir, '--run-file', runFile(cfg)]);
+    assert.equal(runStart().ok, true);
+    const startedAt = JSON.parse(readFileSync(runFile(cfg), 'utf8')).startedAt;
+    assert.ok(startedAt);
+    await mark(dir, { run: 'wf_b', dir: folder });
+    assert.equal(JSON.parse(readFileSync(runFile(cfg), 'utf8')).startedAt, startedAt);
+    // The other order: the session's mark, then the runner's first command.
+    assert.equal(runStart().probe, 'queue-tool-probe');
+    const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
+    assert.equal(marker.runId, 'wf_b');
+    assert.equal(marker.dir, folder);
+  });
+
+  for (const label of ['run-end', 'wrap-up']) {
+    it(`writes no marker for a run whose journal already holds its ${label}`, async () => {
+      const dir = makeRepo();
+      const folder = transcriptDir(`wf_over-${label}`);
+      const journal = (l) =>
+        writeFileSync(
+          join(folder, 'journal.jsonl'),
+          `{"type":"launched"}\n{"type":"started","agentId":"a1","label":"${l}","phase":"Setup"}\n`,
+        );
+      journal(label);
+      const r = await mark(dir, { run: `wf_over-${label}`, dir: folder });
+      assert.equal(r.written, false);
+      assert.match(r.why, /already ended/);
+      const cfg = await projectConfig(dir);
+      assert.equal(existsSync(runFile(cfg)), false);
+      // The same folder mid-run is marked.
+      journal('pick:1');
+      assert.equal(
+        (await mark(dir, { run: `wf_over-${label}`, dir: folder })).written,
+        true,
+      );
+    });
+  }
+
+  it("refuses a folder that is not the run's own, which would never show its agents", async () => {
+    const dir = makeRepo();
+    const folder = transcriptDir('wf_mine');
+    const r = cli(dir, 'mark', '--run', 'wf_mine', '--dir', join(folder, '..'));
+    assert.equal(r.status, 1);
+    assert.match(r.out.problem, /--dir is not run wf_mine's folder/);
+    assert.equal(existsSync(runFile(await projectConfig(dir))), false);
+  });
+
+  for (const [why, argv, problem] of [
+    ['no run id', ['--dir', '/tmp'], /--run takes the Workflow call's run id/],
+    [
+      'a run id that is not one',
+      ['--run', 'wx5hqb8st', '--dir', '/tmp'],
+      /--run takes the Workflow call's run id \(wf_…\), got "wx5hqb8st"/,
+    ],
+    ['no folder', ['--run', 'wf_a'], /--dir takes the Workflow call's transcript dir/],
+    [
+      'a relative folder',
+      ['--run', 'wf_a', '--dir', 'subagents/wf_a'],
+      /an absolute path \(got "subagents\/wf_a"\)/,
+    ],
+    [
+      'a folder that is not there',
+      ['--run', 'wf_a', '--dir', '/nonexistent/wf_a'],
+      /no folder at \/nonexistent\/wf_a/,
+    ],
+    [
+      'a file where the folder should be',
+      ['--run', 'wf_file', '--dir', join(root, 'wf_file')],
+      /no folder at .*wf_file/,
+    ],
+    ['a flag with no value', ['--run'], /--run needs a value/],
+  ]) {
+    it(`refuses ${why}, and writes no marker`, async () => {
+      writeFileSync(join(root, 'wf_file'), '');
+      const dir = makeRepo();
+      const r = cli(dir, 'mark', ...argv);
+      assert.equal(r.status, 1);
+      assert.match(r.out.problem, problem);
+      assert.equal(existsSync(runFile(await projectConfig(dir))), false);
+    });
+  }
 });

@@ -188,12 +188,18 @@ export function createHarness({ project, queue }) {
       }
       switch (kind) {
         case 'preflight':
-          return { ok: true, uncommittedPlanFiles: [] };
+          return { ok: true, uncommittedPlanFiles: world.planEdits || [] };
         case 'probe':
           if (id !== 'tool-runner') return 'ok';
           return 'toolProbe' in world
             ? world.toolProbe
             : { ok: true, probe: 'queue-tool-probe' };
+        case 'run-start':
+          return 'runStart' in world
+            ? world.runStart
+            : { ok: true, probe: 'queue-tool-probe' };
+        case 'run-end':
+          return { ok: true, removed: true };
         case 'setup':
           return {
             ok: true,
@@ -356,6 +362,7 @@ export function createHarness({ project, queue }) {
               deletedWip: [],
               counts: countStatuses(parseQueue(world.text)),
               stopRemoved: false,
+              runRemoved: true,
               ...world.finishExtra,
             },
           };

@@ -45,9 +45,11 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
   leaves out (`planNote` only says a note exists; read its text). An entry with an `Archived:`
   line is a landed item's stub: its whole entry is in the file that line names (each launch
   archives landed entries; `queue-tool archive --dry-run` shows what would go).
-- **A run in progress?** If any item is `in-progress`, or `git log -1 --format=%cr
-auto/integration` is under an hour old with no wrap-up commit, a run is going: say so, and
-  follow § 1b for the whole session.
+- **A run in progress?** `node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" questions --repo .`
+  says so as `running`, from the run's marker (`RUN` under the worktree root), not from the
+  queue: an `in-progress` item with no run going was left by a run that ended, and the next
+  launch resumes it. When `running` is true a run is going: say so, and follow § 1b for the
+  whole session.
 - With ids, take those; with a feature folder (`features/24-bank-linking`), the items whose
   `Plan` points into it. Otherwise the whole queue. Then sort what you took:
   - **Waiting on approval**: `planned`.
@@ -116,7 +118,13 @@ auto/integration` **before the first edit**. If it can't fast-forward, stop and 
   `<ids>`, comma-separated: the question items already shown in § 1's table or asked this
   session. Each `question <id> · <title>` line is one the run just parked: fast-forward (above),
   read its entry, and ask it as § 4 does, at the next pause between the owner's answers, never
-  over a question already open. `run-ended` ends the watch. When the monitor expires, arm it
+  over a question already open. Two lines end the watch, and it exits by itself on either, so
+  it needs no loop around it: `run-ended`, once the run's marker is gone (wrap-up removes it
+  last, so not between picks, nor while only planners work); and `run-died <run id> (<why>)`,
+  once the run's transcript folder has been quiet for 30 minutes, when § 6's offer to start a
+  run applies (the launch resumes what the dead run left). A `<why>` of "it never started an
+  agent" is a launch the runner refused: report that run's own error, and don't offer the same
+  launch again. When the monitor expires, arm it
   again with every id seen so far. Keep the ids asked, answered and handed off in
   `<scratchpad>/silkie-watch.md`, so a fresh session can resume the watch with `--seen`.
 
@@ -443,7 +451,8 @@ step for it, say so: it's the one thing they should know they skipped. Then one 
 commits made (short sha and subject) with anything left uncommitted and why. When `ready` items
 are waiting and no run is going, offer to start one (AskUserQuestion: **Start the run**,
 recommended, or **Not now**). On yes, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §§ 1
-to 3 with no arguments (its preflight, the background `Workflow` launch and the start note),
+to 3 with no arguments (its preflight, the background `Workflow` launch, `mark` right after it,
+and the start note),
 then keep § 1b's watch until the run ends. A run going, § 1b's watch keeps this session open
 past this close.
 

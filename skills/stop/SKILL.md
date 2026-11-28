@@ -10,11 +10,15 @@ Run:
 node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" stop --repo .
 ```
 
-It writes `STOP` under the worktree root that `.claude/silkie.config.mjs` names, and prints its
-path as `file`. If it prints `"ok": false`, report its `problem` and stop there.
+With a run live (its `RUN` marker stands), it writes `STOP` under the worktree root that
+`.claude/silkie.config.mjs` names, and prints its path as `file` with `"written": true`. If it
+prints `"ok": false`, report its `problem` and stop there.
 
-Then tell the owner in one or two lines: the running run starts no new items from its next
-pick; items already in flight finish, land or park as usual, then wrap-up runs and removes the
-file. Nothing else to do. To take the stop back before the run sees it: `rm <file>`. A stale
-file is harmless: the next run's Setup removes it. When `worktreeRootExisted` is false, no run
-has set up there yet, so there is probably nothing running to stop; say so.
+On `"written": true`, tell the owner in one or two lines: the running run starts no new items
+from its next pick; items already in flight finish, land or park as usual, then wrap-up runs
+and removes the file. Nothing else to do. To take the stop back before the run sees it:
+`rm <file>`.
+
+On `"written": false`, nothing was written, because there is no run to stop: say so in `why`'s
+words (no run is going, or the last one died). A stop request left for nobody would stop the
+next run instead; the preflight also removes any `STOP` no live run owns.

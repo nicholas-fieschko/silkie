@@ -108,6 +108,11 @@ const ARCHIVED = `An entry with an Archived line is a landed item's stub: its wh
 // The tool is the one `config` came from: a run uses one version of the engine.
 const TOOL = P.tool;
 const STOP_FILE = `${AUTO}/STOP`; // `/silkie:stop` writes it
+// This run's marker: written by the first command of Setup, removed by wrap-up's `finish` (or
+// `run-end`, when the run ends before wrap-up). While it stands, the preflight refuses a second
+// run and plan's watch keeps going (launch.mjs); the launching session adds the run id and
+// transcript folder to it (`launch.mjs mark`), which is how a dead run is told from a live one.
+const RUN_FILE = `${AUTO}/RUN`;
 // The branch the owner commits on and wrap-up fast-forwards; the run writes to no other branch
 // of theirs, and names the protected ones (config protectedBranches) to say so.
 const TRUNK = P.trunk;
@@ -885,6 +890,7 @@ const FINISH_RESULT = {
     deletedWip: { type: 'array', items: { type: 'string' } },
     counts: { type: 'object', additionalProperties: { type: 'number' } },
     stopRemoved: { type: 'boolean' },
+    runRemoved: { type: 'boolean' },
     trunkConflict: TRUNK_CONFLICT,
   },
   required: ['ok'],
@@ -2583,19 +2589,36 @@ if (!SLOTS.length) {
   return { error: 'no-slots', problem: `no slots for lanes ${LANES.join(', ')}` };
 }
 
-// The one-command agents run on a smaller model. If it can't run a command and relay the JSON
-// here, where nothing is at stake, the run uses the session's model for them instead.
+// The run's first command writes its marker (RUN_FILE), and doubles as the probe of the
+// one-command agents, which run on a smaller model: if it can't run a command and relay the
+// JSON here, where nothing is at stake, the run uses the steps model for them instead.
 const TOOL_PROBE = 'queue-tool-probe';
-const toolProbe = await runTool(
-  'probe:tool-runner',
-  'Setup',
-  `echo '{"ok": true, "probe": "${TOOL_PROBE}"}'`,
-  {
-    type: 'object',
-    properties: { ok: { type: 'boolean' }, probe: { type: 'string' } },
-    required: ['ok', 'probe'],
+const RUN_START_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    probe: { type: 'string' },
+    problem: { type: 'string' },
   },
-);
+  required: ['ok'],
+};
+const runStart = (label) =>
+  runTool(
+    label,
+    'Setup',
+    toolCommand('run-start', { repo: PROJECT, 'run-file': RUN_FILE }),
+    RUN_START_SCHEMA,
+  );
+// Removes the marker when the run ends anywhere but wrap-up's `finish`. A marker left behind
+// reads as a live run until its transcript folder has been quiet long enough to call it dead.
+const endRun = () =>
+  runTool(
+    'run-end',
+    'Setup',
+    toolCommand('run-end', { repo: PROJECT, 'run-file': RUN_FILE }),
+    { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+  );
+let toolProbe = await runStart('probe:tool-runner');
 // A field named "echoed" read as "what the command echoed": the first live probe (2026-11-07)
 // came back with the whole output in it, and every pick and park ran on the session's model.
 if (!toolProbe || toolProbe.probe !== TOOL_PROBE) {
@@ -2603,6 +2626,17 @@ if (!toolProbe || toolProbe.probe !== TOOL_PROBE) {
   log(
     `The ${TOOL_MODEL} tool-runner probe failed; queue-tool commands run on ${PINNED.steps} this run.`,
   );
+  // The command may not have run at all, and a run without its marker looks like no run: a
+  // second one could then start over it.
+  toolProbe = await runStart('run-start');
+}
+if (!toolProbe || !toolProbe.ok) {
+  log(
+    `The run could not write its marker ${RUN_FILE}${toolProbe && toolProbe.problem ? ` (${toolProbe.problem})` : ''}. Nothing was started.`,
+  );
+  // The launching session's `mark` may have made one all the same.
+  await endRun();
+  return { error: 'run-marker-failed', file: RUN_FILE };
 }
 
 // A workflow can't stop to ask, so a run that would skip the owner's uncommitted plan edits refuses
@@ -2623,12 +2657,14 @@ Return ok true and the list (empty if clean).`,
     },
   );
   if (!planEdits) {
+    await endRun();
     return { error: 'preflight-failed', problem: 'uncommitted-plan check did not run' };
   }
   if (planEdits.uncommittedPlanFiles.length) {
     log(
       `Uncommitted plan edits in ${OWNER}'s checkout: ${planEdits.uncommittedPlanFiles.join(', ')}. Nothing was changed.`,
     );
+    await endRun();
     return {
       error: 'uncommitted-plan-changes',
       files: planEdits.uncommittedPlanFiles,
@@ -2699,6 +2735,7 @@ tiers.forEach((tier, n) => {
 });
 if (missingTypes.length) {
   log(`Agent types missing: ${missingTypes.join(', ')}. Nothing was changed.`);
+  await endRun();
   return {
     error: 'agent-types-missing',
     missing: missingTypes,
@@ -2720,7 +2757,6 @@ AUTO DIR: ${AUTO}
 SLOTS:
 ${slotTable}
 
-0. \`rm -f ${STOP_FILE}\`: a stop request belongs to the run it was made for.
 1. Integration worktree ${INTEGRATION} on branch auto/integration. If missing: create the branch
    from ${TRUNK} if it doesn't exist, then \`git -C ${PROJECT} worktree add ${INTEGRATION} auto/integration\`.
 2. In ${INTEGRATION}: if a merge or rebase is in progress, abort it and list that in repaired.
@@ -2762,6 +2798,7 @@ Return ok false if any of steps 1, 2, 3 or 6 failed.`,
 
 if (!setup || !setup.ok) {
   log(`Setup failed: ${setup ? setup.problems.join('; ') : 'agent died'}`);
+  await endRun();
   return { error: 'setup-failed', problems: setup ? setup.problems : [] };
 }
 if (ALLOW_DEPLOY && !setup.deployReady) {
@@ -2825,6 +2862,7 @@ ${toolCommand('finish', {
   repo: INTEGRATION,
   'project-checkout': PROJECT,
   'stop-file': STOP_FILE,
+  'run-file': RUN_FILE,
   merge: MERGE_TO_TRUNK,
   trailer: TRAILER_LINES,
 })}
@@ -2855,6 +2893,8 @@ const finish =
         ...wrapUp.finish,
       }
     : null;
+// `finish` removes the marker as its last step; when it didn't get there, the run still ends here.
+if (!finish) await endRun();
 const stoppedBecause = stopReason || 'no unblocked work left';
 const mergeSteps = !finish
   ? null

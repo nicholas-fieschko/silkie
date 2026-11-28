@@ -41,6 +41,43 @@ describe('the skills', () => {
     assert.match(live, /Never pass\s+`--force` on your own judgment/);
   });
 
+  it('/silkie:run records the launched run in its marker, and names a resumed dead run', () => {
+    const run = skill('run');
+    const stops = run.slice(run.indexOf('## 1. Preflight'), run.indexOf('## 2. Launch'));
+    assert.match(stops, /`resumed-dead-run`/);
+    const launch = run.slice(run.indexOf('## 2. Launch'), run.indexOf('## 3. Tell'));
+    assert.match(
+      launch,
+      /launch\.mjs" mark --repo \. --run <run id> --dir "<transcript dir>"/,
+    );
+    assert.match(launch, /`mark` comes before the start note/);
+    // The skills that follow run § 2 by summary name it too.
+    assert.match(skill('silk'), /run § 2 \(the `Workflow` call[^)]*then `mark`/);
+    const close = skill('plan').slice(skill('plan').indexOf('## 6. Close'));
+    assert.match(close, /background `Workflow` launch, `mark` right after it/);
+    const tell = run.slice(run.indexOf('## 3. Tell'), run.indexOf('## Updates'));
+    assert.match(tell, /`resumedDeadRun`[^]*`resumed-dead-run`/);
+    const updates = run.slice(run.indexOf('## Updates for the owner'));
+    assert.match(updates, /`run-ended` once the run's marker is gone/);
+    assert.match(updates, /`run-died <run id> \(<why>\)`/);
+    assert.match(updates, /On `run-died` no completion notice\s+will come: `CronDelete`/);
+  });
+
+  it('/silkie:plan says what ends the watch, and reads a run from its marker', () => {
+    const plan = skill('plan');
+    const watch = plan.slice(plan.indexOf('## 1b.'), plan.indexOf('## 2.'));
+    assert.match(watch, /`run-ended`, once the run's marker is gone/);
+    assert.match(watch, /`run-died <run id> \(<why>\)`/);
+    const first = plan.slice(plan.indexOf('## 1. One picture'), plan.indexOf('## 1b.'));
+    assert.match(first, /launch\.mjs" questions --repo \.`\s+says so as `running`/);
+  });
+
+  it('/silkie:stop says nothing was written when no run is live', () => {
+    const stop = skill('stop');
+    assert.match(stop, /On `"written": false`, nothing was written/);
+    assert.doesNotMatch(stop, /worktreeRootExisted/);
+  });
+
   it('/silk follows run and plan from their files rather than a copy of them', () => {
     const silk = skill('silk');
     assert.match(silk, /disable-model-invocation: true/);

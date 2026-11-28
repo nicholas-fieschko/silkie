@@ -2,12 +2,15 @@
 //
 //   node launch.mjs preflight --repo . [--stdin] [--args '<the skill's arguments>']
 //                             [--trailer '<line>']... [--commit-plans] [--force] [--dry-run]
+//   node launch.mjs mark --repo . --run <run id> --dir <transcript dir>
 //   node launch.mjs stop --repo .
 //   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
 //
 // `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
-// /start-queue did by hand, refusing first when a run is already working (in-progress items; the
-// owner overrides with --force once they know it ended): commit uncommitted plan edits when asked
+// /start-queue did by hand, refusing first while a run is live (its RUN marker stands and its
+// transcript folder is being written; `runLiveness` below). Items left in progress by a run that
+// ended or died are resumed without asking (`resumedDeadRun`); the owner overrides a refusal
+// with --force once they know the run ended. Then: commit uncommitted plan edits when asked
 // (before anything moves the trunk, since git won't fast-forward over them), fast-forward it to
 // auto/integration (a merge, after that commit), merge in what its upstream holds, then the
 // config's `alsoMerge` refs; then it counts the startable items. It never pushes, stashes, resets
@@ -17,18 +20,28 @@
 // given). `--stdin` takes the arguments and those lines on stdin (`args: …`, `trailer: …`), so
 // no shell quoting can break them. `--dry-run` changes nothing and says what it would do.
 //
+// `mark` records the launched run's id and transcript folder in its RUN marker, right after the
+// Workflow call that gave them: the runner's script can't know either.
+//
 // `stop` writes STOP under the config's worktree root, which the running run reads at its next
-// pick.
+// pick; with no live run it writes nothing.
 //
 // `questions` lists the items waiting on the owner's answer (`blocked: <owner> (see Question)`,
 // or the implementer's `blocked: question for <owner> …`) on auto/integration, where a run writes
 // them, and on the trunk, and whether a run still has items in progress. With `--watch` it polls
 // every <seconds> and prints one line per question not yet seen (`question <id> · <title>`),
-// then `run-ended` and exits once no item is in progress: a Monitor's event stream for
-// /silkie:plan's watch.
+// then `run-ended` and exits once the run's marker is gone, or `run-died <id>` once the marker's
+// transcript folder has gone quiet: a Monitor's event stream for /silkie:plan's watch.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { keepTrailers, loadConfig } from './config.mjs';
@@ -38,7 +51,9 @@ import {
   lintQueue,
   loadHooks,
   parseQueue,
+  readRunMarker,
   run as runTool,
+  writeRunMarker,
   trunkGuards,
   unverifiedSince,
 } from './queue-tool.mjs';
@@ -197,9 +212,139 @@ export function notPlanned(items, planSlot, lanes) {
     .filter(Boolean);
 }
 
+// ============ IS A RUN LIVE ============
+//
+// A run writes RUN under the worktree root as its first command and removes it as wrap-up's last
+// (queue-tool run-start, finish), and the launching session records the run's transcript folder
+// in it (`mark`). A workflow run writes its agents' transcripts there for as long as it works,
+// so a marker whose folder has gone quiet is a run that died.
+//
+// How quiet is dead, measured 2026-11-28 over the 133 runs with transcripts in two projects
+// (the gap between consecutive transcript lines, any agent): the longest in a run that went on
+// working was 18.1 minutes; seven runs had one of 15 to 18 (a model request that stalled and
+// was retried while no other agent worked), and nine sat at the 10-minute ceiling of a single
+// command. Three runs slept with the machine for 2 to 5 hours and went on afterwards, so quiet
+// alone is not dead while the machine has only just woken: a run gets WAKE_GRACE_MS awake to
+// write again (a guess: nothing recorded says how soon a woken run writes).
+export const DEAD_AFTER_MS = 30 * 60_000;
+export const WAKE_GRACE_MS = 5 * 60_000;
+// When this machine last woke, in ms (macOS's kern.waketime); 0 where nothing says.
+export const parseWake = (text) => {
+  const sec = /\bsec = (\d+)/.exec(String(text || ''));
+  return sec ? Number(sec[1]) * 1000 : 0;
+};
+export function lastWake() {
+  const r = spawnSync('sysctl', ['-n', 'kern.waketime'], { encoding: 'utf8' });
+  return r.error ? 0 : parseWake(r.stdout);
+}
+// A launch that failed before its first agent (arguments the runner refused) leaves a marked
+// folder with no agent transcript in it. A run that works starts its first agent as the script
+// starts: in every folder looked at, the first transcript was born in the folder's own second.
+export const NEVER_STARTED_MS = 20_000;
+
+export const runFile = (project) => join(project.worktreeRoot, 'RUN');
+
+// { state: 'none' }: no marker, so no run. 'unknown': a marker with no transcript folder (the
+// session never ran `mark`), which only the owner can judge. 'live', or 'dead' with why.
+// What the liveness check reads of the machine, so a test can set both.
+export const clock = { now: () => Date.now(), woke: lastWake };
+
+export function runLiveness(project, now = clock.now(), woke = clock.woke()) {
+  const marker = readRunMarker(runFile(project));
+  if (!marker) return { state: 'none' };
+  const runId = typeof marker.runId === 'string' ? marker.runId : null;
+  if (typeof marker.dir !== 'string' || !marker.dir) return { state: 'unknown', runId };
+  let newest = 0;
+  let agents = 0;
+  let names = [];
+  try {
+    names = readdirSync(marker.dir);
+  } catch {
+    // No such folder counts as holding nothing.
+  }
+  for (const name of names) {
+    try {
+      newest = Math.max(newest, statSync(join(marker.dir, name)).mtimeMs);
+      if (/^agent-.*\.jsonl$/.test(name)) agents++;
+    } catch {
+      // One file that went as it was read says nothing about the others.
+    }
+  }
+  const markedAt = Date.parse(marker.markedAt) || 0;
+  const quietMs = Math.max(0, now - Math.max(newest, markedAt));
+  const quietMinutes = Math.round(quietMs / 60_000);
+  const base = { runId, dir: marker.dir, quietMinutes };
+  if (!agents && now - markedAt > NEVER_STARTED_MS) {
+    return { state: 'dead', ...base, why: 'it never started an agent' };
+  }
+  if (agents && quietMs > DEAD_AFTER_MS) {
+    // Quiet through a sleep: live until it has also been quiet for a while awake.
+    if (now - woke < WAKE_GRACE_MS) {
+      return { state: 'live', ...base, wokeMinutes: Math.round((now - woke) / 60_000) };
+    }
+    return {
+      state: 'dead',
+      ...base,
+      why: `its transcript folder has been quiet for ${quietMinutes} minutes`,
+    };
+  }
+  return { state: 'live', ...base };
+}
+
+// The launching session's half of the marker: the run id and transcript folder the Workflow call
+// returned. The runner's own write (run-start) may come before or after; each keeps the other's.
+export async function mark(repo, { run, dir } = {}) {
+  if (!run || !/^wf_[\w-]+$/.test(run)) {
+    throw new Error(`--run takes the Workflow call's run id (wf_…), got "${run ?? ''}"`);
+  }
+  if (!dir || !isAbsolute(dir)) {
+    throw new Error(
+      `--dir takes the Workflow call's transcript dir, an absolute path (got "${dir ?? ''}")`,
+    );
+  }
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    throw new Error(
+      `--dir: no folder at ${dir}; copy the Workflow call's "Transcript dir"`,
+    );
+  }
+  // A run's transcript folder is named for it. Any other folder (its parent, another run's)
+  // would never show this run's agents, and a live run would read dead.
+  if (basename(dir) !== run) {
+    throw new Error(
+      `--dir is not run ${run}'s folder: a run's transcript dir ends in its run id (got "${dir}")`,
+    );
+  }
+  const project = await projectConfig(repo);
+  const file = runFile(project);
+  // A run that has already ended (it removed its marker, or is about to) gets none back: marked
+  // now, it would read live for as long as its folder stays fresh. Its journal says so.
+  let journal = '';
+  try {
+    journal = readFileSync(join(dir, 'journal.jsonl'), 'utf8');
+  } catch {
+    // no journal yet: a run just launched
+  }
+  if (/"label":"(run-end|wrap-up)"/.test(journal)) {
+    return {
+      ok: true,
+      written: false,
+      file,
+      runId: run,
+      why: 'the run has already ended',
+    };
+  }
+  writeRunMarker(file, {
+    ...readRunMarker(file),
+    runId: run,
+    dir,
+    markedAt: new Date().toISOString(),
+  });
+  return { ok: true, written: true, file, runId: run, dir };
+}
+
 // Items a run is working on: `in-progress` on auto/integration (where a run records it) or on the
-// trunk. The runner keeps no other marker, and a run that died leaves them too, which the next run
-// resumes; so the owner, who knows whether the last run is still going, can override with force.
+// trunk. A run that ended or died leaves them too, and the next run resumes them; whether a run
+// is live is the marker's to say (runLiveness), not theirs.
 export function inProgressItems(repo, project) {
   const found = new Map();
   const look = (text, where) => {
@@ -249,23 +394,39 @@ export function questionItems(repo, project) {
   return [...found.values()];
 }
 
+const ABSENT_FOR_S = 60;
 export async function questions(repo, o = {}) {
   const project = await projectConfig(repo);
-  const now = () => ({
-    items: questionItems(repo, project),
-    running: inProgressItems(repo, project).length > 0,
-  });
+  const now = () => {
+    const run = runLiveness(project, o.now ? o.now() : clock.now());
+    return {
+      items: questionItems(repo, project),
+      // The marker says it, not the queue: no item is in progress before the first pick, between
+      // picks, or while only planners work, and a run that ended can leave one behind.
+      running: run.state === 'live' || run.state === 'unknown',
+      run,
+    };
+  };
   if (!o.watch) return { ok: true, ...now() };
   const seen = new Set(o.seen);
   const say = o.say || ((line) => process.stdout.write(`${line}\n`));
   const wait = o.wait || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let absent = 0;
   for (;;) {
-    const { items, running } = now();
+    const { items, run } = now();
     for (const q of items.filter((i) => !seen.has(i.id))) {
       seen.add(q.id);
       say(`question ${q.id} · ${q.title}`);
     }
-    if (!running) {
+    if (run.state === 'dead') {
+      say(`run-died ${run.runId || 'unknown'} (${run.why})`);
+      return null;
+    }
+    // No marker for a minute of polls running, and two at least: one alone is also a run just
+    // launched, whose first command (which writes the marker) hasn't finished, in a session
+    // that skipped `mark`.
+    absent = run.state === 'none' ? absent + 1 : 0;
+    if (absent >= 2 && (absent - 1) * o.watch >= ABSENT_FOR_S) {
       say('run-ended');
       return null;
     }
@@ -274,7 +435,9 @@ export async function questions(repo, o = {}) {
 }
 
 // The startable items in the run's lanes, counted on the trunk's queue as it stands now.
-function queueSummary(project, args, notes) {
+// `resuming`: the items in progress, when no live run owns them (or --force says so); the run
+// this launch starts resumes them, so they count as work for it.
+function queueSummary(project, args, notes, resuming = []) {
   const queueText = readFileSync(join(project.root, project.queue), 'utf8');
   const items = parseQueue(queueText);
   const lint = lintQueue(queueText);
@@ -282,7 +445,9 @@ function queueSummary(project, args, notes) {
   const lanes = args.lanes || project.lanes.map((l) => l.id);
   const startable = items.filter(
     (i) =>
-      lanes.includes(i.lane) && ['ready', 'land-retry', 'fix-retry'].includes(i.status),
+      lanes.includes(i.lane) &&
+      (['ready', 'land-retry', 'fix-retry'].includes(i.status) ||
+        resuming.includes(i.id)),
   );
   return {
     ready: Object.fromEntries(
@@ -342,15 +507,56 @@ export async function preflight(
     });
   }
   const live = inProgressItems(repo, project);
-  if (live.length) {
-    const list = live.map((i) => `${i.id} (${i.slot}, on ${i.where})`).join(', ');
+  const list = live.map((i) => `${i.id} (${i.slot}, on ${i.where})`).join(', ');
+  const liveness = runLiveness(project);
+  const resuming = live.map((i) => i.id);
+  const runName = liveness.runId ? `run ${liveness.runId}` : 'a run';
+  let resumedDeadRun = null;
+  if (liveness.state === 'live' || liveness.state === 'unknown') {
     if (!force) {
+      const seen =
+        liveness.state === 'live' && liveness.wokeMinutes !== undefined
+          ? `${runName} may still be going: its transcript folder has been quiet for ${liveness.quietMinutes} minutes, but this machine woke ${liveness.wokeMinutes} minutes ago, and a run that slept with it goes on; it reads as dead once it has stayed quiet ${WAKE_GRACE_MS / 60_000} minutes awake`
+          : liveness.state === 'live'
+            ? `${runName} is going: its transcript folder was written ${liveness.quietMinutes} minutes ago`
+            : `${runName} has its marker (${runFile(project)}) but recorded no transcript folder, so nothing here can tell whether it is still going`;
       return stop('run-in-progress', {
         items: live,
-        problem: `a run looks to be in progress: ${list} ${live.length > 1 ? 'are' : 'is'} in-progress. A second run would share its worktrees and slots. If that run has ended (died, or its session closed), launch again with --force; the new run resumes ${live.length > 1 ? 'them' : 'it'}.`,
+        run: liveness,
+        problem: `${seen}${live.length ? `; in progress: ${list}` : ''}. A second run would share its worktrees and slots. If that run has ended (died, or its session closed), launch again with --force; the new run resumes what it left.`,
       });
     }
-    notes.push(`launched over in-progress items (--force): ${list}`);
+    notes.push(
+      `launched over ${runName} (--force)${live.length ? `, in progress: ${list}` : ''}`,
+    );
+  } else if (live.length) {
+    // No live run owns them: the run that started them ended without finishing (no marker), or
+    // died (a marker gone quiet). The new run resumes them, as --force always did.
+    resumedDeadRun = {
+      runId: liveness.runId || null,
+      why:
+        liveness.state === 'dead'
+          ? liveness.why
+          : 'no run marker: that run ended without finishing',
+      ...(liveness.state === 'dead' ? { quietMinutes: liveness.quietMinutes } : {}),
+      items: live,
+    };
+    notes.push(
+      `resumed-dead-run: ${list} ${live.length > 1 ? 'were' : 'was'} left in progress by ${runName} (${resumedDeadRun.why}); this run resumes ${live.length > 1 ? 'them' : 'it'}`,
+    );
+  } else if (liveness.state === 'dead') {
+    notes.push(
+      `${runName} died with nothing in progress (${liveness.why}); its marker goes at this launch`,
+    );
+  }
+  // A stop request belongs to the run it was made for, and none is live (or --force says so).
+  const stopFile = join(project.worktreeRoot, 'STOP');
+  if (existsSync(stopFile)) {
+    if (dryRun) notes.push(`would remove a stale ${stopFile}`);
+    else {
+      rmSync(stopFile);
+      notes.push(`removed a stale ${stopFile}: no live run owned it`);
+    }
   }
 
   const has = (ref) => g(['rev-parse', '-q', '--verify', `${ref}^{commit}`]).ok;
@@ -374,7 +580,7 @@ export async function preflight(
   if (planFiles.length) {
     if (!commitPlans) {
       return stop('uncommitted-plans', {
-        ...queueSummary(project, args, notes),
+        ...queueSummary(project, args, notes, resuming),
         files: planFiles,
       });
     }
@@ -527,15 +733,20 @@ export async function preflight(
 
   // 6. Something to start, counted on the trunk as it now stands: the run's own work and what
   // the upstream brought can both make an item ready.
-  const summary = queueSummary(project, args, notes);
+  const summary = queueSummary(project, args, notes, resuming);
   if (dryRun && notes.some((n) => /^would (fast-forward|merge)/.test(n))) {
     notes.push(`counted on ${project.trunk} as it is: the moves above may change it`);
   }
   if (!summary.readyIds.length) return stop('nothing-ready', summary);
 
+  // The marker of the run this launch replaces (dead, or overridden with --force) goes only
+  // now: an earlier stop keeps it, so the next preflight can still name that run.
+  if (!dryRun && existsSync(runFile(project))) rmSync(runFile(project));
+
   return {
     ok: true,
     ...summary,
+    ...(resumedDeadRun ? { resumedDeadRun } : {}),
     moved,
     notes,
     updates,
@@ -550,14 +761,25 @@ export async function preflight(
   };
 }
 
+// A stop request with no live run to read it would wait for the next run and stop that one.
 export async function stopRun(repo) {
   const project = await projectConfig(repo);
-  const root = project.worktreeRoot;
-  const file = join(root, 'STOP');
-  const running = existsSync(join(root, 'integration'));
-  if (!existsSync(root)) mkdirSync(root, { recursive: true });
+  const file = join(project.worktreeRoot, 'STOP');
+  const run = runLiveness(project);
+  if (run.state === 'none' || run.state === 'dead') {
+    return {
+      ok: true,
+      written: false,
+      file,
+      run,
+      why:
+        run.state === 'none'
+          ? 'no run is going (no RUN marker)'
+          : `run ${run.runId || 'unknown'} died (${run.why})`,
+    };
+  }
   writeFileSync(file, '');
-  return { ok: true, file, worktreeRootExisted: running };
+  return { ok: true, written: true, file, run };
 }
 
 // The skill's input on stdin, one per line, so no quoting can break it: `args: <the arguments>`
@@ -595,7 +817,11 @@ function parseCli(argv) {
     else if (flag === '--dry-run') o.dryRun = true;
     else if (flag === '--force') o.force = true;
     else if (flag === '--stdin') o.stdin = true;
-    else if (['--repo', '--args', '--trailer', '--watch', '--seen'].includes(flag)) {
+    else if (
+      ['--repo', '--args', '--trailer', '--watch', '--seen', '--run', '--dir'].includes(
+        flag,
+      )
+    ) {
       const value = rest[++n];
       if (value === undefined) throw new Error(`${flag} needs a value`);
       if (flag === '--repo') o.repo = value;
@@ -603,6 +829,8 @@ function parseCli(argv) {
         o.watch = Number(value);
         if (!(o.watch >= 5)) throw new Error('--watch takes seconds, 5 or more');
       } else if (flag === '--seen') o.seen = value.split(',').filter(Boolean);
+      else if (flag === '--run') o.run = value;
+      else if (flag === '--dir') o.dir = value;
       else if (flag === '--args') o.argsText = value;
       else o.trailers.push(value);
     } else throw new Error(`unexpected argument: ${flag}`);
@@ -622,11 +850,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (command === 'preflight') result = await preflight(o.repo, o);
     else if (command === 'stop') result = await stopRun(o.repo);
+    else if (command === 'mark') result = await mark(o.repo, o);
     else if (command === 'questions') {
       result = await questions(o.repo, o);
       if (result === null) process.exit(0);
     } else
-      throw new Error(`unknown command "${command}"; one of preflight, stop, questions`);
+      throw new Error(
+        `unknown command "${command}"; one of preflight, mark, stop, questions`,
+      );
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };
   }
