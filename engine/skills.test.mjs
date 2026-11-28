@@ -77,6 +77,55 @@ describe('the skills', () => {
     assert.doesNotMatch(close, /follow run §§ 1/);
   });
 
+  it('/silk starts the next run itself when one ends, and only then', () => {
+    const silk = skill('silk');
+    const next = silk.slice(silk.indexOf('## 3. When the run ends'));
+    assert.match(next, /they are not asked "start a run\?" again/);
+    assert.match(next, /begins a turn that may launch \(run § 0/);
+    // Each condition that holds a relaunch back.
+    for (const held of [
+      /no `error`/,
+      /`stoppedBecause` is `no unblocked work left`/,
+      /no `trunkConflict`/,
+      /`outcomes` is not\s+empty/,
+    ]) {
+      assert.match(next, held);
+    }
+    assert.match(next, /with the same arguments this `\/silk` was given/);
+    assert.match(
+      next,
+      /Never `--force` or\s+`--commit-plans` without the owner's answer/,
+    );
+    assert.match(
+      next,
+      /Once the owner has typed anything in the turn, run § 0 holds instead/,
+    );
+    assert.match(next, /"it never started an agent"[^]*does not relaunch/);
+    assert.doesNotMatch(silk, /AskUserQuestion: \*\*Start/);
+  });
+
+  it('/silkie:plan approves plans with nothing left to ask in one multi-select', () => {
+    const plan = skill('plan');
+    const ask = plan.slice(plan.indexOf('## 4. Ask'), plan.indexOf('## 4a.'));
+    assert.match(ask, /\*\*Plans with nothing left to ask, in one question\.\*\*/);
+    assert.match(ask, /`multiSelect: true`/);
+    // What keeps an item out of the batch.
+    assert.match(ask, /"Not yet yours" list is empty/);
+    assert.match(ask, /§ 3a ended ready for it/);
+    assert.match(ask, /`Timing` asks nothing of the owner/);
+    assert.match(ask, /waits on no precondition/);
+    assert.match(ask, /first print each one's brief/);
+    assert.match(ask, /A tick approves that item\s+\(§ 5\) and no other/);
+    assert.match(ask, /left unticked is then asked on its own/);
+    assert.match(ask, /Whatever has a real question[^]*is never\s+batched/);
+    assert.doesNotMatch(
+      ask,
+      /Never put more than one item's approval in a single question/,
+    );
+    const apply = plan.slice(plan.indexOf('## 5. Apply'), plan.indexOf('## 6. Close'));
+    assert.match(apply, /ticked in one § 4 batch may share a commit/);
+  });
+
   it('/silkie:run passes the Workflow call a script path and no args, once', () => {
     const run = skill('run');
     const from = run.indexOf('## 2. Launch');

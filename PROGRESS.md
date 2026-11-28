@@ -416,3 +416,20 @@ run-start`, which is also the tool-runner probe, so no agent was added), wrap-up
   - Spec commands refuse a spec that comes without both flags; a retry needs `ok: false`; a
     land whose spec is refused twice parks as `land-retry` without preparing (and verifying)
     again.
+
+## 2026-11-28: less ceremony in `/silk` and `/silkie:plan`
+
+Skill text only; the engine is unchanged.
+
+- **Batch approvals** (plan § 4, § 5). 57 plans had been approved one question at a time.
+  Plans whose readiness review ended ready, with nothing in "Not yet yours", no `Timing` or
+  precondition for the owner, go into one multi-select (briefs printed first, since a
+  multi-select has no preview); a tick approves its own item; what is left unticked, and
+  anything with a real question, is asked singly as before. A batch may share a commit.
+- **The next run starts by itself** (silk § 3). The owner had been asked "Start a run now?"
+  about 30 times in a week. When `/silk`'s run ends, its completion notice begins a turn that
+  may launch (run § 0), and the session runs the preflight again with the same arguments and
+  launches on `ok`, unless the run ended on an error, a stop request, an item limit, a budget, a
+  failed pick, a trunk conflict, or having started nothing. Items the owner makes ready later
+  in that turn start a run the same way. Once the owner has typed in the turn, it says to type
+  `/silk` instead. Plan alone never starts a run (plan § 6, since the launch-robustness change).

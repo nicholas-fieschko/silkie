@@ -314,8 +314,21 @@ what it builds in a clause.
   household rather than per person: simpler, but two invoices if a household splits. Keep
   it?"). Your recommendation first, marked `(Recommended)`, then the realistic alternatives,
   each with a description that gives its cost.
-- **An item to approve:** a brief of at most 15 lines in the `preview` of every option, so it
-  shows whichever option is focused:
+- **Plans with nothing left to ask, in one question.** A `planned` item goes in the batch when
+  § 3a ended ready for it (clean, or its fixes folded in), its "Not yet yours" list is empty,
+  its `Timing` asks nothing of the owner, and it waits on no precondition. Two or more such
+  items are approved together: first print each one's brief (the form below) in the message,
+  since a multi-select shows no preview; then one AskUserQuestion with `multiSelect: true`,
+  "Which of these plans do you approve? Each passed its readiness review with nothing left for
+  you to decide", one option per item: the label `<id> · <title>`, the description what it
+  builds and its Done when in a sentence, with `Readiness`. Four options to a question and four
+  questions to a call, so sixteen items; more go in the next call. A tick approves that item
+  (§ 5) and no other. An item left unticked is then asked on its own, as below, unless the
+  owner's note already says what to do with it. A single such item is asked on its own: the
+  dialog takes two options at least.
+- **An item to approve on its own** (anything the batch doesn't take, or left unticked in it):
+  a brief of at most 15 lines in the `preview` of every option, so it shows whichever option is
+  focused:
 
   ```
   W32 · Starting and completing a link            web · depends W42 W31
@@ -349,8 +362,10 @@ what it builds in a clause.
   item again. For an item with a `Partial work` branch whose question is about its code (a
   retry that failed, a must-fix, a red verify), talking it through may read and fix that code:
   § 4b.
-- Never put more than one item's approval in a single question. An approval for one item
-  doesn't extend to the next.
+- Only the batch above puts more than one item's approval in a question, and there each tick
+  stands for its own item. Whatever has a real question (a "Not yet yours" entry, a question
+  item, a review that isn't clean, a `Timing` or a precondition for the owner) is never
+  batched, and an approval for one item doesn't extend to the next.
 
 ## 4a. A command the permission system refused
 
@@ -435,7 +450,8 @@ clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and dele
   sessions edit this checkout, and a hunk that isn't yours stays out (say so and leave the file
   uncommitted rather than sweep it in). Never commit an item still being talked through, or
   readiness fixes folded in before the owner has answered that item's question: those are
-  theirs to see first. Never push.
+  theirs to see first. The items ticked in one § 4 batch may share a commit, since one answer
+  settled them. Never push.
 - Run `read` again when done: it must parse, every approved item must read `ready`, and no id
   may appear twice.
 
