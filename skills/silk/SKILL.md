@@ -53,32 +53,55 @@ Follow plan §§ 0 to 6, with no ids. A run is going if § 1 launched one or fou
 § 1b holds for the whole session, its watch included: the run's questions are asked as they
 come, between the owner's other answers. At plan § 6, with a run going, keep the watch until
 `run-ended`, `run-died` or the run's completion notice (run's "Updates for the owner" § 3 gives
-the wrap-up), then § 3 here, and close with one table of what was asked and answered.
+the wrap-up), then § 3 here, and close with one table of what was asked and answered. Where
+plan § 6 would say to type `/silk` while auto-launch is on and this turn may launch, § 3 launches
+instead.
 
-## 3. When the run ends: the next one starts by itself
+## 3. The next run starts by itself
 
 The owner started `/silk` to keep the queue moving, so they are not asked "start a run?" again.
-The run's completion notice begins a turn that may launch (run § 0: a notification began it,
-and nothing is relayed), for as long as the owner types nothing in it. After the wrap-up update,
-in that turn:
+This section says when the session launches the next run without asking, and it is strict,
+because nobody is asked.
 
-1. **Whether to go on.** Launch again only when the run that ended says all of this in its
-   result: no `error`; `stoppedBecause` is `no unblocked work left` (so not a stop request, an
-   item limit, a budget, or a pick that failed); no `trunkConflict`; and `outcomes` is not
-   empty (a run that started nothing would start nothing again). Otherwise launch nothing and
-   say why in one line, with what the owner does about it; "type `/silk`" when it is only that
-   they asked for a stop or a limit.
-2. **Launch.** Run run § 1's preflight with the same arguments this `/silk` was given.
-   `ok: true`: follow run § 2 and § 3 as § 1 here does (the `Workflow` call with the
-   `scriptPath` alone, `mark`, the start note, which says in a clause that this run follows the
-   last one, the progress job) and arm the watch again. `nothing-ready`: nothing to launch;
-   go on planning, or close. Any other stop: as § 1 here says. Never `--force` or
-   `--commit-plans` without the owner's answer, as run says.
-3. **Later in the same turn**, when the owner's answers (AskUserQuestion answers: they are not
-   typed messages) make items `ready` with no run going, do step 2 again, without asking.
+**Keep the arguments and one switch** in `<scratchpad>/silkie-watch.md` (plan § 1b's file),
+written at § 1: the arguments this `/silk` was given, word for word, and `auto-launch: on` or
+`off`. Read them from the file, never from memory. Auto-launch starts **on**, unless the
+arguments hold an item count or `no-merge`: a count is a limit on the session, which a second
+run would pass, and the preflight of a second run brings the trunk up to the last run's work,
+which `no-merge` asked not to happen. It goes **off**, and stays off until the owner types
+`/silk` again, when any of these happens:
 
-Once the owner has typed anything in the turn, run § 0 holds instead: launch nothing, and say
-"N items are ready: type `/silk` to start a run" where plan § 6 would. `run-died` in place of a
-completion notice is step 2 directly (its Monitor line began the turn): the preflight resumes
-what the dead run left, unless its `<why>` is "it never started an agent", which plan § 1b
-reports and does not relaunch.
+- a run's result has an `error` (run § 2 gives the remedy for the three that are this
+  session's own call), `stopRequested: true`, a `trunkConflict`, or a `stoppedBecause` other
+  than `no unblocked work left`;
+- a run's `outcomes` hold no item that ended `done`, `done-partial` or `planned`: a run that
+  moved nothing would move nothing again;
+- the owner runs `/silkie:stop`, or the watch says `run-died` (plan § 1b: a run is never
+  started over one that only looks dead);
+- the owner types anything that isn't an AskUserQuestion answer in a turn where a launch was
+  due. Then say "N items are ready: type `/silk` to start a run", once.
+
+Whenever it goes off, say so in one line, with why.
+
+**When a launch is due.** With auto-launch on, no run going, and a turn that may launch (run
+§ 0: this `/silk` turn or one a notification began, nothing typed in it since), launch at
+either of these moments, and no other:
+
+1. **A run's completion notice**, after its wrap-up update. The notice, not the watch's
+   `run-ended` line: only the notice holds the result the switch is read from. On `run-ended`
+   alone, wait for the notice.
+2. **An answer that makes an item `ready`** (plan § 5's commit of it), with no run going.
+
+**The launch.** Stop the watch of the run that ended (its Monitor task), so one watch follows
+one run. Run run § 1's preflight with the arguments from the file, then:
+
+- **`ok: true`**: run § 2 and § 3 as § 1 here does (the `Workflow` call with the `scriptPath`
+  alone, `mark`, the start note, which says in a clause that this run follows the last one,
+  the progress job), then arm one watch.
+- **`nothing-ready`**: nothing to launch; go on planning, or close.
+- **`uncommitted-plans`**: do not ask, and never pass `--commit-plans` here. The files are
+  this session's own plan edits, which plan § 5 commits item by item once the owner has
+  answered. Go on planning; the next § 5 commit is moment 2.
+- **`run-in-progress`**: another run is going. Say so in one line and go on; never `--force`
+  here.
+- **Any other stop**: report it as run says, turn auto-launch off, and go on planning.

@@ -419,17 +419,24 @@ run-start`, which is also the tool-runner probe, so no agent was added), wrap-up
 
 ## 2026-11-28: less ceremony in `/silk` and `/silkie:plan`
 
-Skill text only; the engine is unchanged.
+Skill text, and one field in the run's result.
 
-- **Batch approvals** (plan § 4, § 5). 57 plans had been approved one question at a time.
-  Plans whose readiness review ended ready, with nothing in "Not yet yours", no `Timing` or
-  precondition for the owner, go into one multi-select (briefs printed first, since a
-  multi-select has no preview); a tick approves its own item; what is left unticked, and
-  anything with a real question, is asked singly as before. A batch may share a commit.
+- **Batch approvals** (plan § 4, § 5). 57 plans had been approved one question at a time. A
+  `planned` item is batched when its review ended ready or ready with fixes, none of its
+  planner's or reviewer's choices touches `text.ownerDecides` (owner, 2026-11-28: internal
+  choices don't keep a plan out; 277 of one project's 487 entries carry plan decisions), its
+  entry holds no `Question:`, and it has no `Timing` or precondition for the owner. Two or
+  more go in one multi-select whose dialog stands alone: each option's description holds what
+  the item builds, its Done when, its choices and the fixes folded in; two to four options a
+  question. A tick approves its own item; no tick holds it, with no second question; typed
+  words naming items are followed. A batch may share a commit.
 - **The next run starts by itself** (silk § 3). The owner had been asked "Start a run now?"
-  about 30 times in a week. When `/silk`'s run ends, its completion notice begins a turn that
-  may launch (run § 0), and the session runs the preflight again with the same arguments and
-  launches on `ok`, unless the run ended on an error, a stop request, an item limit, a budget, a
-  failed pick, a trunk conflict, or having started nothing. Items the owner makes ready later
-  in that turn start a run the same way. Once the owner has typed in the turn, it says to type
-  `/silk` instead. Plan alone never starts a run (plan § 6, since the launch-robustness change).
+  about 30 times in a week. `/silk` keeps its arguments and one switch, auto-launch, in
+  `<scratchpad>/silkie-watch.md`. On, it launches at a run's completion notice or when an
+  answer makes an item ready, in a turn that may launch (run § 0), with the same arguments.
+  It starts off when the arguments hold an item count or `no-merge`, and goes off (until the
+  owner types `/silk`) on an error, a stop request, a trunk conflict, any ending but "no
+  unblocked work left", a run that landed and planned nothing, `run-died`, or the owner typing
+  when a launch was due. A relaunch never asks to commit plan edits and never forces. The run's
+  result gained `stopRequested`, true also for a stop made after the last pick, which only
+  wrap-up finds. Plan alone never starts a run (plan § 6).

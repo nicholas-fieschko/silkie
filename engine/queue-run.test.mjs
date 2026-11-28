@@ -1841,6 +1841,27 @@ describe('the agents that only run a queue-tool command', () => {
   });
 });
 
+describe('a stop request, in what the run returns', () => {
+  it('is not there when nobody asked', async () => {
+    const { result } = await runWith(makeWorld(), ONE);
+    assert.equal(result.stopRequested, false);
+  });
+
+  it('is there when a pick met it', async () => {
+    const world = makeWorld({ stop: true });
+    const { result } = await runWith(world, ONE);
+    assert.match(result.stoppedBecause, /^stop requested/);
+    assert.equal(result.stopRequested, true);
+  });
+
+  it('is there when it was made after the last pick, and only wrap-up found it', async () => {
+    const world = makeWorld({ finishExtra: { stopRemoved: true } });
+    const { result } = await runWith(world, ONE);
+    assert.doesNotMatch(result.stoppedBecause, /stop requested/);
+    assert.equal(result.stopRequested, true);
+  });
+});
+
 describe("the run's marker", () => {
   const RUN_FILE = `--run-file '${P2P_PROJECT.worktreeRoot}/RUN'`;
 

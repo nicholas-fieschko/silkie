@@ -122,7 +122,9 @@ auto/integration` **before the first edit**. If it can't fast-forward, stop and 
   it needs no loop around it: `run-ended`, once the run's marker is gone (wrap-up removes it
   last, so not between picks, nor while only planners work); and `run-died <run id> (<why>)`,
   once the run's transcript folder has been quiet for 30 minutes: tell the owner, with § 6's
-  line for starting a run (the launch resumes what the dead run left). A `<why>` of "it never
+  line for starting a run (the launch resumes what the dead run left). No run is started for
+  them after a run that died, in `/silk` either: dead is a judgment from silence, and a second
+  run over one still alive would share its worktrees. A `<why>` of "it never
   started an agent" is a launch the runner refused: report that run's own error instead. When the monitor expires, arm it
   again with every id seen so far. Keep the ids asked, answered and handed off in
   `<scratchpad>/silkie-watch.md`, so a fresh session can resume the watch with `--seen`.
@@ -306,26 +308,43 @@ Question items are reviewed too, judged as if the owner accepts each proposal.
 
 ## 4. Ask
 
-AskUserQuestion, up to four questions per call, one item or one shared decision per question.
-The owner may see only the dialog, so each question stands on its own: name the item, and say
-what it builds in a clause.
+AskUserQuestion, up to four questions per call, one item or one shared decision per question
+(the batch below is the one exception). The owner may see only the dialog, so each question
+stands on its own: name the item, and say what it builds in a clause.
 
 - **A shared decision:** the question is the decision ("W42 keeps one customer record per
   household rather than per person: simpler, but two invoices if a household splits. Keep
   it?"). Your recommendation first, marked `(Recommended)`, then the realistic alternatives,
   each with a description that gives its cost.
-- **Plans with nothing left to ask, in one question.** A `planned` item goes in the batch when
-  § 3a ended ready for it (clean, or its fixes folded in), its "Not yet yours" list is empty,
-  its `Timing` asks nothing of the owner, and it waits on no precondition. Two or more such
-  items are approved together: first print each one's brief (the form below) in the message,
-  since a multi-select shows no preview; then one AskUserQuestion with `multiSelect: true`,
-  "Which of these plans do you approve? Each passed its readiness review with nothing left for
-  you to decide", one option per item: the label `<id> · <title>`, the description what it
-  builds and its Done when in a sentence, with `Readiness`. Four options to a question and four
-  questions to a call, so sixteen items; more go in the next call. A tick approves that item
-  (§ 5) and no other. An item left unticked is then asked on its own, as below, unless the
-  owner's note already says what to do with it. A single such item is asked on its own: the
-  dialog takes two options at least.
+- **Plans with nothing left to ask, in one question.** A `planned` item goes in the batch
+  only when all of this holds:
+  - § 3a ended **ready** or **ready with fixes** for it, in a recorded review;
+  - none of its "not yet theirs" choices (§ 3) touches what the config's `text.ownerDecides`
+    names: those are the owner's, and are asked. Its other choices (a name, a library within
+    the stack, a test strategy) don't keep it out;
+  - its entry holds no `Question:` (the owner held it once, with a reason);
+  - its `Timing` asks nothing of the owner, and it waits on no precondition of theirs.
+
+  Two or more such items are approved in one AskUserQuestion with `multiSelect: true`. The
+  owner may see nothing but the dialog, so it carries everything, and no brief is printed
+  first:
+  - **The question** says what a tick does and what no tick does: "Tick the plans to approve
+    (recommended: all). Each passed its readiness review and leaves no product decision open.
+    One left unticked stays planned." With more than four items, each question names its part
+    ("Plans 1–3 of 7: …") and has its own `header`, so no two questions read alike.
+  - **Each option** is one item: the label its id and two or three words of its title; the
+    description what it builds, its Done when, what it depends on, the planner's choices in a
+    clause ("chose: links.id as the id; UTC dates"), each fix the review folded in, and the
+    `Readiness` round. An item whose choices don't fit two sentences is asked on its own.
+  - **Two to four options a question, never one**, up to four questions a call: five items go
+    three and two. Past sixteen, a second call.
+
+  Then, per item: a tick approves that item (§ 5) and no other. No tick is a Hold: it stays
+  `planned`, with no second question; name those in one line after, with "say so to talk one
+  through". Words the owner types are followed as written when they name items ("all of
+  them", "all but W32"). A change they ask of an item takes it out of the batch, tick or not:
+  apply it (§ 5) and ask that item on its own. A single batchable item is asked on its own.
+
 - **An item to approve on its own** (anything the batch doesn't take, or left unticked in it):
   a brief of at most 15 lines in the `preview` of every option, so it shows whichever option is
   focused:
@@ -363,9 +382,10 @@ what it builds in a clause.
   retry that failed, a must-fix, a red verify), talking it through may read and fix that code:
   § 4b.
 - Only the batch above puts more than one item's approval in a question, and there each tick
-  stands for its own item. Whatever has a real question (a "Not yet yours" entry, a question
-  item, a review that isn't clean, a `Timing` or a precondition for the owner) is never
-  batched, and an approval for one item doesn't extend to the next.
+  stands for its own item. Whatever has a real question (a choice that is the owner's to
+  make, a `Question:` on the entry, a question item, a review that ended not ready or was
+  skipped, a `Timing` or a precondition for the owner) is never batched, and an approval for
+  one item doesn't extend to the next.
 
 ## 4a. A command the permission system refused
 

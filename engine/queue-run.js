@@ -3101,6 +3101,10 @@ if (conflict) {
 
 return {
   stoppedBecause,
+  // A stop request the run met, at a pick or still waiting at wrap-up (made after the last
+  // pick): either way the owner asked for no more, and /silk starts no run after this one.
+  stopRequested:
+    /^stop requested/.test(stoppedBecause) || Boolean(finish && finish.stopRemoved),
   outcomes,
   queueCounts: finish ? finish.counts : null,
   slots: SLOTS.map((s) => s.id),
