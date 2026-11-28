@@ -1405,9 +1405,33 @@ export function restoreParked(slotDir, id, partialWork) {
 
 // Only the commands that take a spec touch stdin: reading it when nothing is piped in would
 // block on a shell that leaves stdin open.
-function readSpec(readStdin) {
+// What the runner computed over the spec it sent (queue-run.js's specHash, the same sum).
+export function specHash(text) {
+  let h = 0x811c9dc5;
+  for (let n = 0; n < text.length; n++) {
+    h ^= text.charCodeAt(n);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+function readSpec(readStdin, o = {}) {
   const raw = readStdin();
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
+  // An agent retyped the spec into the command. One that differs from what the runner sent is
+  // refused before it is parsed or anything is written, so the runner can send it again.
+  if (o['spec-len'] !== undefined || o['spec-hash'] !== undefined) {
+    const got = raw.trim();
+    const hash = specHash(got);
+    if (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash']) {
+      throw Object.assign(
+        new Error(
+          `spec-mismatch: the spec arrived as ${got.length} characters (hash ${hash}), and the runner sent ${o['spec-len']} (hash ${o['spec-hash']}): it was changed in copying. Nothing was written.`,
+        ),
+        { specMismatch: true },
+      );
+    }
+  }
   // Everything an agent writes into the queue comes through a spec: summaries, problems,
   // Unmet, For <owner>, Decisions, planner drafts, park reasons.
   return redact(JSON.parse(raw));
@@ -1424,7 +1448,7 @@ const parseVars = (pairs) =>
 // A trunk that won't merge doesn't stop a status write: the item's outcome is recorded on
 // auto/integration, and the next pick, which can't merge either, stops the run for Nick.
 function cmdApply(o, trailers, readStdin) {
-  const spec = readSpec(readStdin);
+  const spec = readSpec(readStdin, o);
   assertClean(o.repo, 'auto/integration');
   return writeStatus(o.repo, spec, parseVars(o.var || []), trailers);
 }
@@ -1485,7 +1509,7 @@ function moveOut(from, to) {
 // The work is committed on the slot branch and the wip branch is made to point at it, so the
 // worktree never sits on a wip branch for a stopped run to be found on.
 function cmdPark(o, trailers, readStdin) {
-  const spec = readSpec(readStdin);
+  const spec = readSpec(readStdin, o);
   const { repo, branch } = o;
   const slotDir = o['slot-dir'];
   if (!slotDir || !branch) throw new Error('--slot-dir and --branch are required');
@@ -1825,7 +1849,7 @@ function rebaseSlot(o) {
 // moved since only by status edits, the slot is rebased here, and anything else sends the item
 // back to prepare-land, which verifies again.
 function cmdLand(o, trailers, readStdin) {
-  const spec = readSpec(readStdin);
+  const spec = readSpec(readStdin, o);
   const { repo, branch } = o;
   const slotDir = o['slot-dir'];
   if (!o['verified-at']) {
@@ -2442,7 +2466,11 @@ export function run(argv, readStdin = () => '') {
     const trailers = TRAILER_KEYS ? keepTrailers(o.trailer, TRAILER_KEYS) : o.trailer;
     return fn(o, trailers, readStdin);
   } catch (e) {
-    return { ok: false, problem: String(e.message || e).trim() };
+    return {
+      ok: false,
+      ...(e.specMismatch ? { specMismatch: true } : {}),
+      problem: String(e.message || e).trim(),
+    };
   }
 }
 

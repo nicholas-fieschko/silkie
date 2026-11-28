@@ -15,9 +15,10 @@
 // auto/integration (a merge, after that commit), merge in what its upstream holds, then the
 // config's `alsoMerge` refs; then it counts the startable items. It never pushes, stashes, resets
 // or resolves anything; a merge that doesn't complete is aborted only when one is in progress,
-// and the launch stops with git's words. On success it prints the Workflow's `scriptPath` and
-// `args` (with `project`, the resolved config, and `commitTrailer`, the attribution lines it was
-// given). `--stdin` takes the arguments and those lines on stdin (`args: …`, `trailer: …`), so
+// and the launch stops with git's words. On success it writes this launch's own copy of the
+// runner, with its arguments in it (`project`, the resolved config, and `commitTrailer`, the
+// attribution lines it was given), and prints that copy's path as the Workflow's `scriptPath`:
+// the session passes no `args`, so no model copies them. `--stdin` takes the arguments and those lines on stdin (`args: …`, `trailer: …`), so
 // no shell quoting can break them. `--dry-run` changes nothing and says what it would do.
 //
 // `mark` records the launched run's id and transcript folder in its RUN marker, right after the
@@ -35,6 +36,7 @@
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -210,6 +212,34 @@ export function notPlanned(items, planSlot, lanes) {
       return null;
     })
     .filter(Boolean);
+}
+
+// ============ THE LAUNCH'S OWN RUNNER ============
+//
+// The run reads no file, so everything it knows comes in its arguments: 6 to 24 KB of resolved
+// config. Copied by the launching model into the Workflow call, they arrived as a string four
+// times (one stray brace, and the harness refuses a string that long before the script starts).
+// So each launch gets a copy of queue-run.js with its arguments written into it, under the
+// checkout's git folder: inside the project, where the Workflow tool reads without being asked,
+// and out of git's sight.
+const LAUNCH_ARGS_LINE = 'const LAUNCH_ARGS = null;';
+export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
+  if (source.split(LAUNCH_ARGS_LINE).length !== 2) {
+    throw new Error(
+      `${RUNNER} has no single "${LAUNCH_ARGS_LINE}" line to write the arguments on`,
+    );
+  }
+  // U+2028 and U+2029 end a line in older JavaScript sources; JSON leaves them bare.
+  const json = JSON.stringify(args).replace(
+    /[\u2028\u2029]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16)}`,
+  );
+  return source.replace(LAUNCH_ARGS_LINE, () => `const LAUNCH_ARGS = ${json};`);
+}
+export function launchScriptPath(repo, env) {
+  const dir = git(repo, ['rev-parse', '--absolute-git-dir'], env);
+  if (!dir.ok) throw new Error(`no git folder for ${repo}: ${dir.err}`);
+  return join(dir.out, 'silkie', 'queue-run.js');
 }
 
 // ============ IS A RUN LIVE ============
@@ -743,6 +773,17 @@ export async function preflight(
   // now: an earlier stop keeps it, so the next preflight can still name that run.
   if (!dryRun && existsSync(runFile(project))) rmSync(runFile(project));
 
+  const launchArgs = {
+    ...args,
+    ...(attribution.length ? { commitTrailer: attribution.join('\n') } : {}),
+    project,
+  };
+  const scriptPath = launchScriptPath(repo, project.gitEnv);
+  if (!dryRun) {
+    mkdirSync(join(scriptPath, '..'), { recursive: true });
+    writeFileSync(scriptPath, launchScript(launchArgs));
+  }
+
   return {
     ok: true,
     ...summary,
@@ -752,12 +793,10 @@ export async function preflight(
     updates,
     worktreeRoot: project.worktreeRoot,
     integration: join(project.worktreeRoot, 'integration'),
-    scriptPath: RUNNER,
-    args: {
-      ...args,
-      ...(attribution.length ? { commitTrailer: attribution.join('\n') } : {}),
-      project,
-    },
+    // The launch's own copy of the runner, its arguments inside: the Workflow call takes this
+    // path and no `args`.
+    scriptPath,
+    args: launchArgs,
   };
 }
 
@@ -860,6 +899,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       );
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };
+  }
+  // The arguments are in the script the session launches. Printed, the config would only be
+  // 24 KB for the session to read and be tempted to pass along.
+  if (result.args) {
+    const { project, ...passed } = result.args;
+    result = { ...result, args: undefined, passed };
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   process.exitCode = result.ok ? 0 : 1;

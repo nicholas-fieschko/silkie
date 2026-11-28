@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -25,6 +26,7 @@ import {
   clock,
   DEAD_AFTER_MS,
   inProgressItems,
+  launchScript,
   mark,
   NEVER_STARTED_MS,
   notPlanned,
@@ -42,7 +44,7 @@ import {
   WAKE_GRACE_MS,
 } from './launch.mjs';
 import { configure, parseQueue, run as queueTool } from './queue-tool.mjs';
-import { createHarness, doneImpl } from '../test/runner-harness.mjs';
+import { compile, createHarness, doneImpl } from '../test/runner-harness.mjs';
 
 const SAMPLE_DIR = fileURLToPath(new URL('../test/fixtures/sample', import.meta.url));
 const SAMPLE = (await import(join(SAMPLE_DIR, '.claude/silkie.config.mjs'))).default;
@@ -333,7 +335,16 @@ describe('preflight', () => {
     assert.deepEqual(r.moved, []);
     assert.match(r.notes.join('\n'), /no remote: nothing fetched/);
     assert.equal(r.updates, null);
-    assert.equal(r.scriptPath, RUNNER);
+    // The launch's own copy of the runner, in the checkout's git folder, its arguments inside.
+    assert.equal(r.scriptPath, join(realpathSync(dir), '.git/silkie/queue-run.js'));
+    const written = readFileSync(r.scriptPath, 'utf8');
+    assert.ok(written.includes(`const LAUNCH_ARGS = ${JSON.stringify(r.args)};`));
+    assert.equal(
+      written.replace(/const LAUNCH_ARGS = .*;\n/, 'const LAUNCH_ARGS = null;\n'),
+      readFileSync(RUNNER, 'utf8'),
+      'nothing else differs from the engine runner',
+    );
+    assert.equal(git(dir, 'status', '--porcelain'), '', "out of git's sight");
     assert.deepEqual(
       { ...r.args, project: undefined },
       { mergeToTrunk: true, maxItems: 1, planSlot: false, project: undefined },
@@ -848,24 +859,76 @@ describe('preflight', () => {
     );
     const r = JSON.parse(cli.stdout);
     assert.equal(r.ok, true, cli.stdout);
-    assert.equal(r.args.maxItems, 1);
-    assert.equal(
-      r.args.commitTrailer,
-      "Co-Authored-By: O'Brien Bot <bot@example.com>\nSession: https://example.com/a b",
+    // What was passed, for the start note; the config stays in the script, unprinted.
+    assert.equal(r.args, undefined);
+    assert.deepEqual(r.passed, {
+      mergeToTrunk: true,
+      maxItems: 1,
+      planSlot: false,
+      commitTrailer:
+        "Co-Authored-By: O'Brien Bot <bot@example.com>\nSession: https://example.com/a b",
+    });
+    assert.doesNotMatch(cli.stdout, /"verifier"/);
+    assert.match(
+      readFileSync(r.scriptPath, 'utf8'),
+      /O'Brien Bot <bot@example\.com>\\nSession/,
     );
   });
 
-  it('the args it hands over launch the runner (stub agents, no tokens)', async () => {
+  it('a dry run writes no script, and says where the launch would', async () => {
+    const dir = makeRepo();
+    const r = await preflight(dir, { dryRun: true });
+    assert.equal(r.scriptPath, join(realpathSync(dir), '.git/silkie/queue-run.js'));
+    assert.equal(existsSync(r.scriptPath), false);
+  });
+
+  it('each launch writes its own arguments over the last', async () => {
+    const dir = makeRepo();
+    const first = await preflight(dir, { argsText: '1' });
+    const second = await preflight(dir, { argsText: '2 no-merge' });
+    assert.equal(second.scriptPath, first.scriptPath);
+    const written = readFileSync(second.scriptPath, 'utf8');
+    assert.match(written, /const LAUNCH_ARGS = \{"mergeToTrunk":false,"maxItems":2,/);
+  });
+
+  it('writes arguments no JSON-in-JavaScript trap can change', () => {
+    const args = {
+      project: { text: 'a $& $1 `tick` ${x} \u2028 \u2029 </script> \\ "q" é' },
+    };
+    const text = launchScript(
+      args,
+      'before\nconst LAUNCH_ARGS = null;\nreturn LAUNCH_ARGS;\n',
+    );
+    assert.doesNotMatch(text, /[\u2028\u2029]/);
+    const back = new Function(text.replace('before\n', ''))();
+    assert.deepEqual(back, args);
+    assert.throws(
+      () => launchScript(args, 'no such line'),
+      /no single "const LAUNCH_ARGS = null;"/,
+    );
+    assert.throws(
+      () => launchScript(args, 'const LAUNCH_ARGS = null;\nconst LAUNCH_ARGS = null;'),
+      /no single/,
+    );
+  });
+
+  it('the script it writes launches the runner with no args given (stub agents, no tokens)', async () => {
     const dir = makeRepo();
     const r = await preflight(dir, { argsText: '1' });
     assert.equal(r.ok, true, JSON.stringify(r));
     const { makeWorld, runWith } = createHarness({
       project: r.args.project,
       queue: readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8'),
+      run: compile(readFileSync(r.scriptPath, 'utf8')),
     });
     const world = makeWorld({ implement: { W01: [doneImpl('W01')] } });
-    const result = await runWith(world, r.args);
+    const { result } = await runWith(world, null);
     assert.equal(result.error, undefined, JSON.stringify(result));
+    assert.deepEqual(
+      world.events.filter((e) => e.startsWith('start:')),
+      ['start:W01'],
+      'maxItems came from the script',
+    );
     assert.ok(world.events.includes('probe:silkie:finding-verifier'));
     assert.ok(world.events.includes('setup'));
     assert.match(world.prompts.setup, new RegExp(`AUTO DIR: ${r.worktreeRoot}`));

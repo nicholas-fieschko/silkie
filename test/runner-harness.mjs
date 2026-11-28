@@ -24,16 +24,20 @@ export const source = readFileSync(SOURCE, 'utf8').replace(
   'const meta',
 );
 const AsyncFunction = (async () => {}).constructor;
-const script = new AsyncFunction(
-  'agent',
-  'parallel',
-  'pipeline',
-  'phase',
-  'log',
-  'args',
-  'budget',
-  source,
-);
+// The runner's text as the workflow runtime runs it. `text` may be a launch's own copy
+// (launch.mjs writeLaunchScript), whose arguments are in it.
+export const compile = (text) =>
+  new AsyncFunction(
+    'agent',
+    'parallel',
+    'pipeline',
+    'phase',
+    'log',
+    'args',
+    'budget',
+    text.replace('export const meta', 'const meta'),
+  );
+const script = compile(source);
 
 // The workflow runtime's semantics: parallel is a barrier whose failed thunks become null;
 // pipeline runs each item through every stage with no barrier, and a throwing stage drops the
@@ -86,7 +90,7 @@ export const doneImpl = (id) => ({
   commitMessage: `Do ${id}`,
 });
 
-export function createHarness({ project, queue }) {
+export function createHarness({ project, queue, run = script }) {
   function makeWorld(options = {}) {
     const world = {
       text: queue,
@@ -186,10 +190,20 @@ export function createHarness({ project, queue }) {
         world.dies[label]--;
         return null;
       }
+      // The tool refusing a spec the agent changed in copying it (world.miscopies: label → times).
+      if (world.miscopies && world.miscopies[label] > 0) {
+        world.miscopies[label]--;
+        return {
+          ok: false,
+          specMismatch: true,
+          problem: 'spec-mismatch: the spec arrived as 12812 characters',
+        };
+      }
       switch (kind) {
         case 'preflight':
           return { ok: true, uncommittedPlanFiles: world.planEdits || [] };
         case 'probe':
+          if (id === 'relay') return { relayed: world.relayed ?? '' };
           if (id !== 'tool-runner') return 'ok';
           return 'toolProbe' in world
             ? world.toolProbe
@@ -375,17 +389,20 @@ export function createHarness({ project, queue }) {
 
   async function runWith(world, args = {}) {
     const logs = [];
-    const result = await script(
+    const result = await run(
       (prompt, opts) => world.agent(prompt, opts),
       parallel,
       pipeline,
       () => {},
       (m) => logs.push(m),
-      {
-        commitTrailer: 'Co-Authored-By: Test <t@example.com>',
-        project,
-        ...args,
-      },
+      // `null`: the launch's own copy of the runner holds its arguments, and takes none.
+      args === null
+        ? undefined
+        : {
+            commitTrailer: 'Co-Authored-By: Test <t@example.com>',
+            project,
+            ...args,
+          },
       { total: null, spent: () => 0, remaining: () => Infinity },
     );
     return {

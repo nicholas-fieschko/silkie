@@ -20,9 +20,18 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
 import { P2P } from '../test/p2p-config.mjs';
-import { blockHash, parseArgs, TRUNK } from './queue-tool.mjs';
+import { blockHash, parseArgs, specHash, TRUNK } from './queue-tool.mjs';
 
-import { at, createHarness, doneImpl, list, source } from '../test/runner-harness.mjs';
+import {
+  at,
+  compile,
+  createHarness,
+  doneImpl,
+  list,
+  parallel,
+  pipeline,
+  source,
+} from '../test/runner-harness.mjs';
 
 // The runner sees P2P's real checkout as its root, as `/run` in P2P would pass it.
 const P2P_PROJECT = {
@@ -2329,7 +2338,11 @@ describe('the run’s arguments', () => {
     planSlot: true,
   };
   const read = [
-    ...new Set([...source.matchAll(/\bargs\.(\w+)/g)].map((m) => m[1])),
+    ...new Set(
+      [...source.matchAll(/\bARGS\.(\w+)/g)]
+        .map((m) => m[1])
+        .filter((k) => k !== 'length'),
+    ),
   ].sort();
 
   for (const [why, args, unknown] of [
@@ -2360,5 +2373,168 @@ describe('the run’s arguments', () => {
 
     const refused = await runWith(makeWorld(), { nope: true });
     assert.deepEqual([...refused.result.known].sort(), read);
+  });
+
+  it('refuses arguments that arrive as one string, saying how to launch again', async () => {
+    const world = makeWorld();
+    const logs = [];
+    const result = await compile(source)(
+      (prompt, opts) => world.agent(prompt, opts),
+      parallel,
+      pipeline,
+      () => {},
+      (m) => logs.push(m),
+      JSON.stringify({ maxItems: 1, project: P2P_PROJECT }),
+      { total: null, spent: () => 0, remaining: () => Infinity },
+    );
+    assert.equal(result.error, 'args-as-string');
+    assert.deepEqual(world.events, []);
+    assert.match(
+      logs.join('\n'),
+      /arrived as one string[^]*scriptPath the preflight prints and no `args`/,
+    );
+  });
+});
+
+describe('the launching message, relayed to every agent', () => {
+  for (const relayed of [
+    '',
+    '<command-message>silkie:silk</command-message>\n<command-name>/silkie:silk</command-name>',
+    '<command-message>silkie:run</command-message> <command-name>/silkie:run</command-name> <command-args>1 no-merge</command-args>',
+    '/silk 2',
+    '  /silkie:run plan 0',
+  ]) {
+    it(`starts when it is ${relayed ? `a run command: ${JSON.stringify(relayed.slice(0, 40))}` : 'nothing'}`, async () => {
+      const world = makeWorld({ relayed });
+      const { result } = await runWith(world, ONE);
+      assert.equal(result.error, undefined);
+      assert.ok(world.events.includes('wrap-up'));
+    });
+  }
+
+  for (const relayed of [
+    'yes',
+    '<command-message>silkie:plan</command-message> <command-name>/silkie:plan</command-name> <command-args>W11c</command-args>',
+    "i'd like to also run the brainstorm on the inbox",
+    'Logged in to dev aws; you can move forward on running with deploy',
+    'please do not /silk yet',
+  ]) {
+    it(`starts nothing when it is ${JSON.stringify(relayed.slice(0, 40))}`, async () => {
+      const world = makeWorld({ relayed });
+      const { result, logs } = await runWith(world, ONE);
+      assert.equal(result.error, 'relayed-request');
+      assert.equal(result.relayed, relayed);
+      assert.match(result.ask, /type \/silkie:run/);
+      assert.ok(logs.some((l) => l.includes(relayed.slice(0, 30))));
+      // Its marker goes, and nothing touched the queue or a worktree.
+      assert.deepEqual(world.events, ['probe:tool-runner', 'probe:relay', 'run-end']);
+    });
+  }
+
+  it('starts when the probe dies: nothing says a message was relayed', async () => {
+    const world = makeWorld({ dies: { 'probe:relay': 1 } });
+    const { result } = await runWith(world, ONE);
+    assert.equal(result.error, undefined);
+  });
+
+  it('asks the small agent only to report, on the tool model', async () => {
+    const world = makeWorld();
+    await runWith(world, ONE);
+    assert.match(world.prompts['probe:relay'], /\[Workflow harness — user request\]/);
+    assert.equal(world.opts['probe:relay'].model, 'haiku');
+    assert.deepEqual(world.opts['probe:relay'].schema.required, ['relayed']);
+  });
+});
+
+describe('a spec changed as an agent copied it', () => {
+  it('goes to the tool with its length and hash', async () => {
+    // Text past ASCII, so the runner's own sum is held to the tool's on every kind of unit.
+    const world = makeWorld({
+      implement: {
+        A01: { ...doneImpl('A01'), summary: 'did A01: é “quoted” 🙂 \u2028' },
+      },
+    });
+    await runWith(world, ONE);
+    const prompt = world.prompts['land:A01'];
+    const json = /<<'QUEUE_SPEC'\n(.*)\nQUEUE_SPEC/s.exec(prompt)[1];
+    assert.ok(
+      prompt.includes(
+        `--spec-len ${json.length} --spec-hash ${specHash(json)} <<'QUEUE_SPEC'`,
+      ),
+      prompt.slice(0, 600),
+    );
+    // A command with no spec carries neither.
+    assert.doesNotMatch(world.prompts['pick:1'], /--spec-/);
+  });
+
+  const draft = {
+    outcome: 'planned',
+    plan: 'this entry (planned by the plan slot)',
+    dependsOn: '—',
+    scope: 'a planned scope.',
+    decideAlone: 'naming.',
+    doneWhen: 'verify green.',
+    decisions: [],
+    questions: [],
+    why: 'a summary',
+  };
+  for (const [label, options, id, status] of [
+    ['land:A01', {}, 'A01', 'done'],
+    [
+      'park:A01',
+      {
+        implement: {
+          A01: {
+            ...doneImpl('A01'),
+            status: 'blocked',
+            questions: [{ question: 'q?', unblocks: 'u', proposal: 'p' }],
+          },
+        },
+      },
+      'A01',
+      'blocked',
+    ],
+    [
+      'record-plan:A04',
+      {
+        text: QUEUE.replace(
+          '### A04 · Four\n- Status: ready',
+          '### A04 · Four\n- Status: needs-plan',
+        ),
+        plans: { A04: [draft] },
+        checks: { A04: [{ pass: true, gaps: [] }] },
+      },
+      'A04',
+      'planned',
+    ],
+  ]) {
+    it(`is sent once more, on the steps model: ${label}`, async () => {
+      const world = makeWorld({ ...options, miscopies: { [label]: 1 } });
+      const { logs, queue } = await runWith(world, ONE);
+      assert.ok(world.events.includes(`${label}:retry`), world.events.join(' '));
+      assert.equal(world.opts[`${label}:retry`].model, 'sonnet');
+      assert.equal(world.prompts[`${label}:retry`], world.prompts[label]);
+      assert.ok(
+        logs.some((l) => l.startsWith(`${label}: its spec was changed in copying`)),
+        logs.join('\n'),
+      );
+      assert.equal(world.opts[label].schema.properties.specMismatch.type, 'boolean');
+      assert.equal(queue[id].status, status, 'the second copy was written');
+    });
+  }
+
+  it('is not sent a third time', async () => {
+    const world = makeWorld({ miscopies: { 'land:A01': 2 } });
+    await runWith(world, ONE);
+    assert.equal(world.events.filter((e) => e.startsWith('land:A01')).length, 2);
+  });
+
+  it('a tool failure of another kind is not retried', async () => {
+    const world = makeWorld({
+      land: { A01: [{ landed: false, problem: 'verify is red' }] },
+    });
+    await runWith(world, ONE);
+    assert.ok(world.events.includes('land:A01'));
+    assert.ok(!world.events.includes('land:A01:retry'), world.events.join(' '));
   });
 });

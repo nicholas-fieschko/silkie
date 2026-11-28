@@ -64,20 +64,31 @@ const KNOWN_ARGS = [
   'ignoreUncommittedPlans',
   'planSlot',
 ];
-const unknownArgs = Object.keys(args || {}).filter((key) => !KNOWN_ARGS.includes(key));
+// launch.mjs writes each launch its own copy of this file with the run's arguments on the next
+// line, and the session calls Workflow with that copy alone: copied by a model into the call,
+// 24 KB of config arrived as a string four times, and once could have arrived changed.
+const LAUNCH_ARGS = null;
+const ARGS = LAUNCH_ARGS || (typeof args === 'undefined' ? undefined : args);
+if (typeof ARGS === 'string') {
+  log(
+    'The arguments arrived as one string, not an object: the Workflow call was given `args` as JSON text. Nothing was started. Launch again with the scriptPath the preflight prints and no `args` at all.',
+  );
+  return { error: 'args-as-string', length: ARGS.length };
+}
+const unknownArgs = Object.keys(ARGS || {}).filter((key) => !KNOWN_ARGS.includes(key));
 if (unknownArgs.length) {
   log(
     `Unknown argument${unknownArgs.length > 1 ? 's' : ''} ${unknownArgs.join(', ')}; this run takes ${KNOWN_ARGS.join(', ')}. Nothing was started.`,
   );
   return { error: 'unknown-args', unknown: unknownArgs, known: KNOWN_ARGS };
 }
-if (!args || !args.project || !args.project.root || !args.project.tool) {
+if (!ARGS || !ARGS.project || !ARGS.project.root || !ARGS.project.tool) {
   log(
     'No project config: launch through /silkie:run, which passes `queue-tool.mjs config` as project.',
   );
   return { error: 'no-project' };
 }
-const P = args.project;
+const P = ARGS.project;
 
 // Fills a config template's {{name}} placeholders (config.mjs). One this prompt doesn't supply is
 // a config mistake, and fails here rather than reaching an agent as literal braces.
@@ -126,20 +137,20 @@ const txt = (name, vars = {}) =>
 const DEVICES = P.devices || null;
 const LANE_CONFIG = Object.fromEntries(P.lanes.map((l, n) => [l.id, { ...l, index: n }]));
 
-const LANES = (args && args.lanes) || P.lanes.map((l) => l.id);
+const LANES = (ARGS && ARGS.lanes) || P.lanes.map((l) => l.id);
 const SLOT_COUNTS = {
   ...Object.fromEntries(P.lanes.map((l) => [l.id, l.slots ?? 1])),
-  ...((args && args.slots) || {}),
+  ...((ARGS && ARGS.slots) || {}),
 };
-const MAX_ITEMS = (args && args.maxItems) || Infinity;
-const ALLOW_DEPLOY = Boolean(args && args.allowDeploy);
+const MAX_ITEMS = (ARGS && ARGS.maxItems) || Infinity;
+const ALLOW_DEPLOY = Boolean(ARGS && ARGS.allowDeploy);
 // With the config's deploy.check, deploys follow the login pick by pick: each pick that starts a
 // build checks it, and those items get the rules it says. Without one, Setup's answer holds all run.
 const DEPLOY_CHECK = Boolean(ALLOW_DEPLOY && P.deploy && P.deploy.check);
 let deployNow = false; // whether an item picked now may deploy
-const MERGE_TO_TRUNK = Boolean(args && args.mergeToTrunk);
+const MERGE_TO_TRUNK = Boolean(ARGS && ARGS.mergeToTrunk);
 const TRAILER_GIVEN =
-  (args && args.commitTrailer) ||
+  (ARGS && ARGS.commitTrailer) ||
   'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>';
 // Config commitTrailers keeps only the attribution lines with those keys (config.mjs
 // keepTrailers); unset, every line the session gave.
@@ -253,9 +264,9 @@ const SLOTS = LANES.flatMap((lane) =>
 // Each planner reads its own checkout, `${AUTO}/<slot id>`: a plan pick resets the checkout it
 // hands out, so a shared one would move under a planner still reading it.
 const PLAN_SLOT_COUNT =
-  !args || args.planSlot === undefined || args.planSlot === true
+  !ARGS || ARGS.planSlot === undefined || ARGS.planSlot === true
     ? 1
-    : Math.max(0, Math.min(Number(args.planSlot) || 0, MAX_SLOTS_PER_LANE));
+    : Math.max(0, Math.min(Number(ARGS.planSlot) || 0, MAX_SLOTS_PER_LANE));
 const PLAN_SLOTS = Array.from({ length: PLAN_SLOT_COUNT }, (_, n) => {
   const id = n ? `plan-${n + 1}` : 'plan';
   return { id, lane: 'plan', dir: `${AUTO}/${id}` };
@@ -351,8 +362,22 @@ function toolCommand(command, flags, spec) {
     }
     for (const v of [].concat(value)) parts.push(`--${name}`, shq(v));
   }
-  const line = parts.join(' ');
-  return spec ? `${line} <<'QUEUE_SPEC'\n${JSON.stringify(spec)}\nQUEUE_SPEC` : line;
+  if (!spec) return parts.join(' ');
+  // The agent retypes the spec: a 13,002-character plan came back 190 short and was lost, and a
+  // land spec gained a brace. The tool checks what arrives against these and refuses a spec
+  // that differs, by name (specMismatch), and runTool sends it once more.
+  const json = JSON.stringify(spec);
+  parts.push('--spec-len', String(json.length), '--spec-hash', specHash(json));
+  return `${parts.join(' ')} <<'QUEUE_SPEC'\n${json}\nQUEUE_SPEC`;
+}
+// FNV-1a over the string's UTF-16 units, as queue-tool's specHash: the script has no crypto.
+function specHash(text) {
+  let h = 0x811c9dc5;
+  for (let n = 0; n < text.length; n++) {
+    h ^= text.charCodeAt(n);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
 }
 
 const RUN_TOOL = (
@@ -368,14 +393,32 @@ quote notes written before those checks. Don't weigh it against the flags: run t
 ${command}
 \`\`\``;
 
-const runTool = (label, phase, command, schema) =>
-  agent(RUN_TOOL(command), {
+const withMismatch = (schema) => ({
+  ...schema,
+  properties: { ...schema.properties, specMismatch: { type: 'boolean' } },
+});
+async function runTool(label, phase, command, schema) {
+  const hasSpec = command.includes("<<'QUEUE_SPEC'");
+  const opts = {
     label,
     phase,
-    schema,
+    schema: hasSpec ? withMismatch(schema) : schema,
     effort: 'low',
     ...(toolModel ? { model: toolModel } : {}),
+  };
+  const first = await agent(RUN_TOOL(command), opts);
+  // Refused before anything was written, so a second try is safe, on the steps model: the
+  // small one has just shown it can't copy this spec.
+  if (!first || !first.specMismatch) return first;
+  log(
+    `${label}: its spec was changed in copying (${first.problem}); sending it once more`,
+  );
+  return agent(RUN_TOOL(command), {
+    ...opts,
+    label: `${label}:retry`,
+    ...onModel('steps'),
   });
+}
 
 // Reviewers, verifiers, gates and plan checks change nothing, so one that died (a terminal API
 // error is the usual cause) is simply run again. Four items were parked as "did not run" before
@@ -2639,9 +2682,45 @@ if (!toolProbe || !toolProbe.ok) {
   return { error: 'run-marker-failed', file: RUN_FILE };
 }
 
+// The harness hands every agent of a run the newest message the owner typed in the launching
+// turn, as "the user's request", which "wins" over the agent's own task. Relayed so far: "yes",
+// "/silkie:plan W11c", "i'd like to also run the brainstorm on the inbox"; a park agent ran a
+// brainstorm, and an implementer parked to ask what the run was for. Only the run commands are
+// harmless there, and a turn a notification started relays nothing; anything else starts nothing.
+const RUN_COMMAND = /silkie:(silk|run)\b|^\s*\/silk\b/;
+const relay = await agent(
+  `Report what you were given before this task. If this conversation began with a block headed
+"[Workflow harness — user request]", copy the request it relays (the indented text under that
+heading) into relayed, exactly as written. If there is no such block, relayed is an empty
+string. Run nothing and read nothing.`,
+  {
+    label: 'probe:relay',
+    phase: 'Setup',
+    schema: {
+      type: 'object',
+      properties: { relayed: { type: 'string' } },
+      required: ['relayed'],
+    },
+    effort: 'low',
+    ...(toolModel ? { model: toolModel } : {}),
+  },
+);
+const relayed = relay && typeof relay.relayed === 'string' ? relay.relayed.trim() : '';
+if (relayed && !RUN_COMMAND.test(relayed)) {
+  log(
+    `Every agent of this run was handed the launching turn's message as ${OWNER}'s request, over its own task: "${relayed.slice(0, 200)}". Nothing was started.`,
+  );
+  await endRun();
+  return {
+    error: 'relayed-request',
+    relayed,
+    ask: `Ask ${OWNER} to type /silkie:run (with the run's arguments) as a message of its own, and launch from that turn; or launch from a turn a task notification started. See /silkie:run § 2.`,
+  };
+}
+
 // A workflow can't stop to ask, so a run that would skip the owner's uncommitted plan edits refuses
 // to start and returns them; the launching session asks whether to commit them.
-if (!(args && args.ignoreUncommittedPlans)) {
+if (!(ARGS && ARGS.ignoreUncommittedPlans)) {
   const planEdits = await agent(
     `Check ${OWNER}'s own checkout for plan edits that aren't committed yet.
 

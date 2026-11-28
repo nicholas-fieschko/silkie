@@ -449,9 +449,13 @@ owner or anyone else. If an item was approved without a review, because the owne
 step for it, say so: it's the one thing they should know they skipped. Then one line for the
 `needs-plan` items not picked, by group, so the owner knows what is still parked, and the
 commits made (short sha and subject) with anything left uncommitted and why. When `ready` items
-are waiting and no run is going, offer to start one (AskUserQuestion: **Start the run**,
-recommended, or **Not now**). On yes, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` §§ 1
-to 3 with no arguments (its preflight, the background `Workflow` launch, `mark` right after it,
+are waiting and no run is going, a run can start, but only from a turn that may launch one
+(`${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` § 2: the turn's own message would reach every agent
+of the run as the owner's request, and this turn's is `/silkie:plan` or an answer). So close
+with the line **Start the run**: "N items are ready: type `/silk` to start a run and keep
+planning beside it", and stop. When the turn does qualify (it began with a task notification
+or a Monitor event and the owner has typed nothing since), follow run §§ 1 to 3 with no
+arguments instead (its preflight, the background `Workflow` launch, `mark` right after it,
 and the start note),
 then keep § 1b's watch until the run ends. A run going, § 1b's watch keeps this session open
 past this close.

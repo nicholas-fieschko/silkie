@@ -374,3 +374,28 @@ run-start`, which is also the tool-runner probe, so no agent was added), wrap-up
 - Left open: a marker with no folder (a session that skipped `mark`) whose run dies keeps a
   watch going until the owner says so; `--seen` with no ids is refused, so the first watch of a
   session with nothing seen must leave the flag out.
+
+## 2026-11-28: launch robustness
+
+- **The relayed message.** The Workflow harness hands every agent of a run the newest message
+  the owner typed in the launching turn as "the user's request", which "wins" over the agent's
+  task; no supported switch turns it off (asked of a claude-code-guide agent; read from 60 real
+  runs: the relay is fixed for the run, an AskUserQuestion answer doesn't count, and a turn a
+  task notification started relays nothing). Owner, 2026-11-28: launch only from a turn whose
+  message is `/silk` or `/silkie:run`, or that a notification started (run § 2); otherwise ask
+  the owner to type the command. The run checks it: `probe:relay`, one small agent after the
+  marker is written, reports what it was relayed, and anything but a run command ends the run
+  with `relayed-request`, nothing started. Plan § 6 no longer offers to start a run from its
+  own turn; it says to type `/silk`.
+- **No hand-copied args** (owner, 2026-11-28). The failure "array length … exceeds the maximum
+  … across the workflow VM boundary" is the harness refusing `args` that arrived as a string
+  (a model's copy with a stray brace), before the script starts, so the runner could not have
+  refused it. The preflight now writes `<git dir>/silkie/queue-run.js`, the runner with
+  `const LAUNCH_ARGS = …` filled in, and the session passes that `scriptPath` alone (tried
+  first with a one-agent workflow: 30 KB embedded, read intact). The CLI prints `passed` (the
+  arguments without the config) in place of `args`. A string still reaching the runner is
+  refused as `args-as-string`.
+- **Specs.** `toolCommand` adds `--spec-len` and `--spec-hash` (32-bit FNV-1a; the script has
+  no crypto) to every command with a spec; `apply`, `park` and `land` refuse one that differs
+  before parsing it (`specMismatch`, "spec-mismatch: …"), and `runTool` sends it once more, on
+  the steps model.

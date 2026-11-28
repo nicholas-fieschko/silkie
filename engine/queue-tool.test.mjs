@@ -36,6 +36,7 @@ import {
   removeField,
   setField,
   run,
+  specHash,
   VERIFIED_PLAN_DIRS,
   VERIFIED_PLAN_FILES,
 } from './queue-tool.mjs';
@@ -2104,6 +2105,105 @@ describe('the plan slot at a pick', () => {
       readFileSync(join(r.integration, QUEUE_REL), 'utf8'),
       /- A04: plan ready for review/,
     );
+  });
+
+  // The runner's flags over the spec it sent, and the spec as an agent retyped it.
+  const applyAs = (r, sent, arrived, flags = {}) =>
+    run(
+      [
+        'apply',
+        '--repo',
+        r.integration,
+        '--spec-len',
+        String(sent.length),
+        '--spec-hash',
+        specHash(sent),
+        ...Object.entries(flags).flat(),
+      ],
+      () => arrived,
+    );
+  const plannedSpec = (r) => {
+    needsPlan(r);
+    const { assignments } = pick(r, { slots: 'app', 'plan-slots': 'plan', max: 0 });
+    return JSON.stringify(planned(assignments[0].blockHash));
+  };
+
+  it('writes a spec that arrives as the runner sent it, the heredoc’s newline aside', () => {
+    const r = makeRepo();
+    const sent = plannedSpec(r);
+    const out = applyAs(r, sent, `${sent}\n`);
+    assert.equal(out.ok, true, out.problem);
+    assert.equal(out.specMismatch, undefined);
+    assert.equal(r.queueAt(r.integration).A04.status, 'planned');
+  });
+
+  for (const [why, change, said] of [
+    [
+      'shorter, with words dropped',
+      (t) => t.slice(0, 40) + t.slice(60),
+      /arrived as \d+ characters/,
+    ],
+    [
+      'with a brace added, which would not even parse',
+      (t) => `${t}}`,
+      /arrived as \d+ characters/,
+    ],
+    [
+      'the same length with one character changed',
+      (t) => t.replace('planned', 'plannes'),
+      /it was changed in copying/,
+    ],
+  ]) {
+    it(`refuses by name a spec that arrives ${why}, and writes nothing`, () => {
+      const r = makeRepo();
+      const sent = plannedSpec(r);
+      const arrived = change(sent);
+      assert.notEqual(arrived, sent);
+      const head = r.g(r.integration, 'rev-parse', 'HEAD');
+      const out = applyAs(r, sent, arrived);
+      assert.equal(out.ok, false);
+      assert.equal(out.specMismatch, true);
+      assert.match(out.problem, /^spec-mismatch: /);
+      assert.match(out.problem, said);
+      assert.match(out.problem, new RegExp(`the runner sent ${sent.length} `));
+      assert.equal(r.g(r.integration, 'rev-parse', 'HEAD'), head);
+      assert.equal(r.queueAt(r.integration).A04.status, 'needs-plan');
+    });
+  }
+
+  it('checks the length and the hash each on its own', () => {
+    const r = makeRepo();
+    const sent = plannedSpec(r);
+    const give = (len, hash) =>
+      run(
+        [
+          'apply',
+          '--repo',
+          r.integration,
+          '--spec-len',
+          String(len),
+          '--spec-hash',
+          hash,
+        ],
+        () => sent,
+      );
+    assert.equal(give(sent.length + 1, specHash(sent)).specMismatch, true);
+    assert.equal(give(sent.length, '00000000').specMismatch, true);
+    assert.equal(give(sent.length, specHash(sent)).ok, true);
+  });
+
+  it('another failure is not a spec mismatch', () => {
+    const r = makeRepo();
+    const out = run(['apply', '--repo', r.integration], () => '{ not json');
+    assert.equal(out.ok, false);
+    assert.equal(out.specMismatch, undefined);
+  });
+
+  it('hashes as the runner does: 32-bit FNV-1a over UTF-16 units', () => {
+    assert.equal(specHash(''), '811c9dc5');
+    assert.equal(specHash('a'), 'e40c292c');
+    assert.equal(specHash('foobar'), 'bf9cf968');
+    assert.notEqual(specHash('é “x”'), specHash('e "x"'));
   });
 
   it('creates the plan slot’s own checkout at auto/integration, and clears what a planner left in it', () => {

@@ -30,8 +30,9 @@ folder with `.claude/silkie.config.mjs`, or `--project <dir>`) has an item in pr
 `npm run verify` fails. Sessions pick a release up at their next start or `/reload-plugins`.
 `~/.claude/plugins/cache/silkie/` is not what loads: a local-directory marketplace loads in place.
 
-The runner is a Workflow script inside the plugin, outside the project's folder: if the
-Workflow tool refuses it, allow the plugin's folder once with `/add-dir` or a Read allow rule.
+Each launch runs its own copy of the runner, written by the preflight to
+`<project>/.git/silkie/queue-run.js` with the run's arguments inside it, so the session passes
+the Workflow tool that path and nothing else.
 
 ## Skills
 
@@ -52,7 +53,7 @@ run in a project is best `/silkie:run 1`, one item.
 
 | Path                      | What                                                                     |
 | ------------------------- | ------------------------------------------------------------------------ |
-| `engine/queue-run.js`     | The Workflow script. It reads no file: everything comes in `args`        |
+| `engine/queue-run.js`     | The Workflow script. It reads no file: a launch's copy holds its args    |
 | `engine/queue-tool.mjs`   | The queue's parser, scheduler and git bookkeeping, one JSON per command  |
 | `engine/config.mjs`       | Loads, checks and fills in a project's config                            |
 | `engine/launch.mjs`       | `/silkie:run`'s preflight, the run marker's liveness, plan's watch, stop |
@@ -66,8 +67,8 @@ run in a project is best `/silkie:run 1`, one item.
 ## A project's config
 
 `.claude/silkie.config.mjs`, a default export. `node engine/queue-tool.mjs config --repo .`
-prints it resolved, with `tool` set to that queue-tool's path; the launching skill passes that
-JSON to the runner as `args.project`. The smallest that works:
+prints it resolved, with `tool` set to that queue-tool's path; the preflight writes that
+JSON into the launch's copy of the runner as its `project` argument. The smallest that works:
 
 ```js
 export default {

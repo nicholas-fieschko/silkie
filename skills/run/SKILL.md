@@ -5,7 +5,7 @@ argument-hint: '[max items] [lane] [no-merge] [no-deploy] [plan 0-3] [updates 15
 disable-model-invocation: true
 ---
 
-Launch the queue run. This message is the whole request.
+Launch the queue run. This message is the whole request, and § 2 says why that matters.
 
 Arguments: $ARGUMENTS
 
@@ -66,21 +66,34 @@ pass them on in the closing lines.
 
 ## 2. Launch
 
-On `"ok": true`, call `Workflow` with:
+**First, whether this turn may launch.** The harness hands every agent of a run the newest
+message the owner typed in the launching turn, as "the user's request", and tells the agent it
+wins over its own task. A "yes", a remark or `/silkie:plan W11c` relayed that way has made a park
+agent run a brainstorm and an implementer stop to ask what the run was for. So call `Workflow`
+only when one of these holds:
 
-- `scriptPath`: the JSON's `scriptPath`, the plugin's `engine/queue-run.js`. By path: the
-  runner is kept out of `workflows/` so it is no command of its own.
-- `args`: the JSON's `args`, copied exactly (`project` is the resolved config: the run reads no
-  file, so everything it knows of this project comes in there; `commitTrailer` is the
-  attribution lines the `trailer:` lines gave, as the config lets commits carry them).
+- this turn began with the owner's `/silk` or `/silkie:run` (with or without arguments), and
+  they have typed nothing since; or
+- this turn began with a task notification or a Monitor event (a run's completion notice, a
+  watch line), and the owner has typed nothing since: nothing is relayed then.
 
-Nothing else goes in `args`: the run refuses a key it doesn't read, and `updates` is this
-skill's, not the run's. Make the call from this message alone; the harness passes the
-launching message to every agent of the run as the user's voice.
+An AskUserQuestion answer is not a typed message and changes neither. In any other turn (one
+that began with an answer typed in chat, with another command, or in which the owner typed
+something while you worked) do not launch: say in one line that a run can only start from its
+own command, ask the owner to type `/silkie:run` with the arguments, and stop. The run checks
+this itself: it ends at once with `relayed-request`, having started nothing, and the same ask
+applies.
 
-If the Workflow tool refuses the script because it lies outside the project, don't change any
-setting: tell the owner to allow it once with `/add-dir "${CLAUDE_PLUGIN_ROOT}"` (or a Read allow
-rule for that folder) and run `/silkie:run` again.
+On `"ok": true`, in a turn that may launch, call `Workflow` with `scriptPath` set to the JSON's
+`scriptPath` and **nothing else: no `args`**. That file is this launch's own copy of the
+runner, written by the preflight under the checkout's git folder with the run's arguments
+inside it (the resolved config, what the arguments above asked for, the attribution lines), so
+nothing is copied by hand. The JSON's `passed` says what went in, for § 3. A second preflight
+writes the file again: launch the path the latest one printed.
+
+If the run ends at once with `args-as-string` or a "workflow VM boundary" error, the call was
+given `args`: call again with the `scriptPath` alone. If the Workflow tool refuses the script's
+path, don't change any setting: report the refusal and the path, and stop.
 
 Right after the call returns, record the run in its marker, with the `Run ID` (`wf_…`) and
 `Transcript dir` from the call's result, as real values:
@@ -100,7 +113,7 @@ Do not poll the run; its completion notice arrives on its own.
 ## 3. Tell the owner
 
 After the call returns, two or three lines: how many items were ready per lane (`ready`), what
-was passed (item limit, lanes, planners, merge at wrap-up, deploys), whether the preflight moved
+was passed (`passed`: item limit, lanes, planners, merge at wrap-up, deploys), whether the preflight moved
 the trunk (`moved`; the owner pushes it, if it has a remote), and that `/silkie:stop` winds the
 run down cleanly. With `resumedDeadRun` in the JSON, one more line: this run resumes its `items`,
 left in progress by run `runId` (or "an earlier run"), and `why` (the `resumed-dead-run` note
