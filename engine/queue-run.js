@@ -103,6 +103,8 @@ const AUTO = P.worktreeRoot;
 const INTEGRATION = `${AUTO}/integration`;
 const QUEUE_REL = P.queue;
 const QUEUE = `${INTEGRATION}/${QUEUE_REL}`;
+// Landed entries leave the queue for a monthly archive file between runs (queue-tool archive).
+const ARCHIVED = `An entry with an Archived line is a landed item's stub: its whole entry is in the file that line names, a path from the repository's root.`;
 // The tool is the one `config` came from: a run uses one version of the engine.
 const TOOL = P.tool;
 const STOP_FILE = `${AUTO}/STOP`; // `/silkie:stop` writes it
@@ -974,6 +976,7 @@ around it as needed. The reviewers already covered the rest of the change.`
   return `${WORKTREE_RULES(slot, setup)}
 
 QUEUE ITEM: ${item.id} · ${item.title} (full entry in ${QUEUE})
+${ARCHIVED}
 
 ${what}
 Read the item's plan section so you judge against what was asked, not your own preferences.
@@ -1215,7 +1218,7 @@ ${WORKTREE_RULES(slot, setup)}
 QUEUE ITEM: ${item.id} · ${item.title}
 Read its full entry in ${QUEUE}: Plan, Scope, Done when, and any Answer ${OWNER} wrote. The runner
 owns QUEUE.md: it has already marked this item in progress, and records the outcome itself.
-Don't edit QUEUE.md in WORKTREE.
+Don't edit QUEUE.md in WORKTREE. ${ARCHIVED}
 ${round > 1 || item.resumed ? `\nThis is a CONTINUATION (round ${round}${item.resumed ? ', resumed from an earlier run' : ''}). WORKTREE may hold uncommitted work for this item: read the item's PROGRESS.md and continue from there. Do not start over.\n` : ''}${setupNotesFor(setup, item)}
 Step 0, first round only, if WORKTREE has no uncommitted changes:
 \`git -C ${slot.dir} merge --ff-only auto/integration\`, then install dependencies if the
@@ -2187,7 +2190,7 @@ plan after the run, before anything is built from it.
 QUEUE ITEM: ${item.id} · ${item.title} (${item.lane} lane)
 Read its entry in the queue, the file's "How this file works" section, and two or three items
 already planned as "this entry" for the shape. Then read what the entry points to: the item
-that proposed it, that item's PROGRESS.md, and the code.
+that proposed it, that item's PROGRESS.md, and the code. ${ARCHIVED}
 
 ${readOnlyRules(item.planDir || PLAN_DIR)}
 

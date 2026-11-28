@@ -224,6 +224,9 @@ const commitAll = (cwd, message) => {
   git(cwd, ...IDENTITY, 'commit', '-q', '-m', message);
 };
 
+// For a test of how the trunk moves: archiving would add a line of its own to `moved`.
+const NO_ARCHIVE = { archive: { afterDays: false } };
+
 // A repo made from the sample fixture, its worktree root inside the test's temp folder.
 function makeRepo({ queue = QUEUE, over = {} } = {}) {
   const dir = join(root, `repo-${++repoCount}`);
@@ -456,7 +459,7 @@ describe('preflight', () => {
   };
 
   it('asks about uncommitted plan edits before the fast-forward they would block', async () => {
-    const dir = makeRepo();
+    const dir = makeRepo({ over: NO_ARCHIVE });
     runLanded(dir);
     writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
     const head = git(dir, 'rev-parse', 'HEAD');
@@ -502,7 +505,7 @@ describe('preflight', () => {
   });
 
   it('still says nothing is ready after the trunk moved, with what moved', async () => {
-    const dir = makeRepo();
+    const dir = makeRepo({ over: NO_ARCHIVE });
     runLanded(dir, (q) => q.replaceAll('Status: ready', 'Status: done'));
     const r = await preflight(dir);
     assert.equal(r.stop, 'nothing-ready');
@@ -590,6 +593,56 @@ describe('preflight', () => {
     assert.ok(world.events.includes('probe:silkie:finding-verifier'));
     assert.ok(world.events.includes('setup'));
     assert.match(world.prompts.setup, new RegExp(`AUTO DIR: ${r.worktreeRoot}`));
+  });
+});
+
+describe('preflight, archiving landed entries', () => {
+  const LANDED = QUEUE.replace(
+    '## Web lane\n',
+    '## Web lane\n\n### W00 · Landed by hand\n- Status: done (committed by hand)\n- Lane: web\n- Scope: old work.\n',
+  );
+
+  it('moves them out before counting, and says so', async () => {
+    const dir = makeRepo({ queue: LANDED });
+    const r = await preflight(dir, { trailers: ['Co-Authored-By: T <t@example.com>'] });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(
+      r.moved.join('\n'),
+      /^archived 1 landed entries to plan\/archive\/QUEUE-\d{4}-\d{2}\.md/m,
+    );
+    const queue = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+    assert.match(
+      queue,
+      /### W00 · Landed by hand\n- Status: done \(committed by hand\)\n- Lane: web\n- Archived: /,
+    );
+    assert.doesNotMatch(queue, /old work/);
+    assert.equal(git(dir, 'status', '--porcelain'), '');
+    assert.match(
+      git(dir, 'log', '-1', '--format=%B'),
+      /Co-Authored-By: T <t@example.com>/,
+    );
+  });
+
+  it('only says what it would move on a dry run', async () => {
+    const dir = makeRepo({ queue: LANDED });
+    const r = await preflight(dir, { dryRun: true });
+    assert.match(r.notes.join('\n'), /would archive 1 landed entries/);
+    assert.match(readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8'), /old work/);
+  });
+
+  it('leaves them over items in progress (--force), and when the config says never', async () => {
+    const forced = makeRepo({
+      queue: LANDED.replace('- Status: needs-plan', '- Status: in-progress (web)'),
+    });
+    const r = await preflight(forced, { force: true });
+    assert.deepEqual(
+      r.moved.filter((m) => m.startsWith('archived')),
+      [],
+    );
+    const never = makeRepo({ queue: LANDED, over: { archive: { afterDays: false } } });
+    const n = await preflight(never);
+    assert.equal(n.ok, true, JSON.stringify(n));
+    assert.match(readFileSync(join(never, 'plan/QUEUE.md'), 'utf8'), /old work/);
   });
 });
 

@@ -42,7 +42,9 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
 ## 1. One picture, then pick
 
 - Run `read` and parse its JSON. Read each item's entry in the queue file for what the JSON
-  leaves out (`planNote` only says a note exists; read its text).
+  leaves out (`planNote` only says a note exists; read its text). An entry with an `Archived:`
+  line is a landed item's stub: its whole entry is in the file that line names (each launch
+  archives landed entries; `queue-tool archive --dry-run` shows what would go).
 - **A run in progress?** If any item is `in-progress`, or `git log -1 --format=%cr
 auto/integration` is under an hour old with no wrap-up commit, a run is going: say so, and
   follow § 1b for the whole session.

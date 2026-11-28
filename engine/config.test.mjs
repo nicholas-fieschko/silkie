@@ -72,6 +72,31 @@ describe('the project config', () => {
     assert.equal(given.preMergeCheck, 'npm run check:paths');
   });
 
+  it('archives landed entries after three days beside the queue, unless told otherwise', () => {
+    assert.deepEqual(resolve().archive, { afterDays: 3, dir: 'plan/archive/' });
+    assert.deepEqual(resolve({ queue: 'QUEUE.md' }).archive.dir, 'archive/');
+    assert.deepEqual(resolve({ archive: { afterDays: false } }).archive.afterDays, false);
+    assert.deepEqual(resolve({ archive: { afterDays: 0, dir: 'old/' } }).archive, {
+      afterDays: 0,
+      dir: 'old/',
+    });
+    assert.throws(
+      () => resolve({ archive: { afterDays: -1 } }),
+      /archive.afterDays is a number/,
+    );
+    assert.throws(
+      () => resolve({ archive: { after: 3 } }),
+      /takes afterDays and dir, not after/,
+    );
+    for (const dir of ['old', '/abs/', '../out/']) {
+      assert.throws(
+        () => resolve({ archive: { dir } }),
+        /archive.dir is a folder in the repo/,
+        dir,
+      );
+    }
+  });
+
   it('keeps the attribution lines whose key commitTrailers lists, every line when unset', () => {
     const lines = ['Co-Authored-By: A <a@x.test>\nClaude-Session: https://x.test', ''];
     assert.deepEqual(keepTrailers(lines, ['co-authored-by']), [

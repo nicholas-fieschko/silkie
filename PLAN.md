@@ -443,6 +443,17 @@ reported, and the test fails on the old `git()`. Then `npm run verify` and a rel
 
 ## Archive landed items out of the queue file (owner, 2026-11-24)
 
+**Done** (2026-11-28), simpler than proposed below: `queue-tool archive` leaves a **stub** in the
+queue for each entry it moves (heading, the `Status` line as it was, `Lane`, `Archived: <file>`),
+so the parser, dependencies, `next-id`, the lints and For-owner lines read exactly as before and
+the engine needed no archive-reading code. No keep rule: on fan-platform keeping entries an open
+item's Plan or Scope names held back 47 of 61, and the stub already says where the entry went. The
+launch preflight archives at each launch (config `archive: { afterDays: 3, dir }`, `false` never),
+after the trunk has taken the run's work and only with nothing in progress, so the run's first
+merge of the trunk is one-sided; the command refuses otherwise. Measured by dry run on 2026-11-28:
+P2P 5.59 MB to 0.66 MB (430 of 443 landed entries), fan-platform 1.26 MB to 0.64 MB (39 of 61).
+Trimming fields at landing was dropped: with three-day archiving it would save little.
+
 **Why:** one project's queue reached 5.2 MB and 469 items, of which 4.79 MB is `done` and
 `done-partial` entries, against 0.32 MB for the 51 open ones. Every planning session and agent
 that reads the queue pays for the history, merges touch a huge file, and `git show` of it ran

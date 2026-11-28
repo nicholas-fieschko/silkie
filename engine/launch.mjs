@@ -38,6 +38,7 @@ import {
   lintQueue,
   loadHooks,
   parseQueue,
+  run as runTool,
   trunkGuards,
   unverifiedSince,
 } from './queue-tool.mjs';
@@ -494,6 +495,26 @@ export async function preflight(
       });
     }
     moved.push(`merged ${ref} into ${project.trunk}`);
+  }
+
+  // 5b. Landed entries out of the queue (queue-tool archive), now that the trunk holds the last
+  // run's work and nothing is in progress: the run's first merge of the trunk is then one-sided.
+  // Over items in progress (--force) it waits for a launch without them. A failure is a note:
+  // the queue is only bigger than it needs to be.
+  if (!live.length && project.archive.afterDays !== false) {
+    const archived = runTool([
+      'archive',
+      '--repo',
+      repo,
+      ...(dryRun ? ['--dry-run'] : []),
+      ...attribution.flatMap((t) => ['--trailer', t]),
+    ]);
+    if (!archived.ok) notes.push(`queue not archived: ${archived.problem}`);
+    else if (archived.moved.length) {
+      const what = `${archived.moved.length} landed entries to ${archived.file} (${project.queue} ${Math.round(archived.bytesBefore / 1024)} KB to ${Math.round(archived.bytesAfter / 1024)} KB)`;
+      if (dryRun) notes.push(`would archive ${what}`);
+      else moved.push(`archived ${what}`);
+    }
   }
 
   // 6. Something to start, counted on the trunk as it now stands: the run's own work and what

@@ -7,7 +7,7 @@
 // (`render` in queue-run.js), and one it doesn't know fails the run rather than reaching an agent.
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // The engine's own wording, for a project that doesn't give its own.
@@ -98,6 +98,7 @@ const TOP = {
   gitEnv: 'object', // environment for every git command the engine runs, and agents commit with
   redactPaths: 'boolean', // local paths out of agent text and out of what reaches the trunk
   preMergeCheck: 'string', // run in the integration worktree before the trunk fast-forwards
+  archive: 'object', // { afterDays, dir }: landed entries moved out of the queue at each launch
 };
 const GIT_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const TRAILER_KEY = /^[A-Za-z][\w-]*$/;
@@ -245,6 +246,7 @@ export function resolveConfig(raw, { root } = {}) {
   if (c.devices) checkDevices(c.devices);
   checkTemplates(c);
   checkIdentity(c);
+  c.archive = resolveArchive(c);
   return c;
 }
 
@@ -272,6 +274,35 @@ function checkIdentity(c) {
   if (c.preMergeCheck === '') {
     throw new Error('config preMergeCheck is a command; leave it out for none');
   }
+}
+
+// Landed entries three days old leave the queue at each launch, for a monthly file beside it
+// (queue-tool archive). `afterDays: false` keeps them; 0 archives each as soon as a launch sees it.
+export function resolveArchive(c) {
+  const a = {
+    afterDays: 3,
+    dir: `${dirname(c.queue) === '.' ? '' : `${dirname(c.queue)}/`}archive/`,
+    ...(c.archive || {}),
+  };
+  const unknown = Object.keys(a).filter((k) => !['afterDays', 'dir'].includes(k));
+  if (unknown.length)
+    throw new Error(`config archive takes afterDays and dir, not ${unknown.join(', ')}`);
+  if (!(a.afterDays === false || (Number.isFinite(a.afterDays) && a.afterDays >= 0))) {
+    throw new Error(
+      'config archive.afterDays is a number of days (0 or more), or false for never',
+    );
+  }
+  if (
+    typeof a.dir !== 'string' ||
+    !a.dir.endsWith('/') ||
+    isAbsolute(a.dir) ||
+    a.dir.startsWith('..')
+  ) {
+    throw new Error(
+      'config archive.dir is a folder in the repo, relative to its root, ending with "/"',
+    );
+  }
+  return a;
 }
 
 // The attribution lines a commit keeps: those whose key the config's commitTrailers lists, or

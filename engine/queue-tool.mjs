@@ -3,7 +3,7 @@
 // shell access, so each of these used to be a model reading or hand-editing a 1,600-line file
 // under the run's lock. An agent now runs one command and returns the JSON it prints.
 //
-//   node queue-tool.mjs <read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id> --repo <integration> …
+//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id> --repo <integration> …
 //
 // Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -22,7 +22,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { keepTrailers, loadConfig } from './config.mjs';
+import { keepTrailers, loadConfig, resolveArchive } from './config.mjs';
 
 const INTEGRATION_BRANCH = 'auto/integration';
 
@@ -55,6 +55,8 @@ let REDACT; // [[pattern, placeholder]], longest path first, or null
 let PRE_MERGE_CHECK; // a command, or null
 let VERIFY_FULL; // the config's verify.full template
 let DEPLOY_CHECK; // the config's deploy.check: { command, expect? }, or null
+let ARCHIVE_DIR; // where archive files go, from the repo root (ends with /)
+let ARCHIVE_AFTER_DAYS; // a landed entry this many days old is archived; false: never
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -86,6 +88,9 @@ export function configure(config, hooks = {}) {
   PRE_MERGE_CHECK = config.preMergeCheck || null;
   VERIFY_FULL = config.verify.full;
   DEPLOY_CHECK = (config.deploy && config.deploy.check) || null;
+  // A config resolved by config.mjs has archive filled in; a test's bare fixture may not.
+  ({ dir: ARCHIVE_DIR, afterDays: ARCHIVE_AFTER_DAYS } =
+    config.archive || resolveArchive(config));
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -631,6 +636,93 @@ export function applySpec(text, rawSpec, vars = {}, reserved = []) {
   );
   const ups = addFollowUps(text, id, spec.followUps || [], reserved);
   return { text: ups.text, added: ups.added };
+}
+
+// ============ ARCHIVING ============
+
+// A long-lived queue is mostly landed history (P2P, 2026-11-28: 5.6 MB, of which 5.2 MB was
+// done entries), and every planner, agent and merge paid for it. `archive` moves a landed entry
+// whole into a monthly file beside the queue and leaves a stub in its place: the heading, its
+// Status line as it was, its Lane, and where the entry went. So every reader of statuses
+// (dependencies, next-id, the lints, For-owner lines naming an id) works on the stub unchanged,
+// and an agent that wants the entry follows the Archived line.
+const LANDED_SHA = /^(?:done|done-partial)\s+([0-9a-f]{7,40})\b/;
+
+export const archiveFileFor = (now) =>
+  `${ARCHIVE_DIR}QUEUE-${new Date(now * 1000).toISOString().slice(0, 7)}.md`;
+
+const isStub = (raw) => 'Archived' in raw.fields;
+
+// Which landed entries to move: each landed at least afterDays ago. Nothing else keeps one in
+// place. An open item that names it ("follow A18's plan") finds the stub, which says where the
+// entry is; a rule keeping named entries held back 47 of fan-platform's 61 (2026-11-28), since
+// its plans cite landed work throughout. `landedAt(id, statusText)` is the unix time of the
+// item's landing commit, or null when its status names none (an old hand landing: archived).
+export function archivePlan(text, { now, afterDays, landedAt }) {
+  const raws = rawItems(text.split('\n'));
+  const items = parseQueue(text);
+  const move = [];
+  let young = 0;
+  raws.forEach((raw, n) => {
+    const item = items[n];
+    if (!UNBLOCKS.has(item.status) || isStub(raw)) return;
+    const at = landedAt(item.id, item.statusText);
+    if (at !== null && now - at < afterDays * 86400) young++;
+    else move.push(item.id);
+  });
+  return { move, young };
+}
+
+// Replaces each entry in `ids` with its stub; returns the new queue text and the entries, in file
+// order, each with its lane.
+export function stubEntries(text, ids, archivedIn) {
+  const lines = text.split('\n');
+  const raws = rawItems(lines);
+  const items = parseQueue(text);
+  const wanted = new Set(ids);
+  const entries = [];
+  for (let n = raws.length - 1; n >= 0; n--) {
+    const raw = raws[n];
+    if (!wanted.has(raw.id)) continue;
+    entries.unshift({
+      id: raw.id,
+      lane: items[n].lane,
+      block: lines.slice(raw.start, raw.last + 1),
+    });
+    const stub = [
+      lines[raw.start],
+      `- Status: ${items[n].statusText}`,
+      ...('Lane' in raw.fields ? [`- Lane: ${raw.fields.Lane.trim()}`] : []),
+      `- Archived: ${archivedIn}`,
+    ];
+    lines.splice(raw.start, raw.last + 1 - raw.start, ...stub);
+  }
+  return { text: lines.join('\n'), entries };
+}
+
+// Adds entries to an archive file's lane sections (made as needed, in the config's lane order),
+// after what each already holds.
+export function addToArchive(existing, entries, month) {
+  let text =
+    existing ??
+    `# Archived queue entries, ${month}\n\nLanded entries \`queue-tool archive\` moved out of ${QUEUE_REL}, whole and in its format. Each left a stub there with its Status and an Archived line naming this file.\n`;
+  for (const lane of LANES) {
+    const blocks = entries.filter((e) => e.lane === lane.id).map((e) => e.block);
+    if (!blocks.length) continue;
+    const heading = `## ${lane.heading}`;
+    if (!text.split('\n').some((l) => l === heading)) {
+      text = `${text.replace(/\n*$/, '')}\n\n${heading}\n`;
+    }
+    const lines = text.split('\n');
+    const start = lines.indexOf(heading);
+    let end = lines.findIndex((l, n) => n > start && l.startsWith('## '));
+    if (end === -1) end = lines.length;
+    let last = end - 1;
+    while (last > start && lines[last].trim() === '') last--;
+    lines.splice(last + 1, 0, ...blocks.flatMap((b) => ['', ...b]));
+    text = lines.join('\n');
+  }
+  return `${text.replace(/\n*$/, '')}\n`;
 }
 
 // ============ MERGING QUEUE.md ============
@@ -2116,7 +2208,116 @@ function cmdRefresh(o) {
   return { ok: true, refreshed: true, ...(notes.length ? { landNotes: notes } : {}) };
 }
 
+// The time of each landing commit, found by the short sha a done status names.
+function landingTimes(repo) {
+  const byPrefix = new Map();
+  for (const line of lines(git(repo, ['log', '--format=%H %ct', 'HEAD']))) {
+    const [sha, time] = line.split(' ');
+    const key = sha.slice(0, 7);
+    byPrefix.set(key, [...(byPrefix.get(key) || []), { sha, time: Number(time) }]);
+  }
+  return (id, statusText) => {
+    const m = LANDED_SHA.exec(statusText);
+    if (!m) return null;
+    const hit = (byPrefix.get(m[1].slice(0, 7)) || []).find((c) =>
+      c.sha.startsWith(m[1]),
+    );
+    return hit ? hit.time : null;
+  };
+}
+
+const statusesOf = (text) =>
+  parseQueue(text)
+    .map((i) => `${i.id} ${i.lane} ${i.statusText}`)
+    .join('\n');
+
+// Moves landed entries out of the trunk's queue (archivePlan says which), between runs only: with
+// nothing in progress and auto/integration already taken into the trunk, the run's next merge of
+// the trunk changes the queue on one side alone.
+function cmdArchive(o, trailers) {
+  const repo = o.repo;
+  const afterDays =
+    o['older-than'] !== undefined ? Number(o['older-than']) : ARCHIVE_AFTER_DAYS;
+  if (afterDays === false) return { ok: true, off: true, moved: [] };
+  if (!Number.isFinite(afterDays) || afterDays < 0) {
+    throw new Error('--older-than is a number of days, 0 or more');
+  }
+  const branch = tryGit(repo, ['symbolic-ref', '--short', 'HEAD']);
+  if (!branch.ok || branch.out !== TRUNK) {
+    throw new Error(
+      `archive runs on ${TRUNK}, and the checkout is on ${branch.out || 'a detached HEAD'}`,
+    );
+  }
+  const dirty = git(repo, ['status', '--porcelain', '--', QUEUE_REL, ARCHIVE_DIR]);
+  if (dirty)
+    throw new Error(
+      `uncommitted changes to the queue or its archive: ${lines(dirty).join(', ')}`,
+    );
+  const text = readQueueFile(repo);
+  const integration = tryGit(repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
+  const busy = [
+    ...parseQueue(text),
+    ...(integration.ok ? parseQueue(integration.out) : []),
+  ]
+    .filter((i) => i.status === 'in-progress')
+    .map((i) => i.id);
+  if (busy.length) {
+    throw new Error(`${[...new Set(busy)].join(', ')} in progress: archive between runs`);
+  }
+  if (
+    tryGit(repo, ['rev-parse', '-q', '--verify', INTEGRATION_BRANCH]).ok &&
+    !isAncestor(repo, INTEGRATION_BRANCH, 'HEAD')
+  ) {
+    throw new Error(
+      `${INTEGRATION_BRANCH} has commits ${TRUNK} hasn't taken; take them first (the launch preflight does)`,
+    );
+  }
+  const now = o.now !== undefined ? Number(o.now) : Math.floor(Date.now() / 1000);
+  const plan = archivePlan(text, { now, afterDays, landedAt: landingTimes(repo) });
+  const file = archiveFileFor(now);
+  const bytesBefore = Buffer.byteLength(text);
+  const result = { ok: true, file, moved: plan.move, young: plan.young, bytesBefore };
+  if (!plan.move.length) return { ...result, bytesAfter: bytesBefore };
+  const { text: after, entries } = stubEntries(text, plan.move, file);
+  // The stubs exist so that nothing reading statuses can tell the difference.
+  if (statusesOf(after) !== statusesOf(text)) {
+    throw new Error(
+      'archiving would change a status the queue reports; nothing was moved',
+    );
+  }
+  result.bytesAfter = Buffer.byteLength(after);
+  if (o['dry-run']) return { ...result, dryRun: true };
+  const path = join(repo, file);
+  mkdirSync(dirname(path), { recursive: true });
+  const month = file.match(/QUEUE-(\d{4}-\d{2})\.md$/)[1];
+  const archivedBefore = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  try {
+    writeFileSync(path, addToArchive(archivedBefore, entries, month));
+    writeQueueFile(repo, after);
+    git(repo, ['add', '--', QUEUE_REL, file]);
+    git(repo, [
+      'commit',
+      '-m',
+      `queue: archive ${plan.move.length} landed entries to ${file}`,
+      '-m',
+      [...trailers, RUNNER_TRAILER].join('\n'),
+    ]);
+  } catch (e) {
+    // A commit hook that refuses (fan-platform's leak scan has refused queue commits) must not
+    // leave the trunk's queue rewritten and uncommitted: the next launch would stop on it.
+    tryGit(repo, ['reset', '-q', '--', QUEUE_REL, file]);
+    writeQueueFile(repo, text);
+    if (archivedBefore === null) rmSync(path, { force: true });
+    else writeFileSync(path, archivedBefore);
+    throw new Error(
+      `the archive commit failed, and the queue is as it was: ${String(e.stderr || e.message).trim()}`,
+    );
+  }
+  return { ...result, commit: git(repo, ['rev-parse', '--short', 'HEAD']) };
+}
+
 const COMMANDS = {
+  archive: cmdArchive,
   read: cmdRead,
   pick: cmdPick,
   apply: cmdApply,
@@ -2130,7 +2331,7 @@ const COMMANDS = {
   refresh: cmdRefresh,
 };
 const REPEATED = new Set(['trailer', 'var']);
-const BOOLEAN = new Set(['merge', 'resume', 'keep-conflict', 'deploy-check']);
+const BOOLEAN = new Set(['merge', 'resume', 'keep-conflict', 'deploy-check', 'dry-run']);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;

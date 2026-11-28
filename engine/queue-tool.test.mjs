@@ -3248,3 +3248,168 @@ describe('identity keys', () => {
     assert.equal(passed.merged, true, passed.mergeProblem);
   });
 });
+
+describe('archive', () => {
+  const ARCHIVE = 'plan/expense-tracker-epic/archive/';
+  const archive = (r, flags = {}) => {
+    const argv = [
+      'archive',
+      '--repo',
+      r.project,
+      '--trailer',
+      'Co-Authored-By: Test <t@example.com>',
+    ];
+    for (const [k, v] of Object.entries(flags)) {
+      if (v === true) argv.push(`--${k}`);
+      else argv.push(`--${k}`, String(v));
+    }
+    return run(argv);
+  };
+  const queueText = (r) => readFileSync(join(r.project, QUEUE_REL), 'utf8');
+  const statuses = (text) =>
+    parseQueue(text).map((i) => [i.id, i.lane, i.status, i.statusText, i.dependsOn]);
+  const now = Math.floor(Date.UTC(2026, 10, 28) / 1000);
+  const fileFor = `${ARCHIVE}QUEUE-2026-11.md`;
+
+  it('moves landed entries whole and leaves stubs that read as they did', () => {
+    const r = makeRepo();
+    const before = queueText(r);
+    const ids = ['app', 'platform'].map(
+      (lane) => run(['next-id', '--repo', r.project, '--lane', lane]).id,
+    );
+    const result = archive(r, { now });
+    assert.equal(result.ok, true, result.problem);
+    // Neither status names a commit in this repo, so both read as old hand landings.
+    assert.deepEqual(result.moved, ['A01', 'P01']);
+    assert.equal(result.file, fileFor);
+    const after = queueText(r);
+    assert.deepEqual(statuses(after), statuses(before));
+    assert.deepEqual(byId(parseQueue(after)).A02.dependsOn, ['A01']);
+    assert.deepEqual(lintQueue(after), lintQueue(before));
+    assert.deepEqual(
+      ['app', 'platform'].map(
+        (lane) => run(['next-id', '--repo', r.project, '--lane', lane]).id,
+      ),
+      ids,
+    );
+    assert.match(
+      after,
+      new RegExp(
+        `### A01 · First item\\n- Status: done-partial e048de6: unmet \`npx expo-doctor\` passes \\(environmental\\)\\n- Lane: app\\n- Archived: ${fileFor}\\n\\n### A02`,
+      ),
+    );
+    assert.doesNotMatch(after, /Xcode 26\.2/);
+    const archived = readFileSync(join(r.project, fileFor), 'utf8');
+    assert.equal(itemBlock(archived, 'A01'), itemBlock(before, 'A01'));
+    assert.equal(itemBlock(archived, 'P01'), itemBlock(before, 'P01'));
+    assert.ok(archived.indexOf('## App lane') < archived.indexOf('### A01'));
+    assert.ok(archived.indexOf('## Platform lane') < archived.indexOf('### P01'));
+    assert.equal(r.g(r.project, 'status', '--porcelain'), '');
+    assert.match(
+      r.g(r.project, 'log', '-1', '--format=%B'),
+      /^queue: archive 2 landed entries[\s\S]*Queue-Runner: queue-tool/,
+    );
+    // A second pass finds only stubs.
+    assert.deepEqual(archive(r, { now, 'older-than': 0 }).moved, []);
+  });
+
+  it('adds to a month file that exists, under its lane sections', () => {
+    const r = makeRepo();
+    r.commit(
+      r.project,
+      fileFor,
+      '# Archived queue entries, 2026-11\n\n## Platform lane\n\n### P00 · Earlier\n- Status: done abc1234\n',
+      'earlier archive',
+    );
+    assert.equal(archive(r, { now }).ok, true);
+    const archived = readFileSync(join(r.project, fileFor), 'utf8');
+    assert.equal(archived.match(/^## Platform lane$/gm).length, 1);
+    assert.ok(archived.indexOf('### P00') < archived.indexOf('### P01'));
+    assert.equal(parseQueue(archived).length, 3);
+  });
+
+  it('keeps an entry that landed within afterDays', () => {
+    const r = makeRepo();
+    const sha = r.g(r.project, 'rev-parse', '--short', 'HEAD');
+    const at = Number(r.g(r.project, 'log', '-1', '--format=%ct'));
+    r.commit(
+      r.project,
+      QUEUE_REL,
+      queueText(r).replace('- Status: done 4a8e3c9', `- Status: done ${sha}`),
+      'P01 landed',
+    );
+    const young = archive(r, { now: at + 2 * 86400, 'older-than': 3, 'dry-run': true });
+    assert.deepEqual([young.moved, young.young], [['A01'], 1]);
+    assert.deepEqual(
+      archive(r, { now: at + 4 * 86400, 'older-than': 3, 'dry-run': true }).moved,
+      ['A01', 'P01'],
+    );
+  });
+
+  it('changes nothing on a dry run', () => {
+    const r = makeRepo();
+    const before = queueText(r);
+    const result = archive(r, { now, 'dry-run': true });
+    assert.deepEqual([result.dryRun, result.moved], [true, ['A01', 'P01']]);
+    assert.ok(result.bytesAfter < result.bytesBefore);
+    assert.equal(queueText(r), before);
+    assert.equal(existsSync(join(r.project, ARCHIVE)), false);
+  });
+
+  it('refuses while an item is in progress on auto/integration', () => {
+    const r = makeRepo();
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      readFileSync(join(r.integration, QUEUE_REL), 'utf8').replace(
+        /(### A04[^\n]*\n- Status: )ready/,
+        '$1in-progress (app)',
+      ),
+      'A04 in progress',
+    );
+    const result = archive(r, { now });
+    assert.equal(result.ok, false);
+    assert.match(result.problem, /A04 in progress: archive between runs/);
+  });
+
+  it("refuses while auto/integration holds commits the trunk hasn't taken", () => {
+    const r = makeRepo();
+    r.commit(r.integration, 'app.txt', 'v2\n', 'landed on integration');
+    assert.match(
+      archive(r, { now }).problem,
+      /auto\/integration has commits dev hasn't taken/,
+    );
+  });
+
+  it('puts the queue back when a commit hook refuses the archive', () => {
+    const r = makeRepo();
+    const before = queueText(r);
+    const hooks = join(r.project, '.git/hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'pre-commit'),
+      '#!/bin/sh\necho forbidden entry >&2\nexit 1\n',
+      {
+        mode: 0o755,
+      },
+    );
+    const result = archive(r, { now });
+    assert.equal(result.ok, false);
+    assert.match(
+      result.problem,
+      /the archive commit failed, and the queue is as it was: forbidden entry/,
+    );
+    assert.equal(queueText(r), before);
+    assert.equal(existsSync(join(r.project, fileFor)), false);
+    assert.equal(r.g(r.project, 'status', '--porcelain'), '');
+  });
+
+  it('refuses over an uncommitted queue edit, and off the trunk', () => {
+    const r = makeRepo();
+    writeFileSync(join(r.project, QUEUE_REL), `${queueText(r)}\n`);
+    assert.match(archive(r, { now }).problem, /uncommitted changes to the queue/);
+    r.g(r.project, 'checkout', '-q', '--', QUEUE_REL);
+    r.g(r.project, 'checkout', '-q', 'staging');
+    assert.match(archive(r, { now }).problem, /archive runs on dev/);
+  });
+});

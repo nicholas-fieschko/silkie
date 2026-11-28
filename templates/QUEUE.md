@@ -27,8 +27,13 @@ Created {{date}} by `/silkie:brainstorm`.
   - `done <sha>` / `done-partial <sha>: unmet …`: landed on `auto/integration`.
 - **Answering.** The runner writes `Question:` on the item and a line under "Waiting on
   {{owner}}". Write `Answer:`, set `Status: ready`, delete the line.
-- **Fields.** `Plan`, `Depends on`, `Scope`, `Done when`; the runner adds `Decisions`, `Unmet`,
+- **Fields.** `Plan`, `Depends on`, `Scope`, `Done when`; the plan slot adds `Decide alone`,
+  `Plan decisions` and `Planning note`; the runner adds `Decisions`, `Unmet`, `Unverified`,
   `Question` and `For {{owner}}`.
+- **Archive.** Each launch moves entries that landed over three days ago (the config's
+  `archive`) whole into `archive/QUEUE-<yyyy-mm>.md` beside this file. A stub stays here with
+  the heading, the `Status` and an `Archived:` line naming the file, so ids and dependencies
+  still resolve. Look there for a landed item's full entry.
 - **Ids.** Take a new one with
   `node <silkie>/engine/queue-tool.mjs next-id --repo . --lane <lane>`: it is past every id
   named here or in a plan document.
