@@ -74,11 +74,16 @@ describe('the project config', () => {
 
   it('archives landed entries after three days beside the queue, unless told otherwise', () => {
     assert.deepEqual(resolve().archive, { afterDays: 3, dir: 'plan/archive/' });
-    assert.deepEqual(resolve({ queue: 'QUEUE.md' }).archive.dir, 'archive/');
+    // A queue outside planDir archives under planDir, where next-id reads plan documents' ids.
+    assert.deepEqual(resolve({ queue: 'QUEUE.md' }).archive.dir, 'plan/archive/');
+    assert.throws(
+      () => resolve({ archive: { dir: 'archive/' } }),
+      /archive.dir is under planDir \(plan\/\), not archive\//,
+    );
     assert.deepEqual(resolve({ archive: { afterDays: false } }).archive.afterDays, false);
-    assert.deepEqual(resolve({ archive: { afterDays: 0, dir: 'old/' } }).archive, {
+    assert.deepEqual(resolve({ archive: { afterDays: 0, dir: 'plan/old/' } }).archive, {
       afterDays: 0,
-      dir: 'old/',
+      dir: 'plan/old/',
     });
     assert.throws(
       () => resolve({ archive: { afterDays: -1 } }),

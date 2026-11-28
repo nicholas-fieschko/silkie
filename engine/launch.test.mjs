@@ -644,6 +644,17 @@ describe('preflight, archiving landed entries', () => {
     assert.doesNotMatch(r.notes.join('\n'), /queue not archived/);
   });
 
+  it('says it would archive once uncommitted plan edits are committed', async () => {
+    const dir = makeRepo({ queue: LANDED });
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${LANDED}\n<!-- note -->\n`);
+    const r = await preflight(dir, { dryRun: true, commitPlans: true });
+    assert.match(
+      r.notes.join('\n'),
+      /would archive landed entries once the plan edits are committed/,
+    );
+    assert.doesNotMatch(r.notes.join('\n'), /queue not archived/);
+  });
+
   it('leaves them over items in progress (--force), and when the config says never', async () => {
     const forced = makeRepo({
       queue: LANDED.replace('- Status: needs-plan', '- Status: in-progress (web)'),

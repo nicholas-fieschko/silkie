@@ -279,9 +279,10 @@ function checkIdentity(c) {
 // Landed entries three days old leave the queue at each launch, for a monthly file beside it
 // (queue-tool archive). `afterDays: false` keeps them; 0 archives each as soon as a launch sees it.
 export function resolveArchive(c) {
+  const besideQueue = `${dirname(c.queue) === '.' ? '' : `${dirname(c.queue)}/`}archive/`;
   const a = {
     afterDays: 3,
-    dir: `${dirname(c.queue) === '.' ? '' : `${dirname(c.queue)}/`}archive/`,
+    dir: besideQueue.startsWith(c.planDir) ? besideQueue : `${c.planDir}archive/`,
     ...(c.archive || {}),
   };
   const unknown = Object.keys(a).filter((k) => !['afterDays', 'dir'].includes(k));
@@ -301,6 +302,11 @@ export function resolveArchive(c) {
     throw new Error(
       'config archive.dir is a folder in the repo, relative to its root, ending with "/"',
     );
+  }
+  // next-id counts the ids plan documents name (planIds reads planDir), and an archived entry's
+  // body can hold the only mention of a reserved id; under planDir it is also verify-exempt.
+  if (!a.dir.startsWith(c.planDir)) {
+    throw new Error(`config archive.dir is under planDir (${c.planDir}), not ${a.dir}`);
   }
   return a;
 }

@@ -3340,6 +3340,17 @@ describe('archive', () => {
     );
     const young = archive(r, { now: at + 2 * 86400, 'older-than': 3, 'dry-run': true });
     assert.deepEqual([young.moved, young.young], [['A01'], 1]);
+    // However the status writes the sha: uppercase, or git's shortest abbreviation.
+    for (const written of [sha.toUpperCase(), sha.slice(0, 4)]) {
+      r.commit(
+        r.project,
+        QUEUE_REL,
+        queueText(r).replace(/- Status: done \w+\n/, `- Status: done ${written}\n`),
+        `P01 as ${written}`,
+      );
+      const again = archive(r, { now: at + 2 * 86400, 'older-than': 3, 'dry-run': true });
+      assert.deepEqual(again.moved, ['A01'], written);
+    }
     assert.deepEqual(
       archive(r, { now: at + 4 * 86400, 'older-than': 3, 'dry-run': true }).moved,
       ['A01', 'P01'],

@@ -646,8 +646,10 @@ export function applySpec(text, rawSpec, vars = {}, reserved = []) {
 // Status line as it was, its Lane, and where the entry went. So every reader of statuses
 // (dependencies, next-id, the lints, For-owner lines naming an id) works on the stub unchanged,
 // and an agent that wants the entry follows the Archived line.
-const LANDED_SHA = /^(?:done|done-partial)\s+([0-9a-f]{7,40})\b/;
+const LANDED_SHA = /^(?:done|done-partial)\s+([0-9a-f]{4,40})\b/i;
 
+// The UTC month, like the dates of a project that commits in UTC (fan-platform's gitEnv): a
+// launch late on the 30th in New York writes to the next month's file.
 export const archiveFileFor = (now) =>
   `${ARCHIVE_DIR}QUEUE-${new Date(now * 1000).toISOString().slice(0, 7)}.md`;
 
@@ -2214,14 +2216,15 @@ function landingTimes(repo) {
   const byPrefix = new Map();
   for (const line of lines(git(repo, ['log', '--format=%H %ct', 'HEAD']))) {
     const [sha, time] = line.split(' ');
-    const key = sha.slice(0, 7);
+    const key = sha.slice(0, 4);
     byPrefix.set(key, [...(byPrefix.get(key) || []), { sha, time: Number(time) }]);
   }
   return (id, statusText) => {
     const m = LANDED_SHA.exec(statusText);
     if (!m) return null;
-    const hit = (byPrefix.get(m[1].slice(0, 7)) || []).find((c) =>
-      c.sha.startsWith(m[1]),
+    const short = m[1].toLowerCase();
+    const hit = (byPrefix.get(short.slice(0, 4)) || []).find((c) =>
+      c.sha.startsWith(short),
     );
     return hit ? hit.time : null;
   };
