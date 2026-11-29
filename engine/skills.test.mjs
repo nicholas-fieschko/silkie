@@ -91,7 +91,8 @@ describe('the skills', () => {
       assert.ok(a !== -1 && b > a, `§ 3 has "${start}" before "${end}"`);
       return next.slice(a, b);
     };
-    const has = (text, re) => assert.match(text, re);
+    // Wrapping is the formatter's: a rule reads the same wherever its lines break.
+    const has = (text, re) => assert.match(text.replace(/\s+/g, ' '), re);
     has(next, /they are not asked "start a run\?" again/);
     has(
       next,
@@ -104,17 +105,21 @@ describe('the skills', () => {
 
     const file = part('**What the watch file holds.**', '**The switch is on**');
     has(file, /<scratchpad>\/silkie-watch\.md/);
-    has(file, /`arguments: [^`]*`, `run: [^`]*`, and\s+`auto-launch: on` or `off`/);
-    has(file, /Read them from the file, never from memory/);
+    has(file, /`arguments: [^`]*`, `task: [^`]*`, and `auto-launch: on` or `off`/);
     has(
       file,
-      /No file, no such line, or a `run:` that isn't the run whose notice\s+this is: \*\*off\*\*/,
+      /Every typed\s+`\/silk` writes `arguments:` and `auto-launch: off`, before anything else/,
+    );
+    has(file, /Read them from the file,\s+never from memory/);
+    has(
+      file,
+      /No file, no such line, or\s+anything here you cannot tell for sure: \*\*off\*\*/,
     );
 
     const on = part('**The switch is on**', '**It goes off**');
-    has(on, /only when this session launched the run/);
+    has(on, /only once this session has launched a run/);
     has(on, /holds neither `maxItems` nor `"mergeToTrunk": false`/);
-    has(on, /Nothing launched, or a run this session only found: off/);
+    has(on, /A `\/silk` that launched\s+nothing, or found a run going: off/);
 
     const off = part('**It goes off**', '**At the completion notice**');
     for (const cause of [
@@ -122,7 +127,7 @@ describe('the skills', () => {
       /the owner runs `\/silkie:stop`/,
       /starts a run themselves with `\/silkie:run`/,
       /says `run-died`/,
-      /types anything about runs, deploys, the trunk, the arguments, or holding or\s+waiting/,
+      /says anything about runs, deploys, the trunk, the arguments, or holding or\s+waiting, whether typed in chat or written in an answer/,
       /When unsure whether a message is one of these, it is/,
     ]) {
       has(off, cause);
@@ -145,14 +150,22 @@ describe('the skills', () => {
     }
     has(
       notice,
-      /`args-with-launch-copy`, `args-as-string` or `stale-launch`[^]*follow run § 2's remedy once/,
+      /`args-with-launch-copy`, `args-as-string` or `stale-launch`[^]*If the switch is on and nothing was typed in that turn,\s+follow run § 2's remedy once/,
     );
-    has(notice, /`markerLeft`[^]*holds the next launch until it is deleted/);
+    has(
+      notice,
+      /`markerLeft`[^]*delete it if no other run is going[^]*holds the next launch meanwhile/,
+    );
 
     const how = part('**The launch.**', '**Every other time');
     has(how, /preflight with the file's arguments/);
     has(how, /\*\*`ok: true`\*\*: stop the watch of the run that ended/);
-    has(how, /write\s+the new `run:` to the file, and arm one watch/);
+    has(how, /write\s+the new `task:` to the file, and arm one watch/);
+    // One notice only: the one for the task the file names.
+    has(notice, /whose task id is the file's `task:`/);
+    has(notice, /The watch's `run-ended` line alone launches nothing/);
+    has(notice, /A notice with another task id[^]*changes nothing here/);
+    assert.doesNotMatch(next, /`run-ended`[^.]*, launch as/);
     has(
       how,
       /\*\*Any other stop\*\* \(`uncommitted-plans`, `run-in-progress`, the rest\): launch nothing, never\s+pass `--commit-plans` or `--force` here, write `auto-launch: off`/,
@@ -161,7 +174,12 @@ describe('the skills', () => {
     const rest = part('**Every other time');
     has(rest, /an approval after the run ended/);
     has(rest, /a found run's `run-ended`/);
-    has(rest, /start nothing\s+and say once/);
+    has(rest, /start nothing and say, in place of plan § 6's line/);
+    has(rest, /a `run-died`/);
+    has(
+      rest,
+      /when the first item becomes ready, and once more at the close[^]*not at every approval/,
+    );
     has(rest, /type `\/silk <the file's\s+arguments>` to start a run/);
 
     assert.doesNotMatch(silk, /AskUserQuestion: \*\*Start/);

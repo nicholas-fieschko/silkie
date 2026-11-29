@@ -2709,6 +2709,17 @@ const endRun = ({ refused = false } = {}) =>
       required: ['ok'],
     },
   );
+// Ends the run's marker and adds `markerLeft` to what the run returns when it stays: the
+// run-end did not run, or the tool would not take this run's name for it (a name mistyped on
+// the way, or a marker that is another run's). Left there it reads as a live run, and holds
+// the next launch, until its transcript folder has been quiet half an hour.
+const MARKER_LEFT = `The run's marker ${RUN_FILE} is still there, and reads as a run going. If no other run is going, delete that file before the next launch; if one is, the marker is its own.`;
+const markerStays = (ended) => !(ended && ended.ok) || Boolean(ended.kept);
+async function endingWith(result, options) {
+  if (!markerStays(await endRun(options))) return result;
+  log(MARKER_LEFT);
+  return { ...result, markerLeft: RUN_FILE };
+}
 let toolProbe = await runStart('probe:tool-runner');
 // A field named "echoed" read as "what the command echoed": the first live probe (2026-11-07)
 // came back with the whole output in it, and every pick and park ran on the session's model.
@@ -2746,8 +2757,7 @@ if (!toolProbe || !toolProbe.ok) {
   );
   // The launching session's `mark` may have made one all the same. As a refused script
   // does it: with no name and no token, since nothing here says the marker is this run's.
-  await endRun({ refused: true });
-  return { error: 'run-marker-failed', file: RUN_FILE };
+  return endingWith({ error: 'run-marker-failed', file: RUN_FILE }, { refused: true });
 }
 runNonce = typeof toolProbe.run === 'string' && toolProbe.run ? toolProbe.run : undefined;
 
@@ -2791,14 +2801,11 @@ if (relayed && !RUN_COMMAND.test(relayed.replace(/^[\s"'`>]+/, ''))) {
   log(
     `Every agent of this run was handed the launching turn's message as ${OWNER}'s request, over its own task: "${relayed.slice(0, 200)}". Nothing was started.`,
   );
-  const ended = await endRun();
-  return {
+  return endingWith({
     error: 'relayed-request',
     relayed,
-    // Left behind, it reads as a live run and holds the next launch: remove it by hand.
-    ...(ended && ended.ok ? {} : { markerLeft: RUN_FILE }),
     ask: `Tell ${OWNER} no run started, quoting the relayed message, and ask them to type /silkie:run (with the run's arguments) as a message of its own. Do not launch again from this turn: what they typed may have been meant for the run. See /silkie:run § 0.`,
-  };
+  });
 }
 
 // A workflow can't stop to ask, so a run that would skip the owner's uncommitted plan edits refuses
@@ -2819,19 +2826,20 @@ Return ok true and the list (empty if clean).`,
     },
   );
   if (!planEdits) {
-    await endRun();
-    return { error: 'preflight-failed', problem: 'uncommitted-plan check did not run' };
+    return endingWith({
+      error: 'preflight-failed',
+      problem: 'uncommitted-plan check did not run',
+    });
   }
   if (planEdits.uncommittedPlanFiles.length) {
     log(
       `Uncommitted plan edits in ${OWNER}'s checkout: ${planEdits.uncommittedPlanFiles.join(', ')}. Nothing was changed.`,
     );
-    await endRun();
-    return {
+    return endingWith({
       error: 'uncommitted-plan-changes',
       files: planEdits.uncommittedPlanFiles,
       ask: `Ask ${OWNER} whether to commit these on ${TRUNK} so the run picks them up, then launch again through the preflight (/silkie:run), which commits them with --commit-plans.`,
-    };
+    });
   }
 }
 
@@ -2897,12 +2905,11 @@ tiers.forEach((tier, n) => {
 });
 if (missingTypes.length) {
   log(`Agent types missing: ${missingTypes.join(', ')}. Nothing was changed.`);
-  await endRun();
-  return {
+  return endingWith({
     error: 'agent-types-missing',
     missing: missingTypes,
     fix: `Launch from a Claude Code session whose project is ${PROJECT}, so .claude/agents/ loads.`,
-  };
+  });
 }
 
 const slotTable = SLOTS.map(
@@ -2960,8 +2967,7 @@ Return ok false if any of steps 1, 2, 3 or 6 failed.`,
 
 if (!setup || !setup.ok) {
   log(`Setup failed: ${setup ? setup.problems.join('; ') : 'agent died'}`);
-  await endRun();
-  return { error: 'setup-failed', problems: setup ? setup.problems : [] };
+  return endingWith({ error: 'setup-failed', problems: setup ? setup.problems : [] });
 }
 if (ALLOW_DEPLOY && !setup.deployReady) {
   log(
@@ -3062,12 +3068,8 @@ const ended = finish ? { ok: true, kept: finish.runKept } : await endRun();
 // A marker that stays (the tool would not take this run's name for it, or the run-end did not
 // run) reads as a live run until its folder has been quiet half an hour, and holds the next
 // launch: say so, where it would otherwise pass unseen.
-const markerLeft = !(ended && ended.ok) || Boolean(ended.kept);
-if (markerLeft) {
-  log(
-    `The run's marker ${RUN_FILE} could not be removed, so this run still reads as going: delete that file before the next launch.`,
-  );
-}
+const markerLeft = markerStays(ended);
+if (markerLeft) log(MARKER_LEFT);
 const stoppedBecause = stopReason || 'no unblocked work left';
 const mergeSteps = !finish
   ? null

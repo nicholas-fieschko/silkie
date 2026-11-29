@@ -214,7 +214,7 @@ export function createHarness({ project, queue, run = script }) {
             ? world.runStart
             : { ok: true, probe: 'queue-tool-probe', run: 'run-n2' };
         case 'run-end':
-          return { ok: true, removed: true };
+          return world.runEnd || { ok: true, removed: true };
         case 'setup':
           return {
             ok: true,

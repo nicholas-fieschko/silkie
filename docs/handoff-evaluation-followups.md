@@ -37,7 +37,12 @@ back to one case (owner, 2026-11-28): the completion notice of a run the session
 the wider moments it describes no longer exist, and item 13 went with them. The fix for 4 to 6 took two tries: a launch's
 token is shared by every launch of that script, so the marker now also holds a name
 `run-start` gives each run (`run`), and only that name removes it. Known gaps in it, all
-needing two launches within seconds or a misbehaving relay: PROGRESS.md lists them.
+needing two launches within seconds or a misbehaving relay: PROGRESS.md lists them. Also
+open from the last checks: a run name mistyped by a relay leaves the marker (reported as
+`markerLeft`, not repaired); `finish`'s `runKept` and `run-end`'s `kept` are optional fields a
+relay can drop; a stop made in another window after a run's marker has gone, but before
+`/silk`'s next preflight, is removed as stale; a run whose wrap-up did not finish can still be
+followed by the next (its `stoppedBecause` reads normal).
 
 1. **Auto-launch and a typed message** (`skills/silk/SKILL.md` § 3). "The owner types
    anything in a turn where a launch was due" turns the switch off, but a launch is only

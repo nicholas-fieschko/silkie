@@ -456,8 +456,10 @@ is still open). Fixed here:
   written, reviewed three times, and removed: each review found a new way for them to start
   a run the owner didn't want. Every other time items are ready with no run going, the
   session says once to type `/silk` with the arguments. The switch goes off when the owner
-  types anything about runs, deploys, the trunk, the arguments or waiting, and the watch
-  file also names the run the session launched.
+  says anything about runs, deploys, the trunk, the arguments or waiting, in chat or in an
+  answer. Every typed `/silk` writes its arguments and `auto-launch: off` to the watch file;
+  only a launch the session makes turns it on, and records the Workflow call's task id, by
+  which the completion notice is matched. The watch's `run-ended` alone launches nothing.
 - **`passed` on every preflight answer past `arguments`**, so `/silk 3` or `/silk no-merge`
   with nothing ready yet still starts with auto-launch off.
 - **`--seen` with no ids** is none seen, for a session's first watch.
@@ -476,6 +478,7 @@ is still open). Fixed here:
   each other's lone `mark`.
 - In `/silk` the command to retype is always `/silk`. A run the session only found (another
   window's) is not followed: its result, and a stop asked for there, never reach this session.
-- A run says so (`markerLeft`, and a log line) when its marker could not be removed; the
+- A run says so (`markerLeft`, and a log line) when its marker is still there at any exit,
+  without telling the owner to delete what may be another run's; the
   `run-marker-failed` exit cleans up as a refused script does; `stale-launch:` in the tool's
   words counts when a relay drops the flag.

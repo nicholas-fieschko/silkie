@@ -2541,14 +2541,62 @@ describe("a launch's own copy of the script", () => {
       const world = makeWorld(options);
       const { result, logs } = await launch(world, undefined);
       assert.equal(result.markerLeft, `${P2P_PROJECT.worktreeRoot}/RUN`);
-      assert.ok(logs.some((l) => /marker .* could not be removed/.test(l)));
+      assert.ok(logs.some((l) => /marker .* is still there/.test(l)));
+      // It may be another run's: the owner is not told to delete it outright.
+      assert.ok(logs.some((l) => /If no other run is going, delete that file/.test(l)));
     });
   }
 
   it('says nothing of the marker when it went', async () => {
     const { result, logs } = await launch(makeWorld(), undefined);
     assert.equal(result.markerLeft, undefined);
-    assert.ok(!logs.some((l) => /could not be removed/.test(l)));
+    assert.ok(!logs.some((l) => /is still there/.test(l)));
+  });
+
+  const KEPT = { ok: true, removed: false, kept: "another run's marker" };
+  for (const [exit, options] of [
+    ['setup-failed', { dies: { setup: 1 } }],
+    ['agent-types-missing', { dies: { 'probe:finding-verifier': 1 } }],
+    ['relayed-request', { relayed: 'yes' }],
+    [
+      'run-marker-failed',
+      {
+        toolProbe: { ok: false, problem: 'EACCES' },
+        runStart: { ok: false, problem: 'EACCES' },
+      },
+    ],
+  ]) {
+    it(`an early exit (${exit}) says so too, when the tool keeps the marker or the run-end dies`, async () => {
+      // `dies` counts down as agents die, so each world gets its own.
+      const fresh = (extra = {}) => ({ ...options, dies: { ...options.dies, ...extra } });
+      for (const failing of [{ ...fresh(), runEnd: KEPT }, fresh({ 'run-end': 1 })]) {
+        const world = makeWorld(failing);
+        const { result, logs } = await launch(world, undefined);
+        assert.equal(result.error, exit);
+        assert.equal(result.markerLeft, `${P2P_PROJECT.worktreeRoot}/RUN`);
+        assert.ok(logs.some((l) => /is still there/.test(l)));
+      }
+      const clean = await launch(makeWorld(fresh()), undefined);
+      assert.equal(clean.result.error, exit);
+      assert.equal(clean.result.markerLeft, undefined);
+    });
+  }
+
+  it("a script refused as stale says nothing of a marker it left: that is the live run's", async () => {
+    const world = makeWorld({ toolProbe: staleAnswer, runEnd: KEPT });
+    const { result, logs } = await launch(world, undefined);
+    assert.equal(result.error, 'stale-launch');
+    assert.equal(result.markerLeft, undefined);
+    assert.ok(!logs.some((l) => /is still there/.test(l)));
+  });
+
+  it('a problem that only mentions stale is not a stale launch: the second try is made', async () => {
+    const world = makeWorld({
+      toolProbe: { ok: false, problem: 'the stale-launch check could not read LAUNCH' },
+    });
+    const { result } = await launch(world, undefined);
+    assert.equal(result.error, undefined);
+    assert.ok(world.events.includes('run-start'));
   });
 
   it('a script refused as stale cleans up with no name and no token', async () => {

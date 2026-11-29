@@ -73,27 +73,30 @@ There is one case in which this session starts a run by itself, and no other: **
 notice of a run this session launched**. Everything else waits for the owner to type `/silk`.
 
 **What the watch file holds.** Three lines of their own in `<scratchpad>/silkie-watch.md`,
-beside plan § 1b's ids, written right after each launch this session makes (§ 1, or here):
-`arguments: <what /silk was given, word for word>`, `run: <the launched run's id>`, and
-`auto-launch: on` or `off`. Read them from the file, never from memory, and write the switch
-there each time it changes. No file, no such line, or a `run:` that isn't the run whose notice
-this is: **off**.
+beside plan § 1b's ids: `arguments: <what /silk was given, word for word>`, `task: <the Task
+ID of the Workflow call this session made>`, and `auto-launch: on` or `off`. Every typed
+`/silk` writes `arguments:` and `auto-launch: off`, before anything else; a launch this
+session makes then writes `task:` and sets the switch as below. Read them from the file,
+never from memory, and write the switch there each time it changes. No file, no such line, or
+anything here you cannot tell for sure: **off**.
 
-**The switch is on** only when this session launched the run and that launch's preflight
-`passed` holds neither `maxItems` nor `"mergeToTrunk": false` (an item count is a limit a
-second run would pass; the preflight of a second run moves the trunk, which `no-merge` asked
-not to happen). Nothing launched, or a run this session only found: off.
+**The switch is on** only once this session has launched a run, in the turn of its own typed
+`/silk` or here, and that launch's preflight `passed` holds neither `maxItems` nor
+`"mergeToTrunk": false` (an item count is a limit a second run would pass; the preflight of a
+second run moves the trunk, which `no-merge` asked not to happen). A `/silk` that launched
+nothing, or found a run going: off.
 
 **It goes off**, and stays off until the owner types `/silk` again, when:
 
 - the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`;
 - the watch says `run-died` (plan § 1b: no run is started over one that only looks dead);
-- the owner types anything about runs, deploys, the trunk, the arguments, or holding or
-  waiting. When unsure whether a message is one of these, it is: off costs them one typed
+- the owner says anything about runs, deploys, the trunk, the arguments, or holding or
+  waiting, whether typed in chat or written in an answer (an AskUserQuestion's "Other" or
+  note). When unsure whether a message is one of these, it is: off costs them one typed
   `/silk`, and a run they didn't want costs more.
 
-**At the completion notice** of the run the file names, after its wrap-up update, launch the
-next run only if all of this holds; otherwise write `auto-launch: off`:
+**At the completion notice** whose task id is the file's `task:`, after its wrap-up update,
+launch the next run only if all of this holds; otherwise write `auto-launch: off`:
 
 - the switch is on, and the owner has typed nothing in this turn (run § 0);
 - the result has no `error`, `stopRequested` is false, there is no `trunkConflict`, and
@@ -101,24 +104,31 @@ next run only if all of this holds; otherwise write `auto-launch: off`:
 - its `outcomes` hold an item that ended `done`, `done-partial` or `planned` (a run that moved
   nothing would move nothing again).
 
+Only that notice. The watch's `run-ended` line alone launches nothing, for this session's
+run as for any other: wait for the notice. A notice with another task id (an older run of
+this session ending late) is relayed as run's wrap-up says and changes nothing here: not the
+file, not the newer run's watch or progress job.
+
 A notice with `error` `args-with-launch-copy`, `args-as-string` or `stale-launch` is this
-session's own slip at a launch: follow run § 2's remedy once, in that turn, and leave the
-switch as it was. A result with `markerLeft` names a marker file the run could not remove:
-tell the owner, and that it holds the next launch until it is deleted.
+session's own slip at a launch. If the switch is on and nothing was typed in that turn,
+follow run § 2's remedy once, as a launch like any other (`mark`, the new `task:`); if not,
+launch nothing and say the line below. A result with `markerLeft` names a marker file that is still there: tell the owner in the run's own words (delete it if no other run is going), and that it holds the next launch meanwhile.
 
 **The launch.** Run run § 1's preflight with the file's arguments, then:
 
 - **`ok: true`**: stop the watch of the run that ended (its Monitor task), then run § 2 and
   § 3 as § 1 here does (the `Workflow` call with the `scriptPath` alone, `mark`, the start
   note, which says in a clause that this run follows the last one, the progress job), write
-  the new `run:` to the file, and arm one watch.
+  the new `task:` to the file, and arm one watch.
 - **`nothing-ready`**: nothing to launch; go on planning, or close.
 - **Any other stop** (`uncommitted-plans`, `run-in-progress`, the rest): launch nothing, never
   pass `--commit-plans` or `--force` here, write `auto-launch: off`, and say why in one line.
   For a trunk that can't take commits, do also what § 1 says for that stop.
 
-**Every other time items are `ready` and no run is going** (an approval after the run ended,
-a notice the switch was off for, a found run's `run-ended`, plan § 6's close), start nothing
-and say once, in place of plan § 6's line: "N items are ready: type `/silk <the file's
-arguments>` to start a run". With plan edits still uncommitted, add that the run's preflight
-will ask about committing them.
+**Every other time there is work for a run and none is going** (an approval after the run
+ended, a notice the switch was off for, a found run's `run-ended`, a `run-died`, plan § 6's
+close), start nothing and say, in place of plan § 6's line: "N items are ready: type `/silk
+<the file's arguments>` to start a run" (after `run-died`: "…to resume what that run left").
+Say it when the first item becomes ready, and once more at the close with the count as it
+then stands, not at every approval. With plan edits still uncommitted, add that the run's
+preflight will ask about committing them.
