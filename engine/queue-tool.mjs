@@ -2088,8 +2088,12 @@ function cmdRunStart(o) {
   const launchFile = o['launch-file'];
   const token = o['launch-token'];
   const found = readRunMarker(file) || {};
-  // The same launch asking twice (the probe's second try) is answered as the first time.
-  if (token && found.launch === token) return { ok: true, probe: RUN_PROBE, file };
+  // The same run asking again (--again: the probe's second try, when the first answer was
+  // lost) is answered as the first time. Without the flag it is the same script launched a
+  // second time, over the run that took the token.
+  if (o.again && token && found.launch === token) {
+    return { ok: true, probe: RUN_PROBE, file };
+  }
   const waiting =
     launchFile && existsSync(launchFile) ? readFileSync(launchFile, 'utf8').trim() : '';
   if (!token || !launchFile || waiting !== token) {
@@ -2111,12 +2115,22 @@ function cmdRunStart(o) {
   return { ok: true, probe: RUN_PROBE, file };
 }
 // For a run that ends before wrap-up (Setup failed, plan edits uncommitted): `finish` never runs.
+// A run removes only its own marker: one that holds another launch's token is a run that
+// started since (after --force, or over a run judged dead that then woke), and stays. One with
+// no token yet is only the session's `mark`, made for the run that is asking.
+function removeOwnMarker(file, token) {
+  const marker = readRunMarker(file);
+  if (!marker) return { removed: false };
+  if (token && marker.launch && marker.launch !== token) {
+    return { removed: false, kept: "another launch's marker" };
+  }
+  rmSync(file);
+  return { removed: true };
+}
 function cmdRunEnd(o) {
   const file = o['run-file'];
   if (!file) throw new Error('--run-file is required');
-  const removed = existsSync(file);
-  if (removed) rmSync(file);
-  return { ok: true, removed };
+  return { ok: true, ...removeOwnMarker(file, o['launch-token']) };
 }
 
 function cmdFinish(o, trailers) {
@@ -2217,8 +2231,9 @@ function cmdFinish(o, trailers) {
   }
   // Last: the run is over once its marker goes, and plan's watch then says so.
   const runFile = o['run-file'];
-  const runRemoved = Boolean(runFile && existsSync(runFile));
-  if (runRemoved) rmSync(runFile);
+  const runRemoved = Boolean(
+    runFile && removeOwnMarker(runFile, o['launch-token']).removed,
+  );
   return {
     ok: true,
     merged,
@@ -2456,7 +2471,14 @@ const COMMANDS = {
   refresh: cmdRefresh,
 };
 const REPEATED = new Set(['trailer', 'var']);
-const BOOLEAN = new Set(['merge', 'resume', 'keep-conflict', 'deploy-check', 'dry-run']);
+const BOOLEAN = new Set([
+  'merge',
+  'resume',
+  'keep-conflict',
+  'deploy-check',
+  'dry-run',
+  'again',
+]);
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;

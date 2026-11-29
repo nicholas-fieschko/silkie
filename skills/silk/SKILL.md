@@ -24,9 +24,10 @@ whole queue.
 ## 1. Launch, if there is work
 
 A typed `/silk` is a turn that may launch (run § 0). If the owner types anything else before
-the launch, run § 0 holds: launch nothing, tell them to type `/silkie:run` with the arguments
-for the run, and go on to § 2 here, whose watch picks that run up. A run the owner starts with
-`/silkie:run` is theirs, with its own arguments: § 3 starts none after it.
+the launch, run § 0 holds: launch nothing, tell them to type `/silk` again with the arguments
+(theirs, plus anything they have just asked for), and go on to § 2 here. In this skill the
+command to retype is always `/silk`, wherever run says `/silkie:run`: a run the owner starts
+with `/silkie:run` is theirs, with its own arguments, and § 3 starts none after it.
 
 A second `/silk` in a session that already follows one keeps the watch that is going (one
 watch to a run) and the ids in the watch file, and replaces only the file's arguments and
@@ -58,9 +59,11 @@ Follow plan §§ 0 to 6, with no ids. A run is going if § 1 launched one or fou
 § 1b holds for the whole session, its watch included: the run's questions are asked as they
 come, between the owner's other answers. At plan § 6, with a run going, keep the watch until
 `run-ended`, `run-died` or the run's completion notice (run's "Updates for the owner" § 3 gives
-the wrap-up), then § 3 here, and close with one table of what was asked and answered. Where
-plan § 6 would say to type `/silk` while auto-launch is on and this turn may launch, § 3 launches
-instead.
+the wrap-up), then § 3 here, and close with one table of what was asked and answered. § 3
+alone says when this session starts a run; plan § 6's line stands where § 3 starts none. A run
+this session only found (another window's) sends it no completion notice: when its watch says
+`run-ended`, treat that as the moment in § 3 that a notice would be, with the switch as it
+stands.
 
 ## 3. The next run starts by itself
 
@@ -73,7 +76,8 @@ as two lines of their own beside the ids it holds, written at § 1: `arguments: 
 /silk was given, word for word>` and `auto-launch: on` or `off`. Read them from the file, never
 from memory, and write the switch there each time it changes. No file, or no such line, is
 **off**. Auto-launch starts **on**, unless the first preflight's `passed` holds `maxItems` or
-`"mergeToTrunk": false` (an item count, or `no-merge`, however it was spelled): a count is a
+`"mergeToTrunk": false` (an item count, or `no-merge`, however it was spelled; the preflight
+prints `passed` when it stops too, on every answer but `arguments`): a count is a
 limit on the session, which a second run would pass, and the preflight of a second run brings
 the trunk up to the last run's work, which `no-merge` asked not to happen. It goes **off**,
 and stays off until the owner types `/silk` again, when any of these happens:
@@ -82,12 +86,14 @@ and stays off until the owner types `/silk` again, when any of these happens:
   `no unblocked work left`, or an `error`. Not for `args-with-launch-copy`, `args-as-string` or
   `stale-launch`, this session's own slips: run § 2's remedy is followed, once, and the switch
   stays as it was;
-- a run's `outcomes` hold no item that ended `done`, `done-partial` or `planned`: a run that
-  moved nothing would move nothing again;
 - the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`, or the watch
   says `run-died` (plan § 1b: a run is never started over one that only looks dead);
-- the owner types anything that isn't an AskUserQuestion answer in a turn where a launch was
-  due.
+- the owner says, in words, not to start a run, or to wait.
+
+Typing anything else does not turn it off. It only means this turn may not launch (run § 0):
+when a launch comes due in such a turn, make none, and say once in that turn "N items are
+ready: type `/silk <the file's arguments>`, or they start with the next run". The switch stays
+on for the next moment below.
 
 Whenever it goes off, write `auto-launch: off`, and say so in one line, with why and, when
 items are `ready`, the command that starts the next run with the same arguments: "N items are
@@ -100,7 +106,10 @@ either of these moments, and no other:
 
 1. **A run's completion notice**, after its wrap-up update. The notice, not the watch's
    `run-ended` line: only the notice holds the result the switch is read from. On `run-ended`
-   alone, wait for the notice.
+   alone, wait for the notice. Not after a run whose `outcomes` hold no item that ended
+   `done`, `done-partial` or `planned`: a run that moved nothing would move nothing again. The
+   switch stays on, for moment 2, which is how a run that only parked a question goes on once
+   the owner has answered it.
 2. **An answer that makes an item `ready`** (plan § 5's commit of it), with no run going; and
    when a run of this session has ended, only once its completion notice has been read and
    the switch settled from it.

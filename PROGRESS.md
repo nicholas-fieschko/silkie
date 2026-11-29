@@ -442,3 +442,26 @@ Skill text, and one field in the run's result.
   wrap-up finds. Plan alone never starts a run (plan § 6). The preflight now passes
   `ignoreUncommittedPlans`, having made that check itself: the run's own, seconds later, would
   end a run for the edits of a session planning beside it.
+
+## 2026-11-28: what the last review found in the day's work
+
+Two more reviews, over the whole range after release, found interactions no test set up and
+skill text that read two ways (`docs/handoff-evaluation-followups.md` has all of it, and what
+is still open). Fixed here:
+
+- **Typing no longer turns auto-launch off** (silk § 3). It only means that turn may not
+  launch: none is made, the owner is told once, and the switch stays on. What turns it off is
+  the owner saying not to start a run. A run that moved nothing is not followed at its
+  notice, but the switch stays on, so the answer to a question it parked starts the next.
+- **`passed` on every preflight answer past `arguments`**, so `/silk 3` or `/silk no-merge`
+  with nothing ready yet still starts with auto-launch off.
+- **`--seen` with no ids** is none seen, for a session's first watch.
+- **A launch really is good once.** `run-start` answers a second time only with `--again`,
+  which the runner passes on the probe's second try alone; the same script launched again
+  over its own live run is `stale-launch`.
+- **A run touches only its own marker.** `run-end` and `finish` take the launch token and
+  leave a marker that holds another launch's; `mark` leaves alone a marker a going run holds
+  under another id; a stale launch removes the lone mark its session made, so it no longer
+  reads as a live run for half an hour.
+- In `/silk` the command to retype is always `/silk`; § 3 alone says when a run starts, and
+  a run the session only found is followed at its `run-ended`.

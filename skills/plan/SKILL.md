@@ -116,7 +116,7 @@ auto/integration` **before the first edit**. If it can't fast-forward, stop and 
   ```
 
   `<ids>`, comma-separated: the question items already shown in § 1's table or asked this
-  session. Each `question <id> · <title>` line is one the run just parked: fast-forward (above),
+  session; `--seen` with nothing after it when there are none yet. Each `question <id> · <title>` line is one the run just parked: fast-forward (above),
   read its entry, and ask it as § 4 does, at the next pause between the owner's answers, never
   over a question already open. Two lines end the watch, and it exits by itself on either, so
   it needs no loop around it: `run-ended`, once the run's marker is gone (wrap-up removes it

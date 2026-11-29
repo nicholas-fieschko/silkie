@@ -351,6 +351,18 @@ export async function mark(repo, { run, dir } = {}) {
   }
   const project = await projectConfig(repo);
   const file = runFile(project);
+  // A marker that holds a launch's token and another run's id is a run going now. This call
+  // is for a different launch (one its run-start refused as stale), and must not rename it.
+  const there = readRunMarker(file) || {};
+  if (there.launch && there.runId && there.runId !== run) {
+    return {
+      ok: true,
+      written: false,
+      file,
+      runId: run,
+      why: `the marker is run ${there.runId}'s, which is going`,
+    };
+  }
   // A run that has already ended (it removed its marker, or is about to) gets none back: marked
   // now, it would read live for as long as its folder stays fresh. Its journal says so.
   let journal = '';
@@ -506,10 +518,14 @@ export async function preflight(
 ) {
   const notes = [];
   const moved = [];
+  // What the arguments asked for, once they are read: on a stop too, since a session reads an
+  // item count or no-merge from it whether or not this preflight hands over a launch.
+  let passed;
   const stop = (reason, detail = {}) => ({
     ok: false,
     stop: reason,
     ...detail,
+    ...(passed ? { passed } : {}),
     moved,
     notes,
   });
@@ -524,6 +540,7 @@ export async function preflight(
   const parsed = parseRunArgs(argsText, project);
   if (!parsed.ok) return stop('arguments', { problems: parsed.problems });
   const { args, updates } = parsed;
+  passed = { ...args };
   const g = (argv) => git(repo, argv, project.gitEnv);
   // The session's attribution lines, as many as the config's commitTrailers keeps.
   const attribution = keepTrailers(trailers, project.commitTrailers);
@@ -878,6 +895,14 @@ function parseCli(argv) {
         flag,
       )
     ) {
+      // `--seen` with no ids after it is none seen: a session's first watch.
+      if (
+        flag === '--seen' &&
+        (rest[n + 1] === undefined || rest[n + 1].startsWith('--'))
+      ) {
+        o.seen = [];
+        continue;
+      }
       const value = rest[++n];
       if (value === undefined) throw new Error(`${flag} needs a value`);
       if (flag === '--repo') o.repo = value;

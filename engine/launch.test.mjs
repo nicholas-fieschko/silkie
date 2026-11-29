@@ -900,6 +900,42 @@ describe('preflight', () => {
     assert.equal(readFileSync(launchFile(real.args.project), 'utf8'), token);
   });
 
+  it('says what the arguments asked for on a stop too, once they are read', async () => {
+    const empty = makeRepo({
+      queue: QUEUE.replace(/Status: ready/g, 'Status: needs-plan'),
+    });
+    const nothing = await preflight(empty, { argsText: '3 no-merge' });
+    assert.equal(nothing.stop, 'nothing-ready');
+    assert.deepEqual(nothing.passed, { mergeToTrunk: false, maxItems: 3 });
+
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: MINUTE });
+    const live = await preflight(dir, { argsText: '2' });
+    assert.equal(live.stop, 'run-in-progress');
+    assert.deepEqual(live.passed, { mergeToTrunk: true, maxItems: 2 });
+
+    const bad = await preflight(dir, { argsText: 'no-merg' });
+    assert.equal(bad.stop, 'arguments');
+    assert.equal(bad.passed, undefined, 'nothing was understood to pass');
+
+    // And through the CLI, where a session reads it.
+    const withArgs = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./launch.mjs', import.meta.url)),
+        'preflight',
+        '--repo',
+        empty,
+        '--stdin',
+      ],
+      { input: 'args: 3 nomerge\n', encoding: 'utf8' },
+    );
+    assert.deepEqual(JSON.parse(withArgs.stdout).passed, {
+      mergeToTrunk: false,
+      maxItems: 3,
+    });
+  });
+
   it('a preflight that stops leaves nothing launchable from the one before', async () => {
     const dir = makeRepo();
     const ok = await preflight(dir, { argsText: '1' });
@@ -1414,6 +1450,33 @@ describe("questions, for /silkie:plan's watch", () => {
     );
   });
 
+  it('--seen with no ids after it is none seen: the first watch of a session', async () => {
+    const dir = makeRepo();
+    onIntegration(dir, setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)'));
+    const launchMjs = fileURLToPath(new URL('./launch.mjs', import.meta.url));
+    for (const argv of [
+      ['questions', '--repo', dir, '--seen'],
+      ['questions', '--seen', '--repo', dir],
+    ]) {
+      const r = spawnSync(process.execPath, [launchMjs, ...argv], { encoding: 'utf8' });
+      const out = JSON.parse(r.stdout);
+      assert.equal(out.ok, true, r.stdout);
+      assert.deepEqual(
+        out.items.map((i) => i.id),
+        ['W02'],
+      );
+    }
+    // A flag that does take a value still says so.
+    const bad = spawnSync(
+      process.execPath,
+      [launchMjs, 'questions', '--repo', dir, '--watch'],
+      {
+        encoding: 'utf8',
+      },
+    );
+    assert.match(JSON.parse(bad.stdout).problem, /--watch needs a value/);
+  });
+
   it('leaves out what --seen names, so a re-armed watch asks nothing twice', async () => {
     const dir = makeRepo();
     onIntegration(dir, setStatus(QUEUE, 'W02', 'blocked: Sam (see Question)'));
@@ -1500,6 +1563,43 @@ describe('mark, which records the launched run in its marker', () => {
     assert.equal(marker.runId, 'wf_b');
     assert.equal(marker.dir, folder);
     assert.equal(marker.launch, 'tok-2');
+  });
+
+  it("leaves a going run's marker alone when asked to mark another run over it", async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    const live = transcriptDir('wf_live');
+    await mark(dir, { run: 'wf_live', dir: live });
+    assert.equal(runStart(dir, cfg, 'tok-live').ok, true);
+    const before = readFileSync(runFile(cfg), 'utf8');
+    // A second launch of the script, refused as stale by run-start, is marked by its session.
+    const r = await mark(dir, { run: 'wf_stale', dir: transcriptDir('wf_stale') });
+    assert.equal(r.written, false);
+    assert.match(r.why, /the marker is run wf_live's, which is going/);
+    assert.equal(readFileSync(runFile(cfg), 'utf8'), before);
+    // The run's own id, marked again, is no other run.
+    assert.equal((await mark(dir, { run: 'wf_live', dir: live })).written, true);
+  });
+
+  it('a stale launch that its session marked does not hold the next launch', async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    const folder = transcriptDir('wf_stale2');
+    writeFileSync(join(folder, 'agent-a1.jsonl'), '{}\n');
+    await mark(dir, { run: 'wf_stale2', dir: folder });
+    assert.equal(runLiveness(cfg).state, 'live', 'as the mark alone reads');
+    // What the runner does on stale-launch: run-end, with its own (refused) token.
+    const ended = queueTool([
+      'run-end',
+      '--repo',
+      dir,
+      '--run-file',
+      runFile(cfg),
+      '--launch-token',
+      'tok-refused',
+    ]);
+    assert.equal(ended.removed, true, JSON.stringify(ended));
+    assert.equal((await preflight(dir)).ok, true);
   });
 
   for (const label of ['run-end', 'wrap-up']) {

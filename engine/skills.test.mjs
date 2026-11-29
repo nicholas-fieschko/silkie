@@ -106,11 +106,10 @@ describe('the skills', () => {
       /a `trunkConflict`/,
       /a `stoppedBecause` other than\s+`no unblocked work left`/,
       /or an `error`\. Not for `args-with-launch-copy`, `args-as-string` or\s+`stale-launch`/,
-      /no item that ended `done`, `done-partial` or `planned`/,
       /the owner runs `\/silkie:stop`/,
       /starts a run themselves with `\/silkie:run`/,
       /says `run-died`/,
-      /types anything that isn't an AskUserQuestion answer/,
+      /the owner says, in words, not to start a run, or to wait/,
       /write `auto-launch: off`, and say so in one line/,
       /type `\/silk <the file's arguments>`/,
     ]) {
@@ -127,6 +126,29 @@ describe('the skills', () => {
     has(due, /On `run-ended`\s+alone, wait for the notice/);
     has(due, /\*\*An answer that makes an item `ready`\*\*/);
     has(due, /only once its completion notice has been read/);
+    // A run that moved nothing is not followed at its notice, but the switch stays on.
+    has(
+      due,
+      /Not after a run whose `outcomes` hold no item that ended\s+`done`, `done-partial` or `planned`/,
+    );
+    has(due, /The\s+switch stays on, for moment 2/);
+    // Ordinary typing costs one launch, not the switch.
+    has(
+      next,
+      /Typing anything else does not turn it off\. It only means this turn may not launch/,
+    );
+    has(next, /make none, and say once in that turn/);
+    has(next, /prints `passed` when it stops too, on every answer but `arguments`/);
+    has(
+      silk,
+      /the\s+command to retype is always `\/silk`, wherever run says `\/silkie:run`/,
+    );
+    has(silk, /§ 3\s+alone says when this session starts a run/);
+    has(
+      silk,
+      /sends it no completion notice: when its watch says\s+`run-ended`, treat that as the moment/,
+    );
+    has(skill('plan'), /`--seen` with nothing after it when there are none yet/);
     // How: one watch per run, the same arguments, and no question the owner didn't ask for.
     const how = next.slice(next.indexOf('**The launch.**'));
     has(how, /with the arguments from the file/);
@@ -147,7 +169,7 @@ describe('the skills', () => {
     assert.doesNotMatch(silk, /AskUserQuestion: \*\*Start/);
     has(
       silk,
-      /A run the owner starts with\s+`\/silkie:run` is theirs[^]*§ 3 starts none after it/,
+      /a run the owner starts\s+with `\/silkie:run` is theirs[^]*§ 3 starts none after it/,
     );
     has(silk, /A second `\/silk` in a session[^]*keeps the watch that is going/);
     // Plan agrees about a run that died.

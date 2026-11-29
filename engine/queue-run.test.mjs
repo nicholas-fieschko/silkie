@@ -2468,24 +2468,42 @@ describe("a launch's own copy of the script", () => {
     });
   }
 
-  for (const why of ['once', 'twice']) {
-    it(`starts nothing when run-start calls it stale (${why === 'once' ? 'the first answer' : 'after the probe fell back'}), and leaves the marker`, async () => {
-      const stale = {
-        ok: false,
-        staleLaunch: true,
-        problem: 'stale-launch: already used',
-      };
-      const world =
-        why === 'once'
-          ? makeWorld({ toolProbe: stale, runStart: stale })
-          : makeWorld({ toolProbe: null, runStart: stale });
-      const { result, logs } = await runWith(world, ONE);
-      assert.equal(result.error, 'stale-launch');
-      assert.ok(!world.events.includes('run-end'), "the marker may be a live run's");
-      assert.deepEqual(world.events, ['probe:tool-runner', 'run-start']);
-      assert.match(logs.join('\n'), /not the launch the last preflight prepared/);
-    });
-  }
+  const staleAnswer = {
+    ok: false,
+    staleLaunch: true,
+    problem: 'stale-launch: already used',
+  };
+
+  it('starts nothing when run-start calls it stale, and asks nothing twice', async () => {
+    const world = makeWorld({ toolProbe: staleAnswer });
+    const { result, logs } = await runWith(world, ONE);
+    assert.equal(result.error, 'stale-launch');
+    // No second run-start: asked again as "the same run", a second launch would be let in.
+    assert.deepEqual(world.events, ['probe:tool-runner', 'run-end']);
+    assert.match(logs.join('\n'), /not the launch the last preflight prepared/);
+  });
+
+  it('starts nothing when it is stale on the second try, after the first answer was lost', async () => {
+    const world = makeWorld({ toolProbe: null, runStart: staleAnswer });
+    const { result } = await runWith(world, ONE);
+    assert.equal(result.error, 'stale-launch');
+    assert.deepEqual(world.events, ['probe:tool-runner', 'run-start', 'run-end']);
+  });
+
+  it('asks run-start again as the same run only on the second try', async () => {
+    const world = makeWorld({ toolProbe: null });
+    await launch(world, undefined);
+    assert.doesNotMatch(world.prompts['probe:tool-runner'], / --again/);
+    assert.match(world.prompts['run-start'], / --again( |$)/m);
+  });
+
+  it("gives run-end and finish its token, so they leave another launch's marker", async () => {
+    const world = makeWorld({ dies: { 'wrap-up': 1 } });
+    await launch(world, undefined);
+    assert.ok(world.prompts['run-end'].includes("--launch-token 'tok-9'"));
+    const finish = /node [^\n]* finish [^\n]*/.exec(world.prompts['wrap-up'])[0];
+    assert.ok(finish.includes("--launch-token 'tok-9'"), finish);
+  });
 });
 
 describe('the launching message, relayed to every agent', () => {

@@ -2667,7 +2667,7 @@ const RUN_START_SCHEMA = {
   },
   required: ['ok'],
 };
-const runStart = (label) =>
+const runStart = (label, again = false) =>
   runTool(
     label,
     'Setup',
@@ -2676,6 +2676,7 @@ const runStart = (label) =>
       'run-file': RUN_FILE,
       'launch-file': `${AUTO}/LAUNCH`,
       'launch-token': ARGS.launchToken,
+      again,
     }),
     RUN_START_SCHEMA,
   );
@@ -2685,27 +2686,37 @@ const endRun = () =>
   runTool(
     'run-end',
     'Setup',
-    toolCommand('run-end', { repo: PROJECT, 'run-file': RUN_FILE }),
+    toolCommand('run-end', {
+      repo: PROJECT,
+      'run-file': RUN_FILE,
+      'launch-token': ARGS.launchToken,
+    }),
     { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
   );
 let toolProbe = await runStart('probe:tool-runner');
 // A field named "echoed" read as "what the command echoed": the first live probe (2026-11-07)
 // came back with the whole output in it, and every pick and park ran on the session's model.
-if (!toolProbe || toolProbe.probe !== TOOL_PROBE) {
+const stale = () => Boolean(toolProbe && toolProbe.staleLaunch);
+if (!stale() && (!toolProbe || toolProbe.probe !== TOOL_PROBE)) {
   toolModel = PINNED.steps;
   log(
     `The ${TOOL_MODEL} tool-runner probe failed; queue-tool commands run on ${PINNED.steps} this run.`,
   );
   // The command may not have run at all, and a run without its marker looks like no run: a
   // second one could then start over it.
-  toolProbe = await runStart('run-start');
+  // `again`: if the first try did run, the token is already this run's, in its marker.
+  toolProbe = await runStart('run-start', true);
 }
-if (toolProbe && toolProbe.staleLaunch) {
+if (stale()) {
   // Not this launch's to run: a copy of the script from an earlier preflight, launched again
   // (from memory, or by a resume). The marker there now, if any, is another run's, and stays.
   log(
     `This is not the launch the last preflight prepared (${toolProbe.problem}). Nothing was started. Run /silkie:run again: its preflight writes a fresh script.`,
   );
+  // The session marks every launch it makes, this one too. A marker that holds no launch's
+  // token is that mark alone, and would read as a live run; one that does is a live run's,
+  // and run-end leaves it.
+  await endRun();
   return { error: 'stale-launch', problem: toolProbe.problem };
 }
 if (!toolProbe || !toolProbe.ok) {
@@ -2991,6 +3002,7 @@ ${toolCommand('finish', {
   'project-checkout': PROJECT,
   'stop-file': STOP_FILE,
   'run-file': RUN_FILE,
+  'launch-token': ARGS.launchToken,
   merge: MERGE_TO_TRUNK,
   trailer: TRAILER_LINES,
 })}

@@ -768,19 +768,73 @@ describe("the run's marker", () => {
     assert.equal(existsSync(join(r.auto, 'LAUNCH')), false, 'the token is taken');
   });
 
-  it('run-start answers the same launch a second time, and writes nothing new', () => {
+  it('run-start answers the same run again only when told it is the same run (--again)', () => {
     const r = makeRepo();
     const marker = join(r.auto, 'RUN');
     const flags = { 'run-file': marker, ...prepared(r) };
     tool(r, 'run-start', flags);
     const first = readFileSync(marker, 'utf8');
-    assert.deepEqual(tool(r, 'run-start', flags), {
+    assert.deepEqual(tool(r, 'run-start', { ...flags, again: true }), {
       ok: true,
       probe: 'queue-tool-probe',
       file: marker,
     });
     assert.equal(readFileSync(marker, 'utf8'), first);
+    // Without it, this is the script launched a second time over the run that is going.
+    const second = tool(r, 'run-start', flags);
+    assert.equal(second.staleLaunch, true, JSON.stringify(second));
+    assert.equal(readFileSync(marker, 'utf8'), first);
   });
+
+  it('--again still takes a token nobody has taken: the first try never ran', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    const out = tool(r, 'run-start', { 'run-file': marker, ...prepared(r), again: true });
+    assert.equal(out.ok, true, JSON.stringify(out));
+    assert.equal(JSON.parse(readFileSync(marker, 'utf8')).launch, 'tok-1');
+  });
+
+  for (const [whose, marker, token, removed] of [
+    ['its own', { launch: 'tok-1', runId: 'wf_a' }, 'tok-1', true],
+    [
+      "the session's mark alone, with no launch's token",
+      { runId: 'wf_a' },
+      'tok-1',
+      true,
+    ],
+    ["another launch's", { launch: 'tok-2', runId: 'wf_b' }, 'tok-1', false],
+    [
+      'any, when it has no token to compare (a run before tokens)',
+      { launch: 'tok-2' },
+      undefined,
+      true,
+    ],
+  ]) {
+    it(`run-end and finish ${removed ? 'remove' : 'leave'} a marker that is ${whose}`, () => {
+      const flagsFor = (file) => ({
+        'run-file': file,
+        ...(token ? { 'launch-token': token } : {}),
+      });
+      const r = makeRepo();
+      const file = join(r.auto, 'RUN');
+      const text = `${JSON.stringify(marker)}\n`;
+      writeFileSync(file, text);
+      const ended = tool(r, 'run-end', flagsFor(file));
+      assert.equal(ended.ok, true);
+      assert.equal(ended.removed, removed, JSON.stringify(ended));
+      assert.equal(existsSync(file), !removed);
+      if (!removed) assert.match(ended.kept, /another launch/);
+
+      writeFileSync(file, text);
+      const finished = tool(r, 'finish', {
+        'project-checkout': r.project,
+        ...flagsFor(file),
+      });
+      assert.equal(finished.ok, true, finished.problem);
+      assert.equal(finished.runRemoved, removed);
+      assert.equal(existsSync(file), !removed);
+    });
+  }
 
   for (const [why, given, said] of [
     [
