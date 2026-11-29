@@ -2497,12 +2497,27 @@ describe("a launch's own copy of the script", () => {
     assert.match(world.prompts['run-start'], / --again( |$)/m);
   });
 
-  it("gives run-end and finish its token, so they leave another launch's marker", async () => {
+  it('gives run-end and finish the name run-start gave it, and its token', async () => {
     const world = makeWorld({ dies: { 'wrap-up': 1 } });
     await launch(world, undefined);
-    assert.ok(world.prompts['run-end'].includes("--launch-token 'tok-9'"));
-    const finish = /node [^\n]* finish [^\n]*/.exec(world.prompts['wrap-up'])[0];
-    assert.ok(finish.includes("--launch-token 'tok-9'"), finish);
+    for (const flag of ["--run-nonce 'run-n1'", "--launch-token 'tok-9'"]) {
+      assert.ok(world.prompts['run-end'].includes(flag), world.prompts['run-end']);
+      const finish = /node [^\n]* finish [^\n]*/.exec(world.prompts['wrap-up'])[0];
+      assert.ok(finish.includes(flag), finish);
+    }
+  });
+
+  it('takes its name from the second try when the first answer was lost', async () => {
+    const world = makeWorld({ toolProbe: null, dies: { 'wrap-up': 1 } });
+    await launch(world, undefined);
+    assert.ok(world.prompts['run-end'].includes("--run-nonce 'run-n2'"));
+  });
+
+  it('a script refused as stale cleans up with no name and no token', async () => {
+    const world = makeWorld({ toolProbe: staleAnswer });
+    const { result } = await launch(world, undefined);
+    assert.equal(result.error, 'stale-launch');
+    assert.doesNotMatch(world.prompts['run-end'], /--run-nonce|--launch-token/);
   });
 });
 

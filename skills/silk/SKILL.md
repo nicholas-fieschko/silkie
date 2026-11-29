@@ -61,9 +61,9 @@ come, between the owner's other answers. At plan § 6, with a run going, keep th
 `run-ended`, `run-died` or the run's completion notice (run's "Updates for the owner" § 3 gives
 the wrap-up), then § 3 here, and close with one table of what was asked and answered. § 3
 alone says when this session starts a run; plan § 6's line stands where § 3 starts none. A run
-this session only found (another window's) sends it no completion notice: when its watch says
-`run-ended`, treat that as the moment in § 3 that a notice would be, with the switch as it
-stands.
+this session only found (another window's) is not followed: its result, and any stop its owner
+asked for there, never reach this session. When its watch says `run-ended`, say § 3's "N
+items are ready: type `/silk <arguments>`" line, if any are.
 
 ## 3. The next run starts by itself
 
@@ -75,9 +75,10 @@ because nobody is asked.
 as two lines of their own beside the ids it holds, written at § 1: `arguments: <what this
 /silk was given, word for word>` and `auto-launch: on` or `off`. Read them from the file, never
 from memory, and write the switch there each time it changes. No file, or no such line, is
-**off**. Auto-launch starts **on**, unless the first preflight's `passed` holds `maxItems` or
-`"mergeToTrunk": false` (an item count, or `no-merge`, however it was spelled; the preflight
-prints `passed` when it stops too, on every answer but `arguments`): a count is a
+**off**. Each typed `/silk` sets it afresh from its own § 1 preflight: **on**, unless that
+preflight's `passed` holds `maxItems` or `"mergeToTrunk": false` (an item count, or `no-merge`,
+however it was spelled; the preflight prints `passed` when it stops too), or prints no
+`passed` at all (it stopped on `config` or `arguments`, so nothing says what was asked). A count is a
 limit on the session, which a second run would pass, and the preflight of a second run brings
 the trunk up to the last run's work, which `no-merge` asked not to happen. It goes **off**,
 and stays off until the owner types `/silk` again, when any of these happens:
@@ -88,12 +89,12 @@ and stays off until the owner types `/silk` again, when any of these happens:
   stays as it was;
 - the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`, or the watch
   says `run-died` (plan § 1b: a run is never started over one that only looks dead);
-- the owner says, in words, not to start a run, or to wait.
+- the owner says, in words, not to start a run, or to wait before starting one.
 
 Typing anything else does not turn it off. It only means this turn may not launch (run § 0):
-when a launch comes due in such a turn, make none, and say once in that turn "N items are
-ready: type `/silk <the file's arguments>`, or they start with the next run". The switch stays
-on for the next moment below.
+when one of the moments below arrives in such a turn, make no launch, and say once in that
+turn "N items are ready: type `/silk <the file's arguments>` to start them now". The switch
+stays on, and the launch that was missed is made at moment 3.
 
 Whenever it goes off, write `auto-launch: off`, and say so in one line, with why and, when
 items are `ready`, the command that starts the next run with the same arguments: "N items are
@@ -102,17 +103,20 @@ for plan § 6's wherever this session would say it.
 
 **When a launch is due.** With auto-launch on, no run going, and a turn that may launch (run
 § 0: this `/silk` turn or one a notification began, nothing typed in it since), launch at
-either of these moments, and no other:
+one of these moments, and no other:
 
 1. **A run's completion notice**, after its wrap-up update. The notice, not the watch's
    `run-ended` line: only the notice holds the result the switch is read from. On `run-ended`
    alone, wait for the notice. Not after a run whose `outcomes` hold no item that ended
-   `done`, `done-partial` or `planned`: a run that moved nothing would move nothing again. The
-   switch stays on, for moment 2, which is how a run that only parked a question goes on once
-   the owner has answered it.
+   `done`, `done-partial` or `planned`, unless an answer has made an item `ready` since that
+   run started: a run that moved nothing would move nothing again, but one that only parked a
+   question goes on once the owner has answered it. The switch stays on either way.
 2. **An answer that makes an item `ready`** (plan § 5's commit of it), with no run going; and
    when a run of this session has ended, only once its completion notice has been read and
-   the switch settled from it.
+   the switch settled from it (the notice is then moment 1, with that answer counted).
+3. **The first turn that may launch after a launch was missed** in a typed turn, with items
+   still `ready` and no run going: whatever notification begins it (a review agent
+   finishing, a watch line).
 
 **The launch.** Run run § 1's preflight with the arguments from the file, then:
 

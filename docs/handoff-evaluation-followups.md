@@ -32,7 +32,10 @@ two ways. Fix these before the five problems below: they are in what projects lo
 
 **Fixed the same day** (PROGRESS.md, "what the last review found"): items 1 to 5 below, and of
 the edge cases 6, 12 and 13. They stay here as what to watch for in the first real sessions.
-Still open: 7 to 11 and 14 to 16, and the debt.
+Still open: 7 to 11 and 14 to 16, and the debt. The fix for 4 to 6 took two tries: a launch's
+token is shared by every launch of that script, so the marker now also holds a name
+`run-start` gives each run (`run`), and only that name removes it. Known gaps in it, all
+needing two launches within seconds or a misbehaving relay: PROGRESS.md lists them.
 
 1. **Auto-launch and a typed message** (`skills/silk/SKILL.md` § 3). "The owner types
    anything in a turn where a launch was due" turns the switch off, but a launch is only

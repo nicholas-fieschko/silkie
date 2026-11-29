@@ -456,12 +456,21 @@ is still open). Fixed here:
 - **`passed` on every preflight answer past `arguments`**, so `/silk 3` or `/silk no-merge`
   with nothing ready yet still starts with auto-launch off.
 - **`--seen` with no ids** is none seen, for a session's first watch.
-- **A launch really is good once.** `run-start` answers a second time only with `--again`,
-  which the runner passes on the probe's second try alone; the same script launched again
-  over its own live run is `stale-launch`.
-- **A run touches only its own marker.** `run-end` and `finish` take the launch token and
-  leave a marker that holds another launch's; `mark` leaves alone a marker a going run holds
-  under another id; a stale launch removes the lone mark its session made, so it no longer
-  reads as a live run for half an hour.
-- In `/silk` the command to retype is always `/silk`; § 3 alone says when a run starts, and
-  a run the session only found is followed at its `run-ended`.
+- **A launch is good once, and a run has a name.** Two launches of one script carry one
+  token, so the token can't say whose marker it is: `run-start` now names each run (a random
+  id only its answer gives out, kept in the marker as `run`), and `run-end` and `finish`
+  remove the marker only for that name. `run-start` answers a second time only with
+  `--again`, which the runner passes on the probe's second try alone, and only within three
+  minutes of the first. The same script launched again over its own live run is
+  `stale-launch`, and a script refused that way cleans up with no name and no token, which
+  clears a session's lone `mark` and nothing a run holds.
+- **`mark` leaves a going run's marker alone** when asked to record another run id over it.
+- Left as they are: a second launch whose `mark` lands between the first run's `run-start`
+  and its own session's `mark` renames that marker; an agent that runs `run-start` twice gets
+  its own launch refused (a fresh preflight fixes it); two launches seconds apart can clear
+  each other's lone `mark`.
+- In `/silk` the command to retype is always `/silk`; § 3 alone says when a run starts. A
+  run the session only found (another window's) is not followed: its result, and a stop asked
+  for there, never reach this session.
+- A launch missed in a typed turn is made at the first turn that may launch (silk § 3's third
+  moment). Each typed `/silk` sets the switch afresh from its own preflight.

@@ -1542,7 +1542,7 @@ describe('mark, which records the launched run in its marker', () => {
     const { cfg } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
     assert.equal(runStart(dir, cfg).ok, true);
     const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
-    assert.deepEqual(Object.keys(marker), ['startedAt', 'launch']);
+    assert.deepEqual(Object.keys(marker), ['startedAt', 'launch', 'run']);
     assert.equal(runLiveness(cfg).state, 'unknown');
   });
 
@@ -1588,18 +1588,25 @@ describe('mark, which records the launched run in its marker', () => {
     writeFileSync(join(folder, 'agent-a1.jsonl'), '{}\n');
     await mark(dir, { run: 'wf_stale2', dir: folder });
     assert.equal(runLiveness(cfg).state, 'live', 'as the mark alone reads');
-    // What the runner does on stale-launch: run-end, with its own (refused) token.
-    const ended = queueTool([
-      'run-end',
-      '--repo',
-      dir,
-      '--run-file',
-      runFile(cfg),
-      '--launch-token',
-      'tok-refused',
-    ]);
+    // What the runner does for a script refused as stale: run-end with no name and no token.
+    const ended = queueTool(['run-end', '--repo', dir, '--run-file', runFile(cfg)]);
     assert.equal(ended.removed, true, JSON.stringify(ended));
     assert.equal((await preflight(dir)).ok, true);
+  });
+
+  it("marks a run whose run-start came first, and not another run over a mark that isn't its own", async () => {
+    const dir = makeRepo();
+    const cfg = await projectConfig(dir);
+    // run-start first: the marker holds the launch's token and no run id yet.
+    assert.equal(runStart(dir, cfg, 'tok-first').ok, true);
+    const mine = await mark(dir, { run: 'wf_mine', dir: transcriptDir('wf_mine') });
+    assert.equal(mine.written, true, JSON.stringify(mine));
+    // A marker that is only a mark (no launch took a token) is replaced by the next mark.
+    rmSync(runFile(cfg));
+    await mark(dir, { run: 'wf_old', dir: transcriptDir('wf_old') });
+    const next = await mark(dir, { run: 'wf_new', dir: transcriptDir('wf_new') });
+    assert.equal(next.written, true, JSON.stringify(next));
+    assert.equal(JSON.parse(readFileSync(runFile(cfg), 'utf8')).runId, 'wf_new');
   });
 
   for (const label of ['run-end', 'wrap-up']) {

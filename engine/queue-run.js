@@ -2662,6 +2662,7 @@ const RUN_START_SCHEMA = {
   properties: {
     ok: { type: 'boolean' },
     probe: { type: 'string' },
+    run: { type: 'string' },
     problem: { type: 'string' },
     staleLaunch: { type: 'boolean' },
   },
@@ -2682,14 +2683,20 @@ const runStart = (label, again = false) =>
   );
 // Removes the marker when the run ends anywhere but wrap-up's `finish`. A marker left behind
 // reads as a live run until its transcript folder has been quiet long enough to call it dead.
-const endRun = () =>
+// What run-start named this run, which run-end and finish give back: a marker is removed only
+// by the run it names. A script refused as stale has no name, and gives no token either (a
+// live run launched from the same script holds the same one): it clears only a marker that
+// is a session's `mark` and nothing more.
+let runNonce;
+const endRun = ({ refused = false } = {}) =>
   runTool(
     'run-end',
     'Setup',
     toolCommand('run-end', {
       repo: PROJECT,
       'run-file': RUN_FILE,
-      'launch-token': ARGS.launchToken,
+      'run-nonce': refused ? undefined : runNonce,
+      'launch-token': refused ? undefined : ARGS.launchToken,
     }),
     { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
   );
@@ -2716,7 +2723,7 @@ if (stale()) {
   // The session marks every launch it makes, this one too. A marker that holds no launch's
   // token is that mark alone, and would read as a live run; one that does is a live run's,
   // and run-end leaves it.
-  await endRun();
+  await endRun({ refused: true });
   return { error: 'stale-launch', problem: toolProbe.problem };
 }
 if (!toolProbe || !toolProbe.ok) {
@@ -2727,6 +2734,7 @@ if (!toolProbe || !toolProbe.ok) {
   await endRun();
   return { error: 'run-marker-failed', file: RUN_FILE };
 }
+runNonce = typeof toolProbe.run === 'string' && toolProbe.run ? toolProbe.run : undefined;
 
 // The harness hands every agent of a run the newest message the owner typed in the launching
 // turn, as "the user's request", which "wins" over the agent's own task. Relayed so far: "yes",
@@ -3002,6 +3010,7 @@ ${toolCommand('finish', {
   'project-checkout': PROJECT,
   'stop-file': STOP_FILE,
   'run-file': RUN_FILE,
+  'run-nonce': runNonce,
   'launch-token': ARGS.launchToken,
   merge: MERGE_TO_TRUNK,
   trailer: TRAILER_LINES,

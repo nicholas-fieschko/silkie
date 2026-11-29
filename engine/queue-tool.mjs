@@ -7,7 +7,7 @@
 //
 // Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -2069,6 +2069,7 @@ export function writeRunMarker(file, marker) {
 // older is another run's (a launch that skipped the preflight, which clears it): its folder
 // would make this run read dead.
 const MARK_IS_THIS_LAUNCH_MS = 10 * 60_000;
+const AGAIN_WITHIN_MS = 3 * 60_000;
 export function readRunMarker(file) {
   if (!existsSync(file)) return null;
   try {
@@ -2089,10 +2090,19 @@ function cmdRunStart(o) {
   const token = o['launch-token'];
   const found = readRunMarker(file) || {};
   // The same run asking again (--again: the probe's second try, when the first answer was
-  // lost) is answered as the first time. Without the flag it is the same script launched a
-  // second time, over the run that took the token.
-  if (o.again && token && found.launch === token) {
-    return { ok: true, probe: RUN_PROBE, file };
+  // lost) is answered as the first time, for a few minutes: that try follows the first by
+  // seconds. Without the flag, or later, it is the same script launched a second time over
+  // the run that took the token.
+  const started = Date.parse(found.startedAt);
+  if (
+    o.again &&
+    token &&
+    found.launch === token &&
+    found.run &&
+    started &&
+    Date.now() - started < AGAIN_WITHIN_MS
+  ) {
+    return { ok: true, probe: RUN_PROBE, file, run: found.run };
   }
   const waiting =
     launchFile && existsSync(launchFile) ? readFileSync(launchFile, 'utf8').trim() : '';
@@ -2107,30 +2117,42 @@ function cmdRunStart(o) {
   rmSync(launchFile);
   const marked = Date.parse(found.markedAt);
   const mine = marked && Date.now() - marked < MARK_IS_THIS_LAUNCH_MS;
+  // The run's own name for itself, which only this answer gives out: two launches of one
+  // script carry one token, so the token can't say whose marker it is.
+  const runNonce = randomBytes(6).toString('hex');
   writeRunMarker(file, {
     ...(mine ? found : {}),
     startedAt: new Date().toISOString(),
     launch: token,
+    run: runNonce,
   });
-  return { ok: true, probe: RUN_PROBE, file };
+  return { ok: true, probe: RUN_PROBE, file, run: runNonce };
 }
 // For a run that ends before wrap-up (Setup failed, plan edits uncommitted): `finish` never runs.
-// A run removes only its own marker: one that holds another launch's token is a run that
-// started since (after --force, or over a run judged dead that then woke), and stays. One with
-// no token yet is only the session's `mark`, made for the run that is asking.
-function removeOwnMarker(file, token) {
+// A run removes only its own marker, known by the name run-start gave that run alone
+// (--run-nonce). A marker with no launch's token is only a session's `mark`, made for a launch
+// that never took one, and anyone may clear it. Asked with neither name nor match (a script
+// refused as stale, whose token a live run may hold), a launched marker stays.
+function removeOwnMarker(file, { nonce, token } = {}) {
   const marker = readRunMarker(file);
   if (!marker) return { removed: false };
-  if (token && marker.launch && marker.launch !== token) {
-    return { removed: false, kept: "another launch's marker" };
-  }
+  const mine = !marker.launch
+    ? true
+    : nonce
+      ? marker.run === nonce
+      : // A run whose name was lost on the way back (the relay dropped it) still has its token.
+        Boolean(token) && marker.launch === token;
+  if (!mine) return { removed: false, kept: "another run's marker" };
   rmSync(file);
   return { removed: true };
 }
 function cmdRunEnd(o) {
   const file = o['run-file'];
   if (!file) throw new Error('--run-file is required');
-  return { ok: true, ...removeOwnMarker(file, o['launch-token']) };
+  return {
+    ok: true,
+    ...removeOwnMarker(file, { nonce: o['run-nonce'], token: o['launch-token'] }),
+  };
 }
 
 function cmdFinish(o, trailers) {
@@ -2232,7 +2254,8 @@ function cmdFinish(o, trailers) {
   // Last: the run is over once its marker goes, and plan's watch then says so.
   const runFile = o['run-file'];
   const runRemoved = Boolean(
-    runFile && removeOwnMarker(runFile, o['launch-token']).removed,
+    runFile &&
+    removeOwnMarker(runFile, { nonce: o['run-nonce'], token: o['launch-token'] }).removed,
   );
   return {
     ok: true,

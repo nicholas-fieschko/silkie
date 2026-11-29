@@ -208,11 +208,11 @@ export function createHarness({ project, queue, run = script }) {
           if (id !== 'tool-runner') return 'ok';
           return 'toolProbe' in world
             ? world.toolProbe
-            : { ok: true, probe: 'queue-tool-probe' };
+            : { ok: true, probe: 'queue-tool-probe', run: 'run-n1' };
         case 'run-start':
           return 'runStart' in world
             ? world.runStart
-            : { ok: true, probe: 'queue-tool-probe' };
+            : { ok: true, probe: 'queue-tool-probe', run: 'run-n2' };
         case 'run-end':
           return { ok: true, removed: true };
         case 'setup':
