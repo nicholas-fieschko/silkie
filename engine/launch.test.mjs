@@ -1366,6 +1366,51 @@ describe('catch-up', () => {
     );
   });
 
+  it('clears a check worktree a killed catch-up left behind', async () => {
+    const dir = makeRepo({ over: { preMergeCheck: 'true' } });
+    const cfg = await projectConfig(dir);
+    landedRun(dir);
+    const left = join(cfg.worktreeRoot, 'catch-up-0000dead');
+    git(dir, 'worktree', 'add', '-q', '--detach', left, 'main');
+    await going(dir, true);
+    assert.equal((await catchUp(dir)).ok, true);
+    assert.equal(existsSync(left), false);
+    assert.doesNotMatch(git(dir, 'worktree', 'list'), /catch-up-/);
+  });
+
+  // The run commits a fix after catch-up took its commit: a hook on the check's own checkout
+  // stands in for it. redactPaths must still see the leak in the commit the trunk moves to.
+  it('redactPaths reads the commit the trunk would move to, not the branch after it', async () => {
+    const dir = makeRepo({ over: { redactPaths: true, preMergeCheck: 'true' } });
+    const cfg = await projectConfig(dir);
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'landed.txt'), `log at ${cfg.worktreeRoot}/web/out.log\n`);
+    git(dir, 'add', '-A');
+    git(dir, ...IDENTITY, 'commit', '-q', '-m', 'W01: landed', '-m', 'Queue item W01.');
+    git(dir, 'switch', '-q', 'main');
+    const leaky = git(dir, 'rev-parse', 'auto/integration');
+    git(
+      dir,
+      'worktree',
+      'add',
+      '-q',
+      join(cfg.worktreeRoot, 'integration'),
+      'auto/integration',
+    );
+    const hook = join(dir, '.git', 'hooks', 'post-checkout');
+    writeFileSync(
+      hook,
+      `#!/bin/sh\ncase "$PWD" in *catch-up-*) cd ../integration && printf 'clean\\n' > landed.txt && git add -A && git -c user.name=T -c user.email=t@e commit -qm fix ;; esac\n`,
+      { mode: 0o755 },
+    );
+    await going(dir, true);
+    const r = await catchUp(dir);
+    assert.notEqual(git(dir, 'rev-parse', 'auto/integration'), leaky, 'the run moved on');
+    assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
+    assert.match(r.problem, /redactPaths/);
+  });
+
   it('refuses while the trunk has commits the run has not merged yet', async () => {
     const dir = makeRepo();
     landedRun(dir);

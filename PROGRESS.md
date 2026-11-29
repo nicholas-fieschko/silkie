@@ -530,4 +530,5 @@ skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no
 - Catch-up checks one commit and moves the trunk to that commit (review: the run goes on
   committing while a `preMergeCheck` runs, and a fast-forward by branch name took that unchecked).
   The guards check that commit too (third review): `trunkGuards` takes the rev, and catch-up runs
-  `preMergeCheck` in a worktree of its own at the commit, removed after, not in the run's.
+  `preMergeCheck` in a worktree of its own at the commit, removed after, not in the run's. A check
+  worktree a killed catch-up left (a Bash call timing out mid-check) is removed at the next one.

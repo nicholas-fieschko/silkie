@@ -937,6 +937,16 @@ export async function catchUp(repo) {
   // goes on changing: preMergeCheck runs in a worktree of its own at the commit, removed after.
   let checkDir;
   if (project.preMergeCheck) {
+    // One a catch-up killed mid-check left (a Bash call timing out): nothing else removes it.
+    if (existsSync(project.worktreeRoot)) {
+      for (const f of readdirSync(project.worktreeRoot)) {
+        if (f.startsWith('catch-up-')) {
+          g(['worktree', 'remove', '--force', join(project.worktreeRoot, f)]);
+          rmSync(join(project.worktreeRoot, f), { recursive: true, force: true });
+        }
+      }
+      g(['worktree', 'prune']);
+    }
     checkDir = join(project.worktreeRoot, `catch-up-${randomBytes(4).toString('hex')}`);
     const added = g(['worktree', 'add', '-q', '--detach', checkDir, sha]);
     if (!added.ok)
