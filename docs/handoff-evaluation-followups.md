@@ -47,6 +47,11 @@ each run.
   over a run that reads as going (it may not have taken its token yet) unless `--force` says
   that run has ended. A config that doesn't load names no worktree root, so that stop can't.
 - **12.** In `/silk` the command to retype is always `/silk`.
+- **14.** Plan § 1b moves the trunk mid-run only through `launch.mjs catch-up`, which
+  fast-forwards where wrap-up would (the marker records the run's `merge`; nothing unverified;
+  `trunkGuards`) and otherwise says why; plan then leaves the items the run has changed alone.
+  Still open from it: after a `no-merge` run ends, the trunk stays behind `auto/integration`
+  until the next launch, so answering the questions that run parked conflicts the same way.
 
 ### Still open
 
@@ -77,9 +82,6 @@ first`), since only the start is anchored. Only one real `probe:relay` answer ex
 - **11. `/silk` over a marker that reads live but is dead has no path.** Silk § 1 says don't
   ask about `--force`; the owner can only say "it died" by typing, which run § 0 then
   treats as a turn that may not launch.
-- **14. Plan § 1b's `git merge --ff-only auto/integration`** moves the trunk mid-run without
-  `preMergeCheck` or `redactPaths`, and under `no-merge`. The text predates this work;
-  `/silk` makes planning beside a run the default.
 - **15. After compaction** the watch file holds ids, arguments and the switch, but not the run
   id, whether the run is this session's, or the Monitor and cron ids; and the scratchpad
   path is per session, so a fresh session cannot read it, whatever plan § 1b says.
@@ -317,7 +319,7 @@ it in passes by feature. Two things to raise with the owner once that has been t
 
 ## Order suggested
 
-1. The defects still open above (9 to 11 and 14 to 16; 14 first), after reading the transcripts of the
+1. The defects still open above (9 to 11, 15 and 16), after reading the transcripts of the
    first real `/silk` sessions: what the relay probe really answers decides item 10.
 2. § 5: no engine work, and the first `/silk` in P2P archives the queue anyway.
 3. § 3, the decisions file: one clear cause, one item cost 18.7M tokens, and it recurs in

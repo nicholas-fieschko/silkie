@@ -41,6 +41,7 @@ import {
   runLiveness,
   RUNNER,
   stopRun,
+  catchUp,
   TOOL,
   WAKE_GRACE_MS,
 } from './launch.mjs';
@@ -1225,6 +1226,110 @@ describe('preflight, with the opt-in identity keys', () => {
   });
 });
 
+// plan § 1b, mid-run: the trunk takes the run's work only where wrap-up's own merge would.
+describe('catch-up', () => {
+  // A live run whose marker records its merge setting, and a landing it made: a commit the
+  // runner's landing marks, so verify has seen it.
+  const going = async (dir, merge) => {
+    const { file } = await markedRun(dir, { quiet: 5_000 });
+    const marker = JSON.parse(readFileSync(file, 'utf8'));
+    if (merge !== undefined) marker.merge = merge;
+    writeFileSync(file, `${JSON.stringify(marker)}\n`);
+  };
+  const landedRun = (dir, { file = 'landed.txt', marked = true } = {}) => {
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, file), 'W01\n');
+    git(dir, 'add', '-A');
+    git(
+      dir,
+      ...IDENTITY,
+      'commit',
+      '-q',
+      '-m',
+      'W01: landed',
+      ...(marked ? ['-m', 'Queue item W01.'] : []),
+    );
+    git(dir, 'switch', '-q', 'main');
+  };
+  const head = (dir) => git(dir, 'rev-parse', 'main');
+
+  it("fast-forwards the trunk to the run's landed work when the run may merge", async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    await going(dir, true);
+    const r = await catchUp(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, ['fast-forwarded main to auto/integration (1 commits)']);
+    assert.equal(head(dir), git(dir, 'rev-parse', 'auto/integration'));
+  });
+
+  it('leaves the trunk under no-merge', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    await going(dir, false);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'no-merge');
+    assert.equal(head(dir), before);
+  });
+
+  it("leaves the trunk when the marker doesn't say (an older engine's run)", async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    await going(dir);
+    const before = head(dir);
+    assert.equal((await catchUp(dir)).stop, 'no-merge');
+    assert.equal(head(dir), before);
+  });
+
+  it('leaves the trunk while a change on auto/integration is unverified', async () => {
+    const dir = makeRepo();
+    landedRun(dir, { marked: false });
+    await going(dir, true);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'unverified', JSON.stringify(r));
+    assert.match(r.problem, /landed\.txt/);
+    assert.equal(head(dir), before);
+  });
+
+  it("leaves the trunk when the config's guards refuse", async () => {
+    const dir = makeRepo({ over: { redactPaths: true } });
+    const cfg = await projectConfig(dir);
+    landedRun(dir);
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'landed.txt'), `log at ${cfg.worktreeRoot}/web/out.log\n`);
+    git(dir, 'add', '-A');
+    git(dir, ...IDENTITY, 'commit', '-q', '-m', 'W02: landed', '-m', 'Queue item W02.');
+    git(dir, 'switch', '-q', 'main');
+    await going(dir, true);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
+    assert.match(r.problem, /redactPaths/);
+    assert.equal(head(dir), before);
+  });
+
+  it('moves nothing with no run going', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.moved, []);
+    assert.equal(head(dir), before);
+  });
+
+  it('refuses off the trunk', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    await going(dir, true);
+    git(dir, 'switch', '-q', '-c', 'feature');
+    assert.equal((await catchUp(dir)).stop, 'not-on-trunk');
+  });
+});
+
 describe('stop', () => {
   it('writes STOP under the config worktree root, for a live run', async () => {
     const dir = makeRepo();
@@ -1588,7 +1693,7 @@ describe('mark, which records the launched run in its marker', () => {
     const { cfg } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
     assert.equal(runStart(dir, cfg).ok, true);
     const marker = JSON.parse(readFileSync(runFile(cfg), 'utf8'));
-    assert.deepEqual(Object.keys(marker), ['startedAt', 'launch', 'run']);
+    assert.deepEqual(Object.keys(marker), ['startedAt', 'launch', 'run', 'merge']);
     assert.equal(runLiveness(cfg).state, 'unknown');
   });
 

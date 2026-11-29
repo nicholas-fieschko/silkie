@@ -326,6 +326,14 @@ describe('the skills', () => {
     assert.match(first, /launch\.mjs" questions --repo \.`\s+says so as `running`/);
   });
 
+  it('/silkie:plan moves the trunk mid-run only through catch-up, never by hand', () => {
+    const plan = skill('plan');
+    const mid = plan.slice(plan.indexOf('## 1b.'), plan.indexOf('## 3.'));
+    assert.match(mid, /launch\.mjs" catch-up --repo \./);
+    assert.doesNotMatch(plan, /git merge --ff-only/);
+    assert.match(mid, /until a catch-up passes, leave alone every item/);
+  });
+
   it('/silkie:stop says nothing was written when no run is live', () => {
     const stop = skill('stop');
     assert.match(stop, /On `"written": false`, nothing was written/);

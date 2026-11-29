@@ -774,6 +774,17 @@ describe("the run's marker", () => {
     assert.equal(existsSync(join(r.auto, 'LAUNCH')), false, 'the token is taken');
   });
 
+  it('run-start records whether wrap-up may merge the trunk, for plan to follow mid-run', () => {
+    const r = makeRepo();
+    const read = (f) => JSON.parse(readFileSync(f, 'utf8')).merge;
+    const merging = join(r.auto, 'a', 'RUN');
+    tool(r, 'run-start', { 'run-file': merging, ...prepared(r), merge: true });
+    assert.equal(read(merging), true);
+    const not = join(r.auto, 'b', 'RUN');
+    tool(r, 'run-start', { 'run-file': not, ...prepared(r) });
+    assert.equal(read(not), false);
+  });
+
   it('names every run afresh, also for the same token', () => {
     const r = makeRepo();
     const marker = join(r.auto, 'RUN');

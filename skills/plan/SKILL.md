@@ -92,12 +92,22 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
 Every pick merges the trunk into `auto/integration`, so an answer committed on the trunk reaches
 the running queue at its next pick, and an uncommitted one never does. So mid-run:
 
-- Check `git symbolic-ref --short HEAD` is the trunk, then `git merge --ff-only
-auto/integration` **before the first edit**. If it can't fast-forward, stop and say why: two
-  diverged copies of the queue stop the run at its next pick.
-- Before each commit, fast-forward again: the run commits every few minutes. With your edits
+- **Catch up before the first edit**, and never move the trunk by hand:
+
+  ```bash
+  node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" catch-up --repo .
+  ```
+
+  It fast-forwards the trunk to `auto/integration` only where the run's own wrap-up would
+  (launched without `no-merge`, nothing unverified, the config's guards pass). When it answers
+  with a `stop`, say its `problem` in a line; until a catch-up passes, leave alone every item
+  whose block differs between the trunk and `auto/integration` (`git diff <trunk>
+auto/integration -- <queue>`): an edit there conflicts at the next pick. That includes the
+  run's questions, which wait until the run has ended. Other items can be worked on.
+
+- Before each commit, catch up again: the run commits every few minutes. With your edits
   uncommitted, save them with `git diff > <scratchpad>/answers.patch`, `git checkout --` those
-  files, fast-forward, then `git apply --3way` the patch, and check `read` still parses.
+  files, catch up, then `git apply --3way` the patch, and check `read` still parses.
 - **Commit only under `<planDir>`**, staged by path (`git commit -m … -- <planDir>…`). The runner
   treats any other path as something verify can see, so a commit to code or config makes every
   item in flight verify again, and can stop wrap-up's fast-forward of the trunk. Keep such
@@ -116,8 +126,8 @@ auto/integration` **before the first edit**. If it can't fast-forward, stop and 
   ```
 
   `<ids>`, comma-separated: the question items already shown in § 1's table or asked this
-  session; `--seen` with nothing after it when there are none yet. Each `question <id> · <title>` line is one the run just parked: fast-forward (above),
-  read its entry, and ask it as § 4 does, at the next pause between the owner's answers, never
+  session; `--seen` with nothing after it when there are none yet. Each `question <id> · <title>` line is one the run just parked: catch up (above),
+  read its entry, and ask it as § 4 does (if the catch-up refused, it waits for the run's end), at the next pause between the owner's answers, never
   over a question already open. Two lines end the watch, and it exits by itself on either, so
   it needs no loop around it: `run-ended`, once the run's marker is gone (wrap-up removes it
   last, so not between picks, nor while only planners work); and `run-died <run id> (<why>)`,
@@ -137,7 +147,7 @@ Group 2, when picked. Not these, each listed in one line with why:
   aren't there yet;
 - any of them while `git log <trunk>..auto/integration` is not empty, since the planner reads
   this checkout and would plan against stale code: say so, and suggest merging first (§ 1b's
-  fast-forward).
+  catch-up).
 
 An item whose note says it needs splitting is redrafted as its split, without asking (§ 3a).
 

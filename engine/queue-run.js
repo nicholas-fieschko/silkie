@@ -2678,6 +2678,7 @@ const runStart = (label, again = false) =>
       'run-file': RUN_FILE,
       'launch-file': `${AUTO}/LAUNCH`,
       'launch-token': ARGS.launchToken,
+      merge: MERGE_TO_TRUNK,
       again,
     }),
     RUN_START_SCHEMA,

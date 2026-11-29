@@ -53,18 +53,18 @@ run in a project is best `/silkie:run 1`, one item.
 
 ## Layout
 
-| Path                      | What                                                                     |
-| ------------------------- | ------------------------------------------------------------------------ |
-| `engine/queue-run.js`     | The Workflow script. It reads no file: a launch's copy holds its args    |
-| `engine/queue-tool.mjs`   | The queue's parser, scheduler and git bookkeeping, one JSON per command  |
-| `engine/config.mjs`       | Loads, checks and fills in a project's config                            |
-| `engine/launch.mjs`       | `/silkie:run`'s preflight, the run marker's liveness, plan's watch, stop |
-| `skills/`, `agents/`      | The plugin's skills and the finding verifier                             |
-| `engine/prompts/`         | The engine's own wording, for any text a project doesn't give            |
-| `test/runner-harness.mjs` | The runner on stub agents: no tokens spent                               |
-| `test/fixtures/p2p/`      | The full-featured config the runner's tests run under (P2P's, as it was) |
-| `test/fixtures/sample/`   | The smallest config: one lane, no devices, no deploys                    |
-| `scripts/release.mjs`     | `npm run release`: moves `../silkie-live` to `main`                      |
+| Path                      | What                                                                                          |
+| ------------------------- | --------------------------------------------------------------------------------------------- |
+| `engine/queue-run.js`     | The Workflow script. It reads no file: a launch's copy holds its args                         |
+| `engine/queue-tool.mjs`   | The queue's parser, scheduler and git bookkeeping, one JSON per command                       |
+| `engine/config.mjs`       | Loads, checks and fills in a project's config                                                 |
+| `engine/launch.mjs`       | `/silkie:run`'s preflight, the run marker's liveness, plan's watch and mid-run catch-up, stop |
+| `skills/`, `agents/`      | The plugin's skills and the finding verifier                                                  |
+| `engine/prompts/`         | The engine's own wording, for any text a project doesn't give                                 |
+| `test/runner-harness.mjs` | The runner on stub agents: no tokens spent                                                    |
+| `test/fixtures/p2p/`      | The full-featured config the runner's tests run under (P2P's, as it was)                      |
+| `test/fixtures/sample/`   | The smallest config: one lane, no devices, no deploys                                         |
+| `scripts/release.mjs`     | `npm run release`: moves `../silkie-live` to `main`                                           |
 
 ## A project's config
 

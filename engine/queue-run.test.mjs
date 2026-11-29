@@ -1890,6 +1890,15 @@ describe("the run's marker", () => {
     assert.ok(first.includes(RUN_FILE), first);
   });
 
+  it('records the run’s merge setting, which plan’s catch-up follows', async () => {
+    const merging = makeWorld();
+    await runWith(merging, { ...ONE, mergeToTrunk: true });
+    assert.match(merging.prompts['probe:tool-runner'], / run-start [^\n]*--merge\b/);
+    const not = makeWorld();
+    await runWith(not, { ...ONE, mergeToTrunk: false });
+    assert.doesNotMatch(not.prompts['probe:tool-runner'], /--merge\b/);
+  });
+
   it('Setup leaves a stop request alone: one made since launch is for this run', async () => {
     const world = makeWorld();
     await runWith(world, { maxItems: 1 });

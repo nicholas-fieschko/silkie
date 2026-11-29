@@ -2125,6 +2125,8 @@ function cmdRunStart(o) {
     startedAt: new Date().toISOString(),
     launch: token,
     run: runNonce,
+    // Whether wrap-up may fast-forward the trunk, which plan's catch-up mid-run follows.
+    merge: Boolean(o.merge),
   });
   return { ok: true, probe: RUN_PROBE, file, run: runNonce };
 }

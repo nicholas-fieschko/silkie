@@ -869,6 +869,71 @@ export async function stopRun(repo) {
   return { ok: true, written: true, file, run };
 }
 
+// Planning beside a run (plan § 1b): the trunk takes the run's work before an edit, so an answer
+// lands on the run's copy of the item and the next pick merges it cleanly. It moves only where
+// the run's own wrap-up would move it (finish): the run was launched with mergeToTrunk, no
+// verify-relevant change is unverified, and the config's guards pass. Otherwise it says why, and
+// the trunk waits for wrap-up or the next launch.
+export async function catchUp(repo) {
+  const project = await projectConfig(repo);
+  const g = (argv) => git(repo, argv, project.gitEnv);
+  const { trunk } = project;
+  const refuse = (stop, problem) => ({ ok: false, stop, problem, moved: [] });
+  const branch = g(['symbolic-ref', '--short', 'HEAD']);
+  if (!branch.ok || branch.out !== trunk) {
+    return refuse(
+      'not-on-trunk',
+      `the checkout is on ${branch.ok ? branch.out : 'a detached HEAD'}, not ${trunk}`,
+    );
+  }
+  const run = runLiveness(project);
+  if (run.state === 'none' || run.state === 'dead') {
+    return {
+      ok: true,
+      moved: [],
+      run,
+      why: 'no run is going: the trunk waits for the next launch',
+    };
+  }
+  const marker = readRunMarker(runFile(project)) || {};
+  if (marker.merge !== true) {
+    return refuse(
+      'no-merge',
+      marker.merge === false
+        ? `the run was launched with no-merge: ${trunk} takes its work at the next launch, not now`
+        : `the run's marker doesn't say whether it may merge (an engine from before run-start recorded it, or a run not started yet): ${trunk} waits`,
+    );
+  }
+  if (!g(['rev-parse', '-q', '--verify', `${INTEGRATION_BRANCH}^{commit}`]).ok) {
+    return { ok: true, moved: [], run, why: `no ${INTEGRATION_BRANCH} yet` };
+  }
+  const ahead =
+    Number(g(['rev-list', '--count', `${trunk}..${INTEGRATION_BRANCH}`]).out) || 0;
+  if (!ahead) return { ok: true, moved: [], run, why: `${trunk} is up to date` };
+  if (!g(['merge-base', '--is-ancestor', trunk, INTEGRATION_BRANCH]).ok) {
+    return refuse(
+      'trunk-diverged',
+      `${trunk} has commits ${INTEGRATION_BRANCH} lacks: the next pick merges them, then catch up again`,
+    );
+  }
+  const unverified = unverifiedSince(repo, trunk, INTEGRATION_BRANCH).files;
+  if (unverified.length) {
+    return refuse(
+      'unverified',
+      `${INTEGRATION_BRANCH} has changes no verify has run on (${unverified.slice(0, 5).join(', ')}): ${trunk} waits for the next landing`,
+    );
+  }
+  const guard = trunkGuards(repo, trunk, join(project.worktreeRoot, 'integration'));
+  if (guard) return refuse('pre-merge-check', guard);
+  const ff = g(['merge', '--ff-only', INTEGRATION_BRANCH]);
+  if (!ff.ok) return refuse('trunk-diverged', `${trunk} can't fast-forward: ${ff.err}`);
+  return {
+    ok: true,
+    moved: [`fast-forwarded ${trunk} to ${INTEGRATION_BRANCH} (${ahead} commits)`],
+    run,
+  };
+}
+
 // The skill's input on stdin, one per line, so no quoting can break it: `args: <the arguments>`
 // and `trailer: <an attribution line>` (repeated). Other lines are refused.
 export function parseStdinInput(text) {
@@ -946,12 +1011,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (command === 'preflight') result = await preflight(o.repo, o);
     else if (command === 'stop') result = await stopRun(o.repo);
     else if (command === 'mark') result = await mark(o.repo, o);
+    else if (command === 'catch-up') result = await catchUp(o.repo);
     else if (command === 'questions') {
       result = await questions(o.repo, o);
       if (result === null) process.exit(0);
     } else
       throw new Error(
-        `unknown command "${command}"; one of preflight, mark, stop, questions`,
+        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up`,
       );
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };

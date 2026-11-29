@@ -509,3 +509,19 @@ Items 7 and 8 of `docs/handoff-evaluation-followups.md`. No skill text changes.
   that doesn't load names no worktree root, so that stop has nothing to clear.
 - The `STOP` that a failed finish leaves is removed by the next preflight as stale, with its
   note; it's the abnormal `stoppedBecause` that keeps `/silk` from following the run.
+
+## 2026-11-29: the trunk moves mid-run only where wrap-up would
+
+Item 14 of `docs/handoff-evaluation-followups.md` (owner, 2026-11-29: a guarded catch-up).
+Plan § 1b fast-forwarded the trunk to `auto/integration` by hand before each edit, so an answer
+lands on the run's copy of the item (an answer sets `Status`, which the run changed too). That
+skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no-merge`.
+
+- `launch.mjs catch-up --repo .` fast-forwards only where wrap-up's `finish` would: the run's
+  marker says `merge: true` (run-start now records the run's `mergeToTrunk`; a marker without
+  it is refused), nothing verify-relevant is unverified, and `trunkGuards` pass. Otherwise a
+  `stop` (`no-merge`, `unverified`, `pre-merge-check`, `trunk-diverged`, `not-on-trunk`) with
+  the `problem`. With no run going it moves nothing.
+- Plan § 1b (and § 2's pointer to it) runs it before the first edit and before each commit, and
+  while it refuses leaves alone every item whose block differs between the trunk and
+  `auto/integration`; the run's questions wait for its end.
