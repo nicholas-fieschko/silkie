@@ -946,6 +946,31 @@ describe('preflight', () => {
     assert.equal(existsSync(launchFile(ok.args.project)), false);
   });
 
+  // Each early stop on its own, before the trunk or liveness is looked at.
+  const earlyStops = {
+    arguments: { argsText: 'two' },
+    'no-queue': { before: (dir) => rmSync(join(dir, 'plan/QUEUE.md')) },
+    'not-on-trunk': { before: (dir) => git(dir, 'switch', '-q', '-c', 'feature') },
+  };
+  for (const [reason, { argsText, before }] of Object.entries(earlyStops)) {
+    it(`a preflight that stops at ${reason} leaves nothing launchable from the one before`, async () => {
+      const dir = makeRepo();
+      const ok = await preflight(dir, { argsText: '1' });
+      before?.(dir);
+      assert.equal((await preflight(dir, { argsText })).stop, reason);
+      assert.equal(existsSync(launchFile(ok.args.project)), false, 'the token');
+      assert.equal(existsSync(ok.scriptPath), false, 'the launch copy');
+    });
+  }
+
+  it('a preflight that stops at not-a-repo removes the token, with no git folder to look in', async () => {
+    const dir = makeRepo();
+    const ok = await preflight(dir, { argsText: '1' });
+    rmSync(join(dir, '.git'), { recursive: true, force: true });
+    assert.equal((await preflight(dir)).stop, 'not-a-repo');
+    assert.equal(existsSync(launchFile(ok.args.project)), false);
+  });
+
   it("a refusal for a live run leaves that run's launch alone", async () => {
     const dir = makeRepo();
     const ok = await preflight(dir, { argsText: '1' });

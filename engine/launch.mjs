@@ -537,8 +537,23 @@ export async function preflight(
     return stop('config', { problem: String(e.message || e).trim() });
   }
 
+  // Whatever an earlier preflight prepared is no longer the launch: this one decides afresh,
+  // at whichever stop it comes to, but one: a run that is going may not have taken its token
+  // yet, so past the early stops the clearing waits for the liveness check. (A config that
+  // doesn't load names no worktree root, so that stop has nothing to clear.)
+  const clearLaunch = () => {
+    if (dryRun) return;
+    rmSync(launchFile(project), { force: true });
+    try {
+      rmSync(launchScriptPath(repo, project.gitEnv), { force: true });
+    } catch {
+      // not a git checkout: there is no launch copy, and the stop below says why
+    }
+  };
+  const stopFresh = (reason, detail) => (clearLaunch(), stop(reason, detail));
+
   const parsed = parseRunArgs(argsText, project);
-  if (!parsed.ok) return stop('arguments', { problems: parsed.problems });
+  if (!parsed.ok) return stopFresh('arguments', { problems: parsed.problems });
   const { args, updates } = parsed;
   passed = { ...args };
   const g = (argv) => git(repo, argv, project.gitEnv);
@@ -547,14 +562,14 @@ export async function preflight(
 
   // 1. A queue, a checkout on the trunk, and no run already working in it.
   if (!existsSync(join(project.root, project.queue))) {
-    return stop('no-queue', { problem: `no ${project.queue}` });
+    return stopFresh('no-queue', { problem: `no ${project.queue}` });
   }
   if (!g(['rev-parse', '--is-inside-work-tree']).ok) {
-    return stop('not-a-repo', { problem: `${repo} is not a git checkout` });
+    return stopFresh('not-a-repo', { problem: `${repo} is not a git checkout` });
   }
   const branch = g(['symbolic-ref', '--short', 'HEAD']);
   if (!branch.ok || branch.out !== project.trunk) {
-    return stop('not-on-trunk', {
+    return stopFresh('not-on-trunk', {
       problem: `the checkout is on ${branch.ok ? branch.out : 'a detached HEAD'}, not ${project.trunk}`,
     });
   }
@@ -601,11 +616,7 @@ export async function preflight(
       `${runName} died with nothing in progress (${liveness.why}); its marker goes at this launch`,
     );
   }
-  // Whatever an earlier preflight prepared is no longer the launch: this one decides afresh.
-  if (!dryRun) {
-    rmSync(launchFile(project), { force: true });
-    rmSync(launchScriptPath(repo, project.gitEnv), { force: true });
-  }
+  clearLaunch();
   // A stop request belongs to the run it was made for, and none is live (or --force says so).
   const stopFile = join(project.worktreeRoot, 'STOP');
   if (existsSync(stopFile)) {

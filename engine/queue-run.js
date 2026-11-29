@@ -3070,7 +3070,13 @@ const ended = finish ? { ok: true, kept: finish.runKept } : await endRun();
 // launch: say so, where it would otherwise pass unseen.
 const markerLeft = markerStays(ended);
 if (markerLeft) log(MARKER_LEFT);
-const stoppedBecause = stopReason || 'no unblocked work left';
+// A wrap-up whose finish didn't come back ok may have left a stop request, a merge or the marker
+// half done: the run did not end normally, so /silk follows it with nothing.
+const stoppedBecause =
+  stopReason ||
+  (finish
+    ? 'no unblocked work left'
+    : "the wrap-up's finish did not complete; check the trunk and the queue, then run again");
 const mergeSteps = !finish
   ? null
   : finish.upToDate

@@ -21,77 +21,50 @@ where the code is, and the smallest fix that the evidence supports. Nothing here
 
 ## First: defects in the 2026-11-28 work itself
 
-That work is released (`live` at `173e954`) and has not yet run against a real project. A
-last pair of adversarial reviews over the whole range, after release, found the following.
-`npm run verify` was green twice (560 pass, 2 skipped) and 44 of 45 mutations aimed at the
-late fixes were killed, so these are interactions no test sets up, and skill text that reads
-two ways. Fix these before the five problems below: they are in what projects load now.
-"Confirmed" means reproduced by running the engine in a copy.
+That work is released (`live` at `6ce426a`, all of 2026-11-28) and has not yet run against a
+real project (checked 2026-11-28 23:00: no `/silk` and no run in either project since). Two
+adversarial reviews over the whole range found what follows: interactions no test sets up, and
+skill text that reads two ways. "Confirmed" means reproduced by running the engine in a copy.
 
-### Likely in normal use
+### Fixed (PROGRESS.md, "what the last review found" and the section after it)
 
-**Fixed the same day** (PROGRESS.md, "what the last review found"): items 1 to 5 below, and of
-the edge cases 6, 12 and 13. They stay here as what to watch for in the first real sessions.
-Still open: 7 to 11 and 14 to 16, and the debt. Item 1 was settled by cutting the relaunch
-back to one case (owner, 2026-11-28): the completion notice of a run the session launched;
-the wider moments it describes no longer exist, and item 13 went with them. The fix for 4 to 6 took two tries: a launch's
-token is shared by every launch of that script, so the marker now also holds a name
-`run-start` gives each run (`run`), and only that name removes it. Known gaps in it, all
-needing two launches within seconds or a misbehaving relay: PROGRESS.md lists them. Also
-open from the last checks: a run name mistyped by a relay leaves the marker (reported as
-`markerLeft`, not repaired); `finish`'s `runKept` and `run-end`'s `kept` are optional fields a
-relay can drop; a stop made in another window after a run's marker has gone, but before
-`/silk`'s next preflight, is removed as stale; a run whose wrap-up did not finish can still be
-followed by the next (its `stoppedBecause` reads normal).
+Watch for these in the first real sessions; the descriptions are in git history
+(`ffb1ea0^:docs/handoff-evaluation-followups.md`). Don't re-implement their old fix directions:
+items 4 to 6 moved from matching the launch token to a run name (`run`) that `run-start` gives
+each run.
 
-1. **Auto-launch and a typed message** (`skills/silk/SKILL.md` § 3). "The owner types
-   anything in a turn where a launch was due" turns the switch off, but a launch is only
-   "due" in a turn that may launch, which a typed-begun turn never is. Read one way, any
-   chat ("what does W32 do?") turns auto-launch off until `/silk` is retyped; read the other,
-   the switch stays on and ready items sit with nothing said. Decide which, and say it. The
-   same applies after a run that only parked a question: "moved nothing" turns the switch
-   off, and the owner's answer is the very thing that should launch.
-2. **`/silk 3` or `/silk no-merge` with nothing ready yet** (silk § 3). The switch starts on
-   "unless the first preflight's `passed` holds `maxItems` or `mergeToTrunk: false`", and only
-   an `ok` preflight prints `passed`. Confirmed: on `nothing-ready` or `uncommitted-plans`
-   there is none, so the limit goes unseen, later approvals launch runs past it, and a
-   relaunch preflight moves the trunk under `no-merge`. Fix: have the preflight print what
-   it parsed (`passed`) on every stop past `arguments`, and pin it in `launch.test.mjs`.
-3. **The first watch of a session** (`skills/plan/SKILL.md` § 1b). The command ends
-   `--seen <ids>`, and with no ids the CLI answers `--seen needs a value` and exits 1.
-   Confirmed. Fix in `parseCli`: `--seen` with nothing after it is an empty list.
-4. **A stale launch, then the skill's own `mark`** (`launch.mjs` `mark`; `queue-run.js`, the
-   `stale-launch` exit). The session marks right after the Workflow call, before run-start
-   has answered. Confirmed: with no other run, the marker then reads live for 30 minutes
-   and the documented remedy ("run the preflight again") gets `run-in-progress`; with a run
-   live, `mark` replaces that run's id and folder with the stale run's, and 31 minutes later
-   the live run reads dead. Fix direction: `mark` refuses to replace the id and folder of
-   a marker whose `launch` is set and which names another run; the `stale-launch` exit
-   removes a marker that has no `launch` field.
-5. **"A launch is good once" is not true while its marker stands** (`queue-tool.mjs`
-   `cmdRunStart`: `found.launch === token` returns ok). Confirmed: the same `scriptPath`
-   launched a second time while the first run is live gets `ok`, and two runs share the
-   worktrees. The shortcut is there for the probe's second try. Fix direction: only the
-   fallback call (label `run-start`) passes a flag that asks for the repeat. A resume
-   (`resumeFromRunId`) replays the cached answer and cannot be refused in the script; the
-   run skill forbids it. README and PROGRESS state the stronger property.
+1. Auto-launch and a typed message: cut back to one launch moment (owner, 2026-11-28), the
+   completion notice of a run this session launched. Item 13 went with it.
+2. `passed` is on every preflight stop past `arguments`.
+3. `--seen` with no ids is none seen.
+4. to 6. `mark` leaves a going run's marker alone; `run-start` answers twice only with
+   `--again`; `finish` and `run-end` remove only their own run's marker.
+5. A stop made during wrap-up: `finish` removes `STOP` last, and a run whose finish didn't
+   come back ok ends abnormally (`stoppedBecause` says the finish did not complete), so `/silk`
+   doesn't follow it. That also closed "a run whose wrap-up did not finish can still be
+   followed".
+6. Every preflight stop past `config` clears the previous launch (a config that doesn't load
+   names no worktree root). `run-in-progress` still doesn't: the run may not have taken its
+   token yet.
+7. In `/silk` the command to retype is always `/silk`.
 
-### Edge cases
+### Still open
 
-6. **`finish` and `run-end` remove whatever `RUN` and `STOP` are there.** Confirmed: after
-   `--force` over a run that was in fact alive, the old run's `finish` removes the new run's
-   marker, and the next preflight starts a third. Same root for a run judged dead that
-   wakes, and for `run-marker-failed` after a stale launch whose flag the relay dropped.
-   Fix direction: pass the launch token to `finish` and `run-end`; remove `RUN` only when
-   `marker.launch` matches.
-7. **A stop made during wrap-up can be lost.** `finish` removes `STOP` as its first
-   statement and can throw later (confirmed at the tool); `stopRequested` is then false and
-   auto-launch starts the next run. Remove `STOP` at the end of `finish`, beside the marker.
-8. **A preflight that stops at `arguments`, `config`, `no-queue`, `not-a-repo` or
-   `not-on-trunk` leaves the previous launch launchable** (the clearing in `preflight` comes
-   after those returns). Confirmed. Move it up, and test more than the one stop.
-9. **`endRun` dying on an early exit** leaves a marker that reads live for 30 minutes; only
-   `relayed-request` reports it (`markerLeft`), and no skill says what to do with that.
+Gaps left in the fixes, each needing a misbehaving relay or two launches seconds apart (the
+last bullet's three are in PROGRESS.md too):
+
+- A run name mistyped by a relay leaves the marker (reported as `markerLeft`, not repaired).
+- `finish`'s `runKept` and `run-end`'s `kept` are optional fields a relay can drop.
+- A stop made in another window after a run's marker has gone, but before `/silk`'s next
+  preflight, is removed as stale.
+- A second launch whose `mark` lands between the first run's `run-start` and its own `mark`
+  renames that marker; an agent that runs `run-start` twice gets its own launch refused; two
+  launches seconds apart can clear each other's lone `mark`.
+
+From the review:
+
+9. **`markerLeft` outside `/silk`.** A run now reports it at every exit, and silk § 3 says to
+   tell the owner; a plain `/silkie:run` (run § 2's wrap-up) says nothing about it.
 10. **Relay guard, both directions** (`RUN_COMMAND`, `NOTHING_RELAYED`). Refused though
     harmless: "nothing relayed" answers the pattern doesn't know (`null`, `-`, "There is no
     such block."), which matters in every notification-started launch; a framed copy ("The
@@ -103,20 +76,13 @@ first`), since only the start is anchored. Only one real `probe:relay` answer ex
 11. **`/silk` over a marker that reads live but is dead has no path.** Silk § 1 says don't
     ask about `--force`; the owner can only say "it died" by typing, which run § 0 then
     treats as a turn that may not launch.
-12. **Two commands for one situation.** Silk § 1 and run § 0 say "type `/silkie:run`"; silk
-    § 3 says "type `/silk <arguments>`". In a `/silk` session the first turns auto-launch off
-    for good. Say `/silk` throughout silk.
-13. **Silk § 2's last sentence adds a third launch moment** ("where plan § 6 would say to
-    type `/silk` … § 3 launches instead") that § 3's "and no other" rules out, and a run this
-    session only found (another window's) never sends it a completion notice: `run-ended`
-    arrives and § 3 says wait.
-14. **Plan § 1b's `git merge --ff-only auto/integration`** moves the trunk mid-run without
+12. **Plan § 1b's `git merge --ff-only auto/integration`** moves the trunk mid-run without
     `preMergeCheck` or `redactPaths`, and under `no-merge`. The text predates this work;
     `/silk` makes planning beside a run the default.
-15. **After compaction** the watch file holds ids, arguments and the switch, but not the run
+13. **After compaction** the watch file holds ids, arguments and the switch, but not the run
     id, whether the run is this session's, or the Monitor and cron ids; and the scratchpad
     path is per session, so a fresh session cannot read it, whatever plan § 1b says.
-16. **A batch's shared commit is by path**, so it carries readiness fixes folded into other
+14. **A batch's shared commit is by path**, so it carries readiness fixes folded into other
     items the owner hasn't answered yet (plan § 5 forbids committing those).
 
 ### Debt
@@ -350,7 +316,7 @@ it in passes by feature. Two things to raise with the owner once that has been t
 
 ## Order suggested
 
-1. The defects still open above (7 to 11, 14 to 16), after reading the transcripts of the
+1. The defects still open above (9 to 11, 14 to 16; 14 first), after reading the transcripts of the
    first real `/silk` sessions: what the relay probe really answers decides item 10.
 2. § 5: no engine work, and the first `/silk` in P2P archives the queue anyway.
 3. § 3, the decisions file: one clear cause, one item cost 18.7M tokens, and it recurs in

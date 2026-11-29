@@ -489,3 +489,20 @@ is still open). Fixed here:
 - Release note: don't release between a preflight and its launch. A launch copy written by
   the engine before run names, run against this one, leaves its marker (it reads as a live
   run until its folder has been quiet half an hour).
+
+## 2026-11-28: a stop at wrap-up, and every preflight stop clears the last launch
+
+Items 7 and 8 of `docs/handoff-evaluation-followups.md`. No skill text changes.
+
+- **A stop made during wrap-up is kept** (`queue-tool.mjs` `cmdFinish`): `finish` removes
+  `STOP` last, beside the marker, after everything that can throw. And a run whose finish
+  didn't come back ok (wrap-up died, or `finish` answered not ok) now ends with
+  `stoppedBecause` "the wrap-up's finish did not complete; …" instead of the normal end, so
+  silk § 3 (which follows only `no unblocked work left`) starts nothing after it. That run may
+  have left a stop request, a merge or its marker half done; this also closes "a run whose
+  wrap-up did not finish can still be followed".
+- **Every preflight stop past `config` clears the previous launch** (`launch.mjs`
+  `preflight`): `arguments`, `no-queue`, `not-a-repo` and `not-on-trunk` now remove the waiting
+  token and the launch copy, as the later stops did. `run-in-progress` still leaves them: that
+  run's first command may not have taken its token yet. A config that doesn't load names no
+  worktree root, so that stop has nothing to clear.

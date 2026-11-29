@@ -2815,6 +2815,29 @@ describe('finish', () => {
     assert.equal(existsSync(marker), false);
   });
 
+  it('keeps the stop file when it fails partway, so the run reads as stopped', () => {
+    const r = makeRepo();
+    landSomething(r);
+    nickEdits(
+      r,
+      '- A01: an existing line.\n',
+      '- A01: an existing line, edited.\n',
+      'Note',
+    );
+    writeFileSync(join(r.integration, 'stray.txt'), 'left by an agent\n');
+    writeFileSync(join(r.auto, 'STOP'), '');
+    const out = tool(r, 'finish', {
+      'project-checkout': r.project,
+      'stop-file': join(r.auto, 'STOP'),
+    });
+    assert.match(
+      out.problem || out.error || '',
+      /uncommitted changes/,
+      JSON.stringify(out),
+    );
+    assert.ok(existsSync(join(r.auto, 'STOP')));
+  });
+
   it("removes the stop file, deletes landed items' wip branches and says what to run after merging", () => {
     const r = makeRepo();
     landSomething(r);

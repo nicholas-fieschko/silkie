@@ -1862,6 +1862,22 @@ describe('a stop request, in what the run returns', () => {
   });
 });
 
+// /silk follows a run only when `stoppedBecause` is the normal end; a finish that didn't come
+// back may have left a stop request it never reported.
+describe('a wrap-up whose finish did not complete', () => {
+  // With no item count, so nothing else ends the run early.
+  it('ends the run abnormally when wrap-up dies', async () => {
+    const { result } = await runWith(makeWorld({ dies: { 'wrap-up': 1 } }));
+    assert.match(result.stoppedBecause, /finish did not complete/);
+  });
+
+  it('ends the run abnormally when finish answers not ok', async () => {
+    const world = makeWorld({ finishExtra: { ok: false, problem: 'git said no' } });
+    const { result } = await runWith(world);
+    assert.match(result.stoppedBecause, /finish did not complete/);
+  });
+});
+
 describe("the run's marker", () => {
   const RUN_FILE = `--run-file '${P2P_PROJECT.worktreeRoot}/RUN'`;
 

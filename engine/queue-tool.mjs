@@ -2161,11 +2161,6 @@ function cmdRunEnd(o) {
 function cmdFinish(o, trailers) {
   const { repo } = o;
   const project = o['project-checkout'];
-  let stopRemoved = false;
-  if (o['stop-file'] && existsSync(o['stop-file'])) {
-    rmSync(o['stop-file']);
-    stopRemoved = true;
-  }
   const items = parseQueue(readQueueFile(repo));
   // A done item's wip branch goes once the landed commit its status names is on the
   // integration branch or the trunk: that landing ran the full verify, so the parked copy
@@ -2260,6 +2255,13 @@ function cmdFinish(o, trailers) {
     ? removeOwnMarker(runFile, { nonce: o['run-nonce'], token: o['launch-token'] })
     : { removed: false };
   const runRemoved = marker.removed;
+  // The stop request goes with the run, after everything above that can throw: a finish that
+  // fails leaves it, and the run then reads as stopped, not as one to follow.
+  let stopRemoved = false;
+  if (o['stop-file'] && existsSync(o['stop-file'])) {
+    rmSync(o['stop-file']);
+    stopRemoved = true;
+  }
   return {
     ok: true,
     merged,
