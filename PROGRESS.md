@@ -529,3 +529,5 @@ skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no
   `auto/integration`; the run's questions wait for its end.
 - Catch-up checks one commit and moves the trunk to that commit (review: the run goes on
   committing while a `preMergeCheck` runs, and a fast-forward by branch name took that unchecked).
+  The guards check that commit too (third review): `trunkGuards` takes the rev, and catch-up runs
+  `preMergeCheck` in a worktree of its own at the commit, removed after, not in the run's.

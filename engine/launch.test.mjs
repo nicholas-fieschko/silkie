@@ -8,6 +8,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -1314,14 +1315,9 @@ describe('catch-up', () => {
     assert.equal(head(dir), before);
   });
 
-  // The run commits while a preMergeCheck runs: here the check itself stands in for it.
-  it('moves the trunk to the commit it checked, not to what the run committed since', async () => {
-    const commitDuringCheck =
-      "printf 'x\\n' > code.js && git add -A && git -c user.name=T -c user.email=t@e commit -qm later";
-    const dir = makeRepo({ over: { preMergeCheck: commitDuringCheck } });
-    const cfg = await projectConfig(dir);
-    landedRun(dir);
-    const checked = git(dir, 'rev-parse', 'auto/integration');
+  // The run commits while a preMergeCheck runs: here the check itself stands in for it,
+  // committing in the run's worktree, beside the one it is checking in.
+  const integrationWorktree = (dir, cfg) =>
     git(
       dir,
       'worktree',
@@ -1330,6 +1326,15 @@ describe('catch-up', () => {
       join(cfg.worktreeRoot, 'integration'),
       'auto/integration',
     );
+
+  it('moves the trunk to the commit it checked, not to what the run committed since', async () => {
+    const commitLater =
+      "cd ../integration && printf 'x\\n' > code.js && git add -A && git -c user.name=T -c user.email=t@e commit -qm later";
+    const dir = makeRepo({ over: { preMergeCheck: commitLater } });
+    const cfg = await projectConfig(dir);
+    landedRun(dir);
+    const checked = git(dir, 'rev-parse', 'auto/integration');
+    integrationWorktree(dir, cfg);
     await going(dir, true);
     const r = await catchUp(dir);
     assert.equal(r.ok, true, JSON.stringify(r));
@@ -1341,24 +1346,24 @@ describe('catch-up', () => {
     assert.equal(head(dir), checked);
   });
 
-  it('runs preMergeCheck in the integration worktree, and holds the trunk when it fails', async () => {
-    const dir = makeRepo({ over: { preMergeCheck: 'test -f landed.txt && exit 4' } });
+  it("runs preMergeCheck on the commit itself, not on the run's worktree as it is", async () => {
+    const dir = makeRepo({ over: { preMergeCheck: 'test ! -f landed.txt' } });
     const cfg = await projectConfig(dir);
     landedRun(dir);
-    git(
-      dir,
-      'worktree',
-      'add',
-      '-q',
-      join(cfg.worktreeRoot, 'integration'),
-      'auto/integration',
-    );
+    integrationWorktree(dir, cfg);
+    // The run, mid-landing, has the file out of its worktree; the commit still holds it.
+    rmSync(join(cfg.worktreeRoot, 'integration', 'landed.txt'));
     await going(dir, true);
     const before = head(dir);
     const r = await catchUp(dir);
     assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
-    assert.match(r.problem, /failed \(4\)/);
+    assert.match(r.problem, /failed \(1\)/);
     assert.equal(head(dir), before);
+    assert.deepEqual(
+      readdirSync(cfg.worktreeRoot).filter((f) => f.startsWith('catch-up-')),
+      [],
+      'its worktree is gone',
+    );
   });
 
   it('refuses while the trunk has commits the run has not merged yet', async () => {

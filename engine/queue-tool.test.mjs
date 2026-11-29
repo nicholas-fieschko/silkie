@@ -37,6 +37,7 @@ import {
   setField,
   run,
   specHash,
+  trunkGuards,
   VERIFIED_PLAN_DIRS,
   VERIFIED_PLAN_FILES,
 } from './queue-tool.mjs';
@@ -3595,6 +3596,25 @@ describe('identity keys', () => {
     assert.ok(queue.includes(`run in <worktree-root>-app, not ${dashed(home)}ish`));
     assert.ok(!queue.includes(r.auto) && !queue.includes(home));
     assert.ok(!queue.includes(`${dashed(home)}-`) && !queue.includes(dashed(r.auto)));
+  });
+
+  it('redactPaths reads the commit it is given, which a later fix on the branch does not clear', () => {
+    const r = makeRepo();
+    pick(r, { slots: 'app', max: 1 });
+    landItem(r, 'app', 'A02', 'notes.txt', `log at ${r.auto}/app/out.log\n`);
+    const leaky = r.g(r.integration, 'rev-parse', 'HEAD');
+    r.commit(r.integration, 'notes.txt', 'nothing local\n', 'notes: no path');
+    withConfig(r, { redactPaths: true }, () => {
+      assert.equal(
+        trunkGuards(r.integration, 'dev', undefined),
+        '',
+        'the branch, net, is clean',
+      );
+      assert.match(
+        trunkGuards(r.integration, 'dev', undefined, leaky),
+        /names the worktree root/,
+      );
+    });
   });
 
   it('redactPaths keeps a local path in the diff or a message off the trunk', () => {

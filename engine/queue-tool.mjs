@@ -2013,12 +2013,13 @@ function postMergeSteps(files) {
 // preMergeCheck): no local path added by what it would take, and the check passing in the
 // integration worktree. The first problem, in a line for the owner, or '' when none.
 const PRE_MERGE_TIMEOUT_MS = 600_000;
-export function trunkGuards(repo, trunk, checkDir) {
+// `rev` is what the trunk would take: the branch at wrap-up, one commit of it mid-run (catch-up).
+export function trunkGuards(repo, trunk, checkDir, rev = INTEGRATION_BRANCH) {
   if (REDACT) {
-    const added = lines(git(repo, ['diff', `${trunk}...${INTEGRATION_BRANCH}`]))
+    const added = lines(git(repo, ['diff', `${trunk}...${rev}`]))
       .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
       .join('\n');
-    const messages = git(repo, ['log', '--format=%B', `${trunk}..${INTEGRATION_BRANCH}`]);
+    const messages = git(repo, ['log', '--format=%B', `${trunk}..${rev}`]);
     // The project's checkout is under the home folder, which this already looks for.
     const leaks = REDACT.filter(([, to]) => to !== '<project>')
       .filter(([re]) => added.search(re) !== -1 || messages.search(re) !== -1)

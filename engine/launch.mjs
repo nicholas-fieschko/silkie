@@ -933,9 +933,24 @@ export async function catchUp(repo) {
       `${INTEGRATION_BRANCH} has changes no verify has run on (${unverified.slice(0, 5).join(', ')}): ${trunk} waits for the next landing`,
     );
   }
-  // The guards read the branch and its worktree as they are, which holds this commit and
-  // perhaps more: a check that passes them passes it.
-  const guard = trunkGuards(repo, trunk, join(project.worktreeRoot, 'integration'));
+  // The guards check this commit, not the branch or the run's worktree, both of which the run
+  // goes on changing: preMergeCheck runs in a worktree of its own at the commit, removed after.
+  let checkDir;
+  if (project.preMergeCheck) {
+    checkDir = join(project.worktreeRoot, `catch-up-${randomBytes(4).toString('hex')}`);
+    const added = g(['worktree', 'add', '-q', '--detach', checkDir, sha]);
+    if (!added.ok)
+      return refuse(
+        'pre-merge-check',
+        `no worktree to check ${sha.slice(0, 7)} in: ${added.err}`,
+      );
+  }
+  let guard;
+  try {
+    guard = trunkGuards(repo, trunk, checkDir, sha);
+  } finally {
+    if (checkDir) g(['worktree', 'remove', '--force', checkDir]);
+  }
   if (guard) return refuse('pre-merge-check', guard);
   const ff = g(['merge', '--ff-only', sha]);
   if (!ff.ok) return refuse('trunk-diverged', `${trunk} can't fast-forward: ${ff.err}`);
