@@ -204,6 +204,12 @@ P2P's `verify.mjs` (kill the process group), not in limits.
 
 ## 3. `decisions.md` conflicts (fan-platform only)
 
+**Settled 2026-11-29** (owner): a run's decisions are numbered by their item, `D-<item id>-<n>`,
+in fan-platform's `CLAUDE.md` and `plan/decisions.md` (fan-platform `4803344`, D165). No engine
+change. Not done: `merge=union` on the file, since a run also amends entries in place (D130 by
+W51), and union keeps both versions of an amended line. Watch the next fan-platform runs for an
+agent that still takes a `D<n>`.
+
 **What it is.** `plan/decisions.md` holds numbered entries, `D<n>`. Planning sessions on the
 trunk add numbers while a run goes; slot agents take "the next number" from an
 `auto/integration` that hasn't seen them. Reviewers flag the clash as must-fix, the fixer
@@ -323,7 +329,7 @@ it in passes by feature. Two things to raise with the owner once that has been t
 1. The defects still open above (9 to 11, 15 and 16), after reading the transcripts of the
    first real `/silk` sessions: what the relay probe really answers decides item 10.
 2. § 5: no engine work, and the first `/silk` in P2P archives the queue anyway.
-3. § 3, the decisions file: one clear cause, one item cost 18.7M tokens, and it recurs in
+3. ~~§ 3~~ (settled 2026-11-29), the decisions file: one clear cause, one item cost 18.7M tokens, and it recurs in
    fan-platform whenever a planning session and a run overlap.
 4. § 2: establish the load's cause before changing any limit.
 5. § 4 item 1 (the Opus probes) if the owner wants it; the rest only on their say.
