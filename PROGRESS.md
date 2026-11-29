@@ -482,3 +482,10 @@ is still open). Fixed here:
   without telling the owner to delete what may be another run's; the
   `run-marker-failed` exit cleans up as a refused script does; `stale-launch:` in the tool's
   words counts when a relay drops the flag.
+- Last wording from the pre-release check: a turn "may launch" when nothing was typed since
+  the `/silk`, the notice or the progress job that began it; what turns the switch off is
+  talk about runs (starting, stopping, what the next is given, holding the run or the trunk),
+  not about an item; the session's own launch slips are judged before the switch is written.
+- Release note: don't release between a preflight and its launch. A launch copy written by
+  the engine before run names, run against this one, leaves its marker (it reads as a live
+  run until its folder has been quiet half an hour).

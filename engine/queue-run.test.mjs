@@ -2558,6 +2558,8 @@ describe("a launch's own copy of the script", () => {
     ['setup-failed', { dies: { setup: 1 } }],
     ['agent-types-missing', { dies: { 'probe:finding-verifier': 1 } }],
     ['relayed-request', { relayed: 'yes' }],
+    ['uncommitted-plan-changes', { planEdits: ['plan/QUEUE.md'] }],
+    ['preflight-failed', { dies: { 'preflight:plans': 1 } }],
     [
       'run-marker-failed',
       {
@@ -2579,6 +2581,21 @@ describe("a launch's own copy of the script", () => {
       const clean = await launch(makeWorld(fresh()), undefined);
       assert.equal(clean.result.error, exit);
       assert.equal(clean.result.markerLeft, undefined);
+    });
+  }
+
+  for (const [answer, left] of [
+    [{ ok: true }, false],
+    [{ ok: true, removed: false }, false],
+    [{ ok: false, problem: 'EACCES' }, true],
+  ]) {
+    it(`a run-end that answers ${JSON.stringify(answer)} ${left ? 'leaves' : 'does not leave'} a marker to report`, async () => {
+      // At an early exit, and at the end when wrap-up died before finish.
+      for (const options of [{ relayed: 'yes' }, { dies: { 'wrap-up': 1 } }]) {
+        const world = makeWorld({ ...options, runEnd: answer });
+        const { result } = await runWith(world, ONE);
+        assert.equal(Boolean(result.markerLeft), left, JSON.stringify(options));
+      }
     });
   }
 

@@ -36,8 +36,7 @@ repeated; go to what is still open), and replaces only the file's § 3 lines.
 
 Run run § 1's preflight with the arguments above, then:
 
-- **`ok: true`**: follow run § 2 (the `Workflow` call, already a background task, with the
-  `scriptPath` alone; then `mark` with its run id and transcript dir) and run § 3
+- **`ok: true`**: follow run § 2 (the `Workflow` call, already a background task, with the `scriptPath` alone; then `mark` with its run id and transcript dir), write § 3's `task:` and switch to the watch file, and follow run § 3
   and its "Updates for the owner" for the start note and the progress cadence. If this session
   isn't connected to Remote Control (`ListAgents` says "Remote Control is off" when it isn't),
   end the start note with the line to paste, `/rc silk q <MM/DD>` with today's date.
@@ -90,29 +89,28 @@ nothing, or found a run going: off.
 
 - the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`;
 - the watch says `run-died` (plan § 1b: no run is started over one that only looks dead);
-- the owner says anything about runs, deploys, the trunk, the arguments, or holding or
-  waiting, whether typed in chat or written in an answer (an AskUserQuestion's "Other" or
-  note). When unsure whether a message is one of these, it is: off costs them one typed
-  `/silk`, and a run they didn't want costs more.
+- the owner says anything about starting or stopping runs, what the next run should be given
+  (deploys, lanes, a count, merging), or holding the run or the trunk, whether typed in chat
+  or written in an answer (an AskUserQuestion's "Other" or note). What they say about an
+  item (hold W12, deploy this one after W09) is plan's to apply and does not count. When
+  unsure which it is, it is about runs: off costs them one typed `/silk`, and a run they
+  didn't want costs more.
 
 **At the completion notice** whose task id is the file's `task:`, after its wrap-up update,
-launch the next run only if all of this holds; otherwise write `auto-launch: off`:
+launch the next run only if all of this holds; otherwise write `auto-launch: off` (but see the three errors below, which are judged before this):
 
-- the switch is on, and the owner has typed nothing in this turn (run § 0);
+- the switch is on, and this turn may launch (run § 0): the owner has typed nothing in it
+  since the `/silk`, the notice or the progress job that began it;
 - the result has no `error`, `stopRequested` is false, there is no `trunkConflict`, and
   `stoppedBecause` is `no unblocked work left`;
 - its `outcomes` hold an item that ended `done`, `done-partial` or `planned` (a run that moved
   nothing would move nothing again).
 
-Only that notice. The watch's `run-ended` line alone launches nothing, for this session's
-run as for any other: wait for the notice. A notice with another task id (an older run of
+Only that notice. The watch's `run-ended` line alone launches nothing, for this session's run as for any other: wait for the notice, and say nothing about ready items until it has come. A notice with another task id (an older run of
 this session ending late) is relayed as run's wrap-up says and changes nothing here: not the
 file, not the newer run's watch or progress job.
 
-A notice with `error` `args-with-launch-copy`, `args-as-string` or `stale-launch` is this
-session's own slip at a launch. If the switch is on and nothing was typed in that turn,
-follow run § 2's remedy once, as a launch like any other (`mark`, the new `task:`); if not,
-launch nothing and say the line below. A result with `markerLeft` names a marker file that is still there: tell the owner in the run's own words (delete it if no other run is going), and that it holds the next launch meanwhile.
+A notice with `error` `args-with-launch-copy`, `args-as-string` or `stale-launch` is this session's own slip at a launch, and is judged first, with the switch as it stood before the notice. If the launch that slipped was the typed `/silk`'s own, or the switch was on, and nothing has been typed since, follow run § 2's remedy once, as a launch like any other (`mark`, the new `task:`); if not, launch nothing, write `auto-launch: off`, and say the line below. A result with `markerLeft` names a marker file that is still there: tell the owner in the run's own words (delete it if no other run is going), and that it holds the next launch meanwhile.
 
 **The launch.** Run run § 1's preflight with the file's arguments, then:
 

@@ -127,8 +127,9 @@ describe('the skills', () => {
       /the owner runs `\/silkie:stop`/,
       /starts a run themselves with `\/silkie:run`/,
       /says `run-died`/,
-      /says anything about runs, deploys, the trunk, the arguments, or holding or\s+waiting, whether typed in chat or written in an answer/,
-      /When unsure whether a message is one of these, it is/,
+      /says anything about starting or stopping runs, what the next run should be given[^]*or holding the run or the trunk, whether typed in chat or written in an answer/,
+      /What they say about an item[^]*is plan's to apply and does not count/,
+      /When unsure which it is, it is about runs/,
     ]) {
       has(off, cause);
     }
@@ -139,7 +140,7 @@ describe('the skills', () => {
       /launch the\s+next run only if all of this holds; otherwise write `auto-launch: off`/,
     );
     for (const needed of [
-      /the switch is on, and the owner has typed nothing in this turn \(run § 0\)/,
+      /the switch is on, and this turn may launch \(run § 0\): the owner has typed nothing in it since the `\/silk`, the notice or the progress job that began it/,
       /no `error`/,
       /`stopRequested` is false/,
       /no `trunkConflict`/,
@@ -150,7 +151,7 @@ describe('the skills', () => {
     }
     has(
       notice,
-      /`args-with-launch-copy`, `args-as-string` or `stale-launch`[^]*If the switch is on and nothing was typed in that turn,\s+follow run § 2's remedy once/,
+      /`args-with-launch-copy`, `args-as-string` or `stale-launch`[^]*judged first[^]*follow run § 2's remedy once[^]*if not, launch nothing, write `auto-launch: off`, and say the line below/,
     );
     has(
       notice,
@@ -163,7 +164,13 @@ describe('the skills', () => {
     has(how, /write\s+the new `task:` to the file, and arm one watch/);
     // One notice only: the one for the task the file names.
     has(notice, /whose task id is the file's `task:`/);
-    has(notice, /The watch's `run-ended` line alone launches nothing/);
+    has(
+      notice,
+      /The watch's `run-ended` line alone launches nothing[^]*say nothing about ready items until it has come/,
+    );
+    has(notice, /^\*\*At the completion notice\*\* whose task id/);
+    has(next, /Everything else waits for the owner to type `\/silk`/);
+    has(silk, /write § 3's `task:` and switch to the watch file/);
     has(notice, /A notice with another task id[^]*changes nothing here/);
     assert.doesNotMatch(next, /`run-ended`[^.]*, launch as/);
     has(
