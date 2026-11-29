@@ -54,7 +54,8 @@ Gaps left in the fixes, each needing a misbehaving relay or two launches seconds
 last bullet's three are in PROGRESS.md too):
 
 - A run name mistyped by a relay leaves the marker (reported as `markerLeft`, not repaired).
-- `finish`'s `runKept` and `run-end`'s `kept` are optional fields a relay can drop.
+- `finish`'s `runKept` and `stopRemoved` and `run-end`'s `kept` are optional fields a relay
+  can drop; a dropped `stopRemoved` lets `/silk` follow a run the owner stopped.
 - A stop made in another window after a run's marker has gone, but before `/silk`'s next
   preflight, is removed as stale.
 - A second launch whose `mark` lands between the first run's `run-start` and its own `mark`
