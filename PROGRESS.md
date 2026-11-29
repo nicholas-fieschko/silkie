@@ -503,6 +503,9 @@ Items 7 and 8 of `docs/handoff-evaluation-followups.md`. No skill text changes.
   wrap-up did not finish can still be followed".
 - **Every preflight stop past `config` clears the previous launch** (`launch.mjs`
   `preflight`): `arguments`, `no-queue`, `not-a-repo` and `not-on-trunk` now remove the waiting
-  token and the launch copy, as the later stops did. `run-in-progress` still leaves them: that
-  run's first command may not have taken its token yet. A config that doesn't load names no
-  worktree root, so that stop has nothing to clear.
+  token and the launch copy, as the later stops did, unless a run reads as going (live or
+  unknown): its first command may not have taken its token yet, as at `run-in-progress`.
+  Past the liveness check, a `--force` preflight clears it whatever stop it comes to. A config
+  that doesn't load names no worktree root, so that stop has nothing to clear.
+- The `STOP` that a failed finish leaves is removed by the next preflight as stale, with its
+  note; it's the abnormal `stoppedBecause` that keeps `/silk` from following the run.

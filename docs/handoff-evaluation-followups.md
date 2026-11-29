@@ -33,20 +33,20 @@ Watch for these in the first real sessions; the descriptions are in git history
 items 4 to 6 moved from matching the launch token to a run name (`run`) that `run-start` gives
 each run.
 
-1. Auto-launch and a typed message: cut back to one launch moment (owner, 2026-11-28), the
-   completion notice of a run this session launched. Item 13 went with it.
-2. `passed` is on every preflight stop past `arguments`.
-3. `--seen` with no ids is none seen.
-4. to 6. `mark` leaves a going run's marker alone; `run-start` answers twice only with
-   `--again`; `finish` and `run-end` remove only their own run's marker.
-5. A stop made during wrap-up: `finish` removes `STOP` last, and a run whose finish didn't
-   come back ok ends abnormally (`stoppedBecause` says the finish did not complete), so `/silk`
-   doesn't follow it. That also closed "a run whose wrap-up did not finish can still be
-   followed".
-6. Every preflight stop past `config` clears the previous launch (a config that doesn't load
-   names no worktree root). `run-in-progress` still doesn't: the run may not have taken its
-   token yet.
-7. In `/silk` the command to retype is always `/silk`.
+- **1.** Auto-launch and a typed message: cut back to one launch moment (owner, 2026-11-28), the
+  completion notice of a run this session launched. Item 13 went with it.
+- **2.** `passed` is on every preflight stop past `arguments`.
+- **3.** `--seen` with no ids is none seen.
+- **4 to 6.** `mark` leaves a going run's marker alone; `run-start` answers twice only with
+  `--again`; `finish` and `run-end` remove only their own run's marker.
+- **7.** A stop made during wrap-up: `finish` removes `STOP` last, and a run whose finish didn't
+  come back ok ends abnormally (`stoppedBecause` says the finish did not complete), so `/silk`
+  doesn't follow it. That also closed "a run whose wrap-up did not finish can still be
+  followed".
+- **8.** Every preflight stop past `config` clears the previous launch, but none clears it
+  over a run that reads as going (it may not have taken its token yet) unless `--force` says
+  that run has ended. A config that doesn't load names no worktree root, so that stop can't.
+- **12.** In `/silk` the command to retype is always `/silk`.
 
 ### Still open
 
@@ -63,27 +63,27 @@ last bullet's three are in PROGRESS.md too):
 
 From the review:
 
-9. **`markerLeft` outside `/silk`.** A run now reports it at every exit, and silk § 3 says to
-   tell the owner; a plain `/silkie:run` (run § 2's wrap-up) says nothing about it.
-10. **Relay guard, both directions** (`RUN_COMMAND`, `NOTHING_RELAYED`). Refused though
-    harmless: "nothing relayed" answers the pattern doesn't know (`null`, `-`, "There is no
-    such block."), which matters in every notification-started launch; a framed copy ("The
-    request relayed was: /silkie:run 2"); markdown or curly quotes around the command.
-    Accepted though not a bare command: text after it (`/silkie:run? no — do the plan
+- **9. `markerLeft` outside `/silk`.** A run now reports it at every exit, and silk § 3 says to
+  tell the owner; a plain `/silkie:run` (run § 2's wrap-up) says nothing about it.
+- **10. Relay guard, both directions** (`RUN_COMMAND`, `NOTHING_RELAYED`). Refused though
+  harmless: "nothing relayed" answers the pattern doesn't know (`null`, `-`, "There is no
+  such block."), which matters in every notification-started launch; a framed copy ("The
+  request relayed was: /silkie:run 2"); markdown or curly quotes around the command.
+  Accepted though not a bare command: text after it (`/silkie:run? no — do the plan
 first`), since only the start is anchored. Only one real `probe:relay` answer exists so
-    far: read the first dozen from real runs before tuning. A sturdier shape is to have the
-    probe return a boolean ("was a request relayed") beside the text.
-11. **`/silk` over a marker that reads live but is dead has no path.** Silk § 1 says don't
-    ask about `--force`; the owner can only say "it died" by typing, which run § 0 then
-    treats as a turn that may not launch.
-12. **Plan § 1b's `git merge --ff-only auto/integration`** moves the trunk mid-run without
-    `preMergeCheck` or `redactPaths`, and under `no-merge`. The text predates this work;
-    `/silk` makes planning beside a run the default.
-13. **After compaction** the watch file holds ids, arguments and the switch, but not the run
-    id, whether the run is this session's, or the Monitor and cron ids; and the scratchpad
-    path is per session, so a fresh session cannot read it, whatever plan § 1b says.
-14. **A batch's shared commit is by path**, so it carries readiness fixes folded into other
-    items the owner hasn't answered yet (plan § 5 forbids committing those).
+  far: read the first dozen from real runs before tuning. A sturdier shape is to have the
+  probe return a boolean ("was a request relayed") beside the text.
+- **11. `/silk` over a marker that reads live but is dead has no path.** Silk § 1 says don't
+  ask about `--force`; the owner can only say "it died" by typing, which run § 0 then
+  treats as a turn that may not launch.
+- **14. Plan § 1b's `git merge --ff-only auto/integration`** moves the trunk mid-run without
+  `preMergeCheck` or `redactPaths`, and under `no-merge`. The text predates this work;
+  `/silk` makes planning beside a run the default.
+- **15. After compaction** the watch file holds ids, arguments and the switch, but not the run
+  id, whether the run is this session's, or the Monitor and cron ids; and the scratchpad
+  path is per session, so a fresh session cannot read it, whatever plan § 1b says.
+- **16. A batch's shared commit is by path**, so it carries readiness fixes folded into other
+  items the owner hasn't answered yet (plan § 5 forbids committing those).
 
 ### Debt
 
@@ -316,7 +316,7 @@ it in passes by feature. Two things to raise with the owner once that has been t
 
 ## Order suggested
 
-1. The defects still open above (9 to 11, 14 to 16; 14 first), after reading the transcripts of the
+1. The defects still open above (9 to 11 and 14 to 16; 14 first), after reading the transcripts of the
    first real `/silk` sessions: what the relay probe really answers decides item 10.
 2. § 5: no engine work, and the first `/silk` in P2P archives the queue anyway.
 3. § 3, the decisions file: one clear cause, one item cost 18.7M tokens, and it recurs in

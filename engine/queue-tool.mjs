@@ -2256,7 +2256,8 @@ function cmdFinish(o, trailers) {
     : { removed: false };
   const runRemoved = marker.removed;
   // The stop request goes with the run, after everything above that can throw: a finish that
-  // fails leaves it, and the run then reads as stopped, not as one to follow.
+  // fails leaves it for the next preflight to report as stale (the run itself then ends
+  // abnormally, and is not followed).
   let stopRemoved = false;
   if (o['stop-file'] && existsSync(o['stop-file'])) {
     rmSync(o['stop-file']);

@@ -971,6 +971,27 @@ describe('preflight', () => {
     assert.equal(existsSync(launchFile(ok.args.project)), false);
   });
 
+  it("an early stop leaves a live run's launch alone", async () => {
+    const dir = makeRepo();
+    const ok = await preflight(dir, { argsText: '1' });
+    await markedRun(dir, { quiet: 5_000 });
+    assert.equal((await preflight(dir, { argsText: 'two' })).stop, 'arguments');
+    assert.ok(
+      existsSync(launchFile(ok.args.project)),
+      'its first command may yet take it',
+    );
+    assert.ok(existsSync(ok.scriptPath));
+  });
+
+  it('a preflight with --force over a live run clears its launch, even at a later stop', async () => {
+    const dir = makeRepo();
+    const ok = await preflight(dir, { argsText: '1' });
+    await markedRun(dir, { quiet: 5_000 });
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- edit -->\n`);
+    assert.equal((await preflight(dir, { force: true })).stop, 'uncommitted-plans');
+    assert.equal(existsSync(launchFile(ok.args.project)), false);
+  });
+
   it("a refusal for a live run leaves that run's launch alone", async () => {
     const dir = makeRepo();
     const ok = await preflight(dir, { argsText: '1' });

@@ -537,10 +537,10 @@ export async function preflight(
     return stop('config', { problem: String(e.message || e).trim() });
   }
 
-  // Whatever an earlier preflight prepared is no longer the launch: this one decides afresh,
-  // at whichever stop it comes to, but one: a run that is going may not have taken its token
-  // yet, so past the early stops the clearing waits for the liveness check. (A config that
-  // doesn't load names no worktree root, so that stop has nothing to clear.)
+  // Whatever an earlier preflight prepared is no longer the launch: this one decides afresh, at
+  // whichever stop it comes to. An early stop leaves it to a run that reads as going, which may
+  // not have taken its token yet; past the liveness check none does but --force, which says
+  // that run has ended. (A config that doesn't load names no worktree root: nothing to clear.)
   const clearLaunch = () => {
     if (dryRun) return;
     rmSync(launchFile(project), { force: true });
@@ -550,7 +550,10 @@ export async function preflight(
       // not a git checkout: there is no launch copy, and the stop below says why
     }
   };
-  const stopFresh = (reason, detail) => (clearLaunch(), stop(reason, detail));
+  const stopFresh = (reason, detail) => {
+    if (!['live', 'unknown'].includes(runLiveness(project).state)) clearLaunch();
+    return stop(reason, detail);
+  };
 
   const parsed = parseRunArgs(argsText, project);
   if (!parsed.ok) return stopFresh('arguments', { problems: parsed.problems });
