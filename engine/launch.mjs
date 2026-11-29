@@ -888,11 +888,20 @@ export async function catchUp(repo) {
   }
   const run = runLiveness(project);
   if (run.state === 'none' || run.state === 'dead') {
+    // Nothing moves the trunk now but the next launch's preflight; an edit to an item the last
+    // run changed conflicts there, so a trunk behind says so like any other refusal.
+    const behind = g(['rev-list', '--count', `${trunk}..${INTEGRATION_BRANCH}`]);
+    if (behind.ok && Number(behind.out) > 0) {
+      return refuse(
+        'no-run',
+        `${run.state === 'dead' ? `run ${run.runId || 'unknown'} reads as dead (${run.why})` : 'no run is going'}, and ${trunk} is ${behind.out} commits behind ${INTEGRATION_BRANCH}: the next launch's preflight brings it up`,
+      );
+    }
     return {
       ok: true,
       moved: [],
       run,
-      why: 'no run is going: the trunk waits for the next launch',
+      why: `no run is going and ${trunk} is up to date`,
     };
   }
   const marker = readRunMarker(runFile(project)) || {};
@@ -904,32 +913,37 @@ export async function catchUp(repo) {
         : `the run's marker doesn't say whether it may merge (an engine from before run-start recorded it, or a run not started yet): ${trunk} waits`,
     );
   }
-  if (!g(['rev-parse', '-q', '--verify', `${INTEGRATION_BRANCH}^{commit}`]).ok) {
-    return { ok: true, moved: [], run, why: `no ${INTEGRATION_BRANCH} yet` };
-  }
-  const ahead =
-    Number(g(['rev-list', '--count', `${trunk}..${INTEGRATION_BRANCH}`]).out) || 0;
+  // The run goes on committing while this checks (a preMergeCheck may take minutes): every
+  // check is of this one commit, and the trunk moves to it, not to wherever the branch is by then.
+  const at = g(['rev-parse', '-q', '--verify', `${INTEGRATION_BRANCH}^{commit}`]);
+  if (!at.ok) return { ok: true, moved: [], run, why: `no ${INTEGRATION_BRANCH} yet` };
+  const sha = at.out;
+  const ahead = Number(g(['rev-list', '--count', `${trunk}..${sha}`]).out) || 0;
   if (!ahead) return { ok: true, moved: [], run, why: `${trunk} is up to date` };
-  if (!g(['merge-base', '--is-ancestor', trunk, INTEGRATION_BRANCH]).ok) {
+  if (!g(['merge-base', '--is-ancestor', trunk, sha]).ok) {
     return refuse(
       'trunk-diverged',
-      `${trunk} has commits ${INTEGRATION_BRANCH} lacks: the next pick merges them, then catch up again`,
+      `${trunk} has commits ${INTEGRATION_BRANCH} lacks (this session's own, if it just committed): the run's next pick or status write merges them, then catch up again`,
     );
   }
-  const unverified = unverifiedSince(repo, trunk, INTEGRATION_BRANCH).files;
+  const unverified = unverifiedSince(repo, trunk, sha).files;
   if (unverified.length) {
     return refuse(
       'unverified',
       `${INTEGRATION_BRANCH} has changes no verify has run on (${unverified.slice(0, 5).join(', ')}): ${trunk} waits for the next landing`,
     );
   }
+  // The guards read the branch and its worktree as they are, which holds this commit and
+  // perhaps more: a check that passes them passes it.
   const guard = trunkGuards(repo, trunk, join(project.worktreeRoot, 'integration'));
   if (guard) return refuse('pre-merge-check', guard);
-  const ff = g(['merge', '--ff-only', INTEGRATION_BRANCH]);
+  const ff = g(['merge', '--ff-only', sha]);
   if (!ff.ok) return refuse('trunk-diverged', `${trunk} can't fast-forward: ${ff.err}`);
   return {
     ok: true,
-    moved: [`fast-forwarded ${trunk} to ${INTEGRATION_BRANCH} (${ahead} commits)`],
+    moved: [
+      `fast-forwarded ${trunk} to ${INTEGRATION_BRANCH} at ${sha.slice(0, 7)} (${ahead} commits)`,
+    ],
     run,
   };
 }

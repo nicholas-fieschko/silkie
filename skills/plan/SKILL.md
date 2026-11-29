@@ -103,11 +103,17 @@ the running queue at its next pick, and an uncommitted one never does. So mid-ru
   with a `stop`, say its `problem` in a line; until a catch-up passes, leave alone every item
   whose block differs between the trunk and `auto/integration` (`git diff <trunk>
 auto/integration -- <queue>`): an edit there conflicts at the next pick. That includes the
-  run's questions, which wait until the run has ended. Other items can be worked on.
+  run's questions. Other items can be worked on and committed. Right after a commit of yours,
+  `trunk-diverged` is expected: the run merges it at its next pick or status write, and a
+  catch-up passes again after that.
 
 - Before each commit, catch up again: the run commits every few minutes. With your edits
   uncommitted, save them with `git diff > <scratchpad>/answers.patch`, `git checkout --` those
-  files, catch up, then `git apply --3way` the patch, and check `read` still parses.
+  files, catch up, then `git apply --3way` the patch, and check `read` still parses. A refusal
+  here holds only edits to items the run has changed; commit the rest.
+- Once the run has ended, catch up once more before answering its questions: with the trunk
+  still behind (a `no-merge` run, a merge wrap-up refused, a run that died), it answers
+  `no-run`, and the same rule holds until the next launch's preflight brings the trunk up.
 - **Commit only under `<planDir>`**, staged by path (`git commit -m … -- <planDir>…`). The runner
   treats any other path as something verify can see, so a commit to code or config makes every
   item in flight verify again, and can stop wrap-up's fast-forward of the trunk. Keep such
@@ -146,8 +152,8 @@ Group 2, when picked. Not these, each listed in one line with why:
 - one whose `Depends on` names an item not `done` or `done-partial`: the files a plan would name
   aren't there yet;
 - any of them while `git log <trunk>..auto/integration` is not empty, since the planner reads
-  this checkout and would plan against stale code: say so, and suggest merging first (§ 1b's
-  catch-up).
+  this checkout and would plan against stale code: say so, and suggest catching up first (§ 1b);
+  with no run going that is the next launch's preflight.
 
 An item whose note says it needs splitting is redrafted as its split, without asking (§ 3a).
 

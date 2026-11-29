@@ -521,7 +521,11 @@ skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no
   marker says `merge: true` (run-start now records the run's `mergeToTrunk`; a marker without
   it is refused), nothing verify-relevant is unverified, and `trunkGuards` pass. Otherwise a
   `stop` (`no-merge`, `unverified`, `pre-merge-check`, `trunk-diverged`, `not-on-trunk`) with
-  the `problem`. With no run going it moves nothing.
+  the `problem`. With no run going (or one that reads dead) it moves nothing, and answers
+  `no-run` while the trunk is behind, so the same rule covers the questions of a run that ended
+  unmerged.
 - Plan § 1b (and § 2's pointer to it) runs it before the first edit and before each commit, and
   while it refuses leaves alone every item whose block differs between the trunk and
   `auto/integration`; the run's questions wait for its end.
+- Catch-up checks one commit and moves the trunk to that commit (review: the run goes on
+  committing while a `preMergeCheck` runs, and a fast-forward by branch name took that unchecked).

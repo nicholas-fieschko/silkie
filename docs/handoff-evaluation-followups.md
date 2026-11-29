@@ -50,8 +50,9 @@ each run.
 - **14.** Plan § 1b moves the trunk mid-run only through `launch.mjs catch-up`, which
   fast-forwards where wrap-up would (the marker records the run's `merge`; nothing unverified;
   `trunkGuards`) and otherwise says why; plan then leaves the items the run has changed alone.
-  Still open from it: after a `no-merge` run ends, the trunk stays behind `auto/integration`
-  until the next launch, so answering the questions that run parked conflicts the same way.
+  Still open from it: when a run ends with the trunk behind `auto/integration` (`no-merge`, a
+  refused wrap-up merge, a run that died), the questions it parked can't be answered until the
+  next launch's preflight brings the trunk up, and that launch starts a run before they are.
 
 ### Still open
 

@@ -1260,8 +1260,11 @@ describe('catch-up', () => {
     await going(dir, true);
     const r = await catchUp(dir);
     assert.equal(r.ok, true, JSON.stringify(r));
-    assert.deepEqual(r.moved, ['fast-forwarded main to auto/integration (1 commits)']);
-    assert.equal(head(dir), git(dir, 'rev-parse', 'auto/integration'));
+    const sha = git(dir, 'rev-parse', 'auto/integration');
+    assert.deepEqual(r.moved, [
+      `fast-forwarded main to auto/integration at ${sha.slice(0, 7)} (1 commits)`,
+    ]);
+    assert.equal(head(dir), sha);
   });
 
   it('leaves the trunk under no-merge', async () => {
@@ -1311,14 +1314,114 @@ describe('catch-up', () => {
     assert.equal(head(dir), before);
   });
 
-  it('moves nothing with no run going', async () => {
+  // The run commits while a preMergeCheck runs: here the check itself stands in for it.
+  it('moves the trunk to the commit it checked, not to what the run committed since', async () => {
+    const commitDuringCheck =
+      "printf 'x\\n' > code.js && git add -A && git -c user.name=T -c user.email=t@e commit -qm later";
+    const dir = makeRepo({ over: { preMergeCheck: commitDuringCheck } });
+    const cfg = await projectConfig(dir);
+    landedRun(dir);
+    const checked = git(dir, 'rev-parse', 'auto/integration');
+    git(
+      dir,
+      'worktree',
+      'add',
+      '-q',
+      join(cfg.worktreeRoot, 'integration'),
+      'auto/integration',
+    );
+    await going(dir, true);
+    const r = await catchUp(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.notEqual(
+      git(dir, 'rev-parse', 'auto/integration'),
+      checked,
+      'the run moved on',
+    );
+    assert.equal(head(dir), checked);
+  });
+
+  it('runs preMergeCheck in the integration worktree, and holds the trunk when it fails', async () => {
+    const dir = makeRepo({ over: { preMergeCheck: 'test -f landed.txt && exit 4' } });
+    const cfg = await projectConfig(dir);
+    landedRun(dir);
+    git(
+      dir,
+      'worktree',
+      'add',
+      '-q',
+      join(cfg.worktreeRoot, 'integration'),
+      'auto/integration',
+    );
+    await going(dir, true);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
+    assert.match(r.problem, /failed \(4\)/);
+    assert.equal(head(dir), before);
+  });
+
+  it('refuses while the trunk has commits the run has not merged yet', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- an answer -->\n`);
+    commitAll(dir, 'plan: an answer');
+    await going(dir, true);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'trunk-diverged', JSON.stringify(r));
+    assert.match(r.problem, /next pick or status write merges them/);
+    assert.equal(head(dir), before);
+  });
+
+  it('says the trunk is up to date when the run has nothing it lacks', async () => {
+    const dir = makeRepo();
+    git(dir, 'branch', 'auto/integration');
+    await going(dir, true);
+    const r = await catchUp(dir);
+    assert.deepEqual([r.ok, r.moved, r.why], [true, [], 'main is up to date']);
+  });
+
+  it('refuses over a run that died, the trunk behind', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    const { file } = await markedRun(dir, { quiet: DEAD_AFTER_MS + MINUTE });
+    const marker = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, `${JSON.stringify({ ...marker, merge: true })}\n`);
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'no-run', JSON.stringify(r));
+    assert.match(r.problem, /reads as dead/);
+    assert.equal(head(dir), before);
+  });
+
+  it('refuses with no run going while the trunk is behind, and passes once it is not', async () => {
     const dir = makeRepo();
     landedRun(dir);
     const before = head(dir);
     const r = await catchUp(dir);
-    assert.equal(r.ok, true);
-    assert.deepEqual(r.moved, []);
+    assert.equal(r.stop, 'no-run', JSON.stringify(r));
+    assert.match(r.problem, /1 commits behind/);
     assert.equal(head(dir), before);
+    git(dir, 'merge', '-q', '--ff-only', 'auto/integration');
+    assert.deepEqual((await catchUp(dir)).moved, []);
+    assert.equal((await catchUp(dir)).ok, true);
+  });
+
+  it('is a command of the CLI', () => {
+    const dir = makeRepo();
+    const out = spawnSync(
+      'node',
+      [
+        fileURLToPath(new URL('./launch.mjs', import.meta.url)),
+        'catch-up',
+        '--repo',
+        dir,
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    assert.equal(JSON.parse(out.stdout).ok, true);
   });
 
   it('refuses off the trunk', async () => {
