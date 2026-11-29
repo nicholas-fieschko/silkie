@@ -24,14 +24,15 @@ whole queue.
 ## 1. Launch, if there is work
 
 A typed `/silk` is a turn that may launch (run § 0). If the owner types anything else before
-the launch, run § 0 holds: launch nothing, tell them to type `/silk` again with the arguments
-(theirs, plus anything they have just asked for), and go on to § 2 here. In this skill the
-command to retype is always `/silk`, wherever run says `/silkie:run`: a run the owner starts
-with `/silkie:run` is theirs, with its own arguments, and § 3 starts none after it.
+the launch, run § 0 holds: run no preflight, launch nothing, tell them to type `/silk` again
+with the arguments (theirs, plus anything they have just asked for), and go on to § 2 here.
+In this skill the command to retype is always `/silk`, wherever run or a run's own result
+says `/silkie:run`: a run the owner starts with `/silkie:run` is theirs, with its own
+arguments, and § 3 starts none after it.
 
 A second `/silk` in a session that already follows one keeps the watch that is going (one
-watch to a run) and the ids in the watch file, and replaces only the file's arguments and
-switch (§ 3).
+watch to a run), the ids in the watch file and the table already shown (plan § 1 is not
+repeated; go to what is still open), and replaces only the file's § 3 lines.
 
 Run run § 1's preflight with the arguments above, then:
 
@@ -63,74 +64,61 @@ the wrap-up), then § 3 here, and close with one table of what was asked and ans
 alone says when this session starts a run; plan § 6's line stands where § 3 starts none. A run
 this session only found (another window's) is not followed: its result, and any stop its owner
 asked for there, never reach this session. When its watch says `run-ended`, say § 3's "N
-items are ready: type `/silk <arguments>`" line, if any are.
+items are ready" line, if any are.
 
-## 3. The next run starts by itself
+## 3. When this session's run ends, the next one starts
 
 The owner started `/silk` to keep the queue moving, so they are not asked "start a run?" again.
-This section says when the session launches the next run without asking, and it is strict,
-because nobody is asked.
+There is one case in which this session starts a run by itself, and no other: **the completion
+notice of a run this session launched**. Everything else waits for the owner to type `/silk`.
 
-**Keep the arguments and one switch** in `<scratchpad>/silkie-watch.md` (plan § 1b's file),
-as two lines of their own beside the ids it holds, written at § 1: `arguments: <what this
-/silk was given, word for word>` and `auto-launch: on` or `off`. Read them from the file, never
-from memory, and write the switch there each time it changes. No file, or no such line, is
-**off**. Each typed `/silk` sets it afresh from its own § 1 preflight: **on**, unless that
-preflight's `passed` holds `maxItems` or `"mergeToTrunk": false` (an item count, or `no-merge`,
-however it was spelled; the preflight prints `passed` when it stops too), or prints no
-`passed` at all (it stopped on `config` or `arguments`, so nothing says what was asked). A count is a
-limit on the session, which a second run would pass, and the preflight of a second run brings
-the trunk up to the last run's work, which `no-merge` asked not to happen. It goes **off**,
-and stays off until the owner types `/silk` again, when any of these happens:
+**What the watch file holds.** Three lines of their own in `<scratchpad>/silkie-watch.md`,
+beside plan § 1b's ids, written right after each launch this session makes (§ 1, or here):
+`arguments: <what /silk was given, word for word>`, `run: <the launched run's id>`, and
+`auto-launch: on` or `off`. Read them from the file, never from memory, and write the switch
+there each time it changes. No file, no such line, or a `run:` that isn't the run whose notice
+this is: **off**.
 
-- a run's result has `stopRequested: true`, a `trunkConflict`, a `stoppedBecause` other than
-  `no unblocked work left`, or an `error`. Not for `args-with-launch-copy`, `args-as-string` or
-  `stale-launch`, this session's own slips: run § 2's remedy is followed, once, and the switch
-  stays as it was;
-- the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`, or the watch
-  says `run-died` (plan § 1b: a run is never started over one that only looks dead);
-- the owner says, in words, not to start a run, or to wait before starting one.
+**The switch is on** only when this session launched the run and that launch's preflight
+`passed` holds neither `maxItems` nor `"mergeToTrunk": false` (an item count is a limit a
+second run would pass; the preflight of a second run moves the trunk, which `no-merge` asked
+not to happen). Nothing launched, or a run this session only found: off.
 
-Typing anything else does not turn it off. It only means this turn may not launch (run § 0):
-when one of the moments below arrives in such a turn, make no launch, and say once in that
-turn "N items are ready: type `/silk <the file's arguments>` to start them now". The switch
-stays on, and the launch that was missed is made at moment 3.
+**It goes off**, and stays off until the owner types `/silk` again, when:
 
-Whenever it goes off, write `auto-launch: off`, and say so in one line, with why and, when
-items are `ready`, the command that starts the next run with the same arguments: "N items are
-ready: type `/silk <the file's arguments>`". That line, arguments included, also stands in
-for plan § 6's wherever this session would say it.
+- the owner runs `/silkie:stop`, or starts a run themselves with `/silkie:run`;
+- the watch says `run-died` (plan § 1b: no run is started over one that only looks dead);
+- the owner types anything about runs, deploys, the trunk, the arguments, or holding or
+  waiting. When unsure whether a message is one of these, it is: off costs them one typed
+  `/silk`, and a run they didn't want costs more.
 
-**When a launch is due.** With auto-launch on, no run going, and a turn that may launch (run
-§ 0: this `/silk` turn or one a notification began, nothing typed in it since), launch at
-one of these moments, and no other:
+**At the completion notice** of the run the file names, after its wrap-up update, launch the
+next run only if all of this holds; otherwise write `auto-launch: off`:
 
-1. **A run's completion notice**, after its wrap-up update. The notice, not the watch's
-   `run-ended` line: only the notice holds the result the switch is read from. On `run-ended`
-   alone, wait for the notice. Not after a run whose `outcomes` hold no item that ended
-   `done`, `done-partial` or `planned`, unless an answer has made an item `ready` since that
-   run started: a run that moved nothing would move nothing again, but one that only parked a
-   question goes on once the owner has answered it. The switch stays on either way.
-2. **An answer that makes an item `ready`** (plan § 5's commit of it), with no run going; and
-   when a run of this session has ended, only once its completion notice has been read and
-   the switch settled from it (the notice is then moment 1, with that answer counted).
-3. **The first turn that may launch after a launch was missed** in a typed turn, with items
-   still `ready` and no run going: whatever notification begins it (a review agent
-   finishing, a watch line).
+- the switch is on, and the owner has typed nothing in this turn (run § 0);
+- the result has no `error`, `stopRequested` is false, there is no `trunkConflict`, and
+  `stoppedBecause` is `no unblocked work left`;
+- its `outcomes` hold an item that ended `done`, `done-partial` or `planned` (a run that moved
+  nothing would move nothing again).
 
-**The launch.** Run run § 1's preflight with the arguments from the file, then:
+A notice with `error` `args-with-launch-copy`, `args-as-string` or `stale-launch` is this
+session's own slip at a launch: follow run § 2's remedy once, in that turn, and leave the
+switch as it was. A result with `markerLeft` names a marker file the run could not remove:
+tell the owner, and that it holds the next launch until it is deleted.
 
-- **`ok: true`**: stop the watch of the run that ended (its Monitor task), so one watch
-  follows one run; then run § 2 and § 3 as § 1 here does (the `Workflow` call with the
-  `scriptPath` alone, `mark`, the start note, which says in a clause that this run follows
-  the last one, the progress job), then arm one watch.
+**The launch.** Run run § 1's preflight with the file's arguments, then:
+
+- **`ok: true`**: stop the watch of the run that ended (its Monitor task), then run § 2 and
+  § 3 as § 1 here does (the `Workflow` call with the `scriptPath` alone, `mark`, the start
+  note, which says in a clause that this run follows the last one, the progress job), write
+  the new `run:` to the file, and arm one watch.
 - **`nothing-ready`**: nothing to launch; go on planning, or close.
-- **`uncommitted-plans`**: do not ask, and never pass `--commit-plans` here. The files are
-  plan edits in flight, which plan § 5 commits item by item once the owner has answered. Go
-  on planning; the next § 5 commit is moment 2. If the session reaches plan § 6's close with
-  this still in the way, say so there in one line, naming the files, and ask run § 1's
-  question about committing them: the one place a relaunch asks anything.
-- **`run-in-progress`**: another run is going. Say so in one line, keep or arm the watch on
-  it (plan § 1b), and go on; never `--force` here.
-- **Any other stop**: turn auto-launch off and do what § 1 here says for that stop, which for
-  a trunk that can't take commits ends the planning too.
+- **Any other stop** (`uncommitted-plans`, `run-in-progress`, the rest): launch nothing, never
+  pass `--commit-plans` or `--force` here, write `auto-launch: off`, and say why in one line.
+  For a trunk that can't take commits, do also what § 1 says for that stop.
+
+**Every other time items are `ready` and no run is going** (an approval after the run ended,
+a notice the switch was off for, a found run's `run-ended`, plan § 6's close), start nothing
+and say once, in place of plan § 6's line: "N items are ready: type `/silk <the file's
+arguments>` to start a run". With plan edits still uncommitted, add that the run's preflight
+will ask about committing them.

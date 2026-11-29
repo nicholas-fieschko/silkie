@@ -869,9 +869,40 @@ describe("the run's marker", () => {
       });
       assert.equal(finished.ok, true, finished.problem);
       assert.equal(finished.runRemoved, removed);
+      assert.equal(finished.runKept, removed ? undefined : "another run's marker");
       assert.equal(existsSync(file), !removed);
     });
   }
+
+  it('a marker with a token and no name, from an engine before run names, goes as it did', () => {
+    const r = makeRepo();
+    const file = join(r.auto, 'RUN');
+    writeFileSync(file, JSON.stringify({ launch: 'tok-old', runId: 'wf_old' }));
+    assert.equal(tool(r, 'run-end', { 'run-file': file }).removed, true);
+  });
+
+  it('--again is for this launch and a named run: not another token, not an unnamed marker', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    tool(r, 'run-start', { 'run-file': marker, ...prepared(r) });
+    const other = tool(r, 'run-start', {
+      'run-file': marker,
+      'launch-file': join(r.auto, 'LAUNCH'),
+      'launch-token': 'tok-other',
+      again: true,
+    });
+    assert.equal(other.staleLaunch, true, JSON.stringify(other));
+    const unnamed = JSON.parse(readFileSync(marker, 'utf8'));
+    delete unnamed.run;
+    writeFileSync(marker, JSON.stringify(unnamed));
+    const again = tool(r, 'run-start', {
+      'run-file': marker,
+      'launch-file': join(r.auto, 'LAUNCH'),
+      'launch-token': 'tok-1',
+      again: true,
+    });
+    assert.equal(again.staleLaunch, true, JSON.stringify(again));
+  });
 
   it('the same script launched twice: the refused one leaves the first run its marker', () => {
     const r = makeRepo();

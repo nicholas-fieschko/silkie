@@ -948,6 +948,7 @@ const FINISH_RESULT = {
     counts: { type: 'object', additionalProperties: { type: 'number' } },
     stopRemoved: { type: 'boolean' },
     runRemoved: { type: 'boolean' },
+    runKept: { type: 'string' },
     trunkConflict: TRUNK_CONFLICT,
   },
   required: ['ok'],
@@ -2698,12 +2699,25 @@ const endRun = ({ refused = false } = {}) =>
       'run-nonce': refused ? undefined : runNonce,
       'launch-token': refused ? undefined : ARGS.launchToken,
     }),
-    { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    {
+      type: 'object',
+      properties: {
+        ok: { type: 'boolean' },
+        removed: { type: 'boolean' },
+        kept: { type: 'string' },
+      },
+      required: ['ok'],
+    },
   );
 let toolProbe = await runStart('probe:tool-runner');
 // A field named "echoed" read as "what the command echoed": the first live probe (2026-11-07)
 // came back with the whole output in it, and every pick and park ran on the session's model.
-const stale = () => Boolean(toolProbe && toolProbe.staleLaunch);
+// The flag, or the tool's own words when a relay dropped the flag.
+const stale = () =>
+  Boolean(
+    toolProbe &&
+    (toolProbe.staleLaunch || /^stale-launch:/.test(String(toolProbe.problem || ''))),
+  );
 if (!stale() && (!toolProbe || toolProbe.probe !== TOOL_PROBE)) {
   toolModel = PINNED.steps;
   log(
@@ -2730,8 +2744,9 @@ if (!toolProbe || !toolProbe.ok) {
   log(
     `The run could not write its marker ${RUN_FILE}${toolProbe && toolProbe.problem ? ` (${toolProbe.problem})` : ''}. Nothing was started.`,
   );
-  // The launching session's `mark` may have made one all the same.
-  await endRun();
+  // The launching session's `mark` may have made one all the same. As a refused script
+  // does it: with no name and no token, since nothing here says the marker is this run's.
+  await endRun({ refused: true });
   return { error: 'run-marker-failed', file: RUN_FILE };
 }
 runNonce = typeof toolProbe.run === 'string' && toolProbe.run ? toolProbe.run : undefined;
@@ -3043,7 +3058,16 @@ const finish =
       }
     : null;
 // `finish` removes the marker as its last step; when it didn't get there, the run still ends here.
-if (!finish) await endRun();
+const ended = finish ? { ok: true, kept: finish.runKept } : await endRun();
+// A marker that stays (the tool would not take this run's name for it, or the run-end did not
+// run) reads as a live run until its folder has been quiet half an hour, and holds the next
+// launch: say so, where it would otherwise pass unseen.
+const markerLeft = !(ended && ended.ok) || Boolean(ended.kept);
+if (markerLeft) {
+  log(
+    `The run's marker ${RUN_FILE} could not be removed, so this run still reads as going: delete that file before the next launch.`,
+  );
+}
 const stoppedBecause = stopReason || 'no unblocked work left';
 const mergeSteps = !finish
   ? null
@@ -3122,6 +3146,7 @@ if (conflict) {
 
 return {
   stoppedBecause,
+  ...(markerLeft ? { markerLeft: RUN_FILE } : {}),
   // A stop request the run met, at a pick or still waiting at wrap-up (made after the last
   // pick): either way the owner asked for no more, and /silk starts no run after this one.
   stopRequested:

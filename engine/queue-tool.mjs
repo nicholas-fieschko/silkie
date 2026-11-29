@@ -2136,12 +2136,15 @@ function cmdRunStart(o) {
 function removeOwnMarker(file, { nonce, token } = {}) {
   const marker = readRunMarker(file);
   if (!marker) return { removed: false };
-  const mine = !marker.launch
-    ? true
-    : nonce
-      ? marker.run === nonce
-      : // A run whose name was lost on the way back (the relay dropped it) still has its token.
-        Boolean(token) && marker.launch === token;
+  // No token, or a token and no name (a marker an engine before run names wrote): nothing
+  // says whose it is, and it goes as it always did.
+  const mine =
+    !marker.launch || !marker.run
+      ? true
+      : nonce
+        ? marker.run === nonce
+        : // A run whose name was lost on the way back (the relay dropped it) still has its token.
+          Boolean(token) && marker.launch === token;
   if (!mine) return { removed: false, kept: "another run's marker" };
   rmSync(file);
   return { removed: true };
@@ -2253,10 +2256,10 @@ function cmdFinish(o, trailers) {
   }
   // Last: the run is over once its marker goes, and plan's watch then says so.
   const runFile = o['run-file'];
-  const runRemoved = Boolean(
-    runFile &&
-    removeOwnMarker(runFile, { nonce: o['run-nonce'], token: o['launch-token'] }).removed,
-  );
+  const marker = runFile
+    ? removeOwnMarker(runFile, { nonce: o['run-nonce'], token: o['launch-token'] })
+    : { removed: false };
+  const runRemoved = marker.removed;
   return {
     ok: true,
     merged,
@@ -2274,6 +2277,8 @@ function cmdFinish(o, trailers) {
     counts: countStatuses(items),
     stopRemoved,
     runRemoved,
+    // The marker is there and is not this run's to remove, by the name it gave.
+    ...(marker.kept ? { runKept: marker.kept } : {}),
     ...(trunkConflict ? { trunkConflict } : {}),
   };
 }

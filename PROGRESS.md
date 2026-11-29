@@ -449,10 +449,15 @@ Two more reviews, over the whole range after release, found interactions no test
 skill text that read two ways (`docs/handoff-evaluation-followups.md` has all of it, and what
 is still open). Fixed here:
 
-- **Typing no longer turns auto-launch off** (silk § 3). It only means that turn may not
-  launch: none is made, the owner is told once, and the switch stays on. What turns it off is
-  the owner saying not to start a run. A run that moved nothing is not followed at its
-  notice, but the switch stays on, so the answer to a question it parked starts the next.
+- **The relaunch is cut back to the one case the owner named** (owner, 2026-11-28; silk
+  § 3): the completion notice of a run this session launched, in a turn nobody typed in, when
+  the run ended normally and moved something and no item count or `no-merge` was given. Two
+  wider moments (an answer that makes an item ready; catching up after a typed turn) were
+  written, reviewed three times, and removed: each review found a new way for them to start
+  a run the owner didn't want. Every other time items are ready with no run going, the
+  session says once to type `/silk` with the arguments. The switch goes off when the owner
+  types anything about runs, deploys, the trunk, the arguments or waiting, and the watch
+  file also names the run the session launched.
 - **`passed` on every preflight answer past `arguments`**, so `/silk 3` or `/silk no-merge`
   with nothing ready yet still starts with auto-launch off.
 - **`--seen` with no ids** is none seen, for a session's first watch.
@@ -469,8 +474,8 @@ is still open). Fixed here:
   and its own session's `mark` renames that marker; an agent that runs `run-start` twice gets
   its own launch refused (a fresh preflight fixes it); two launches seconds apart can clear
   each other's lone `mark`.
-- In `/silk` the command to retype is always `/silk`; § 3 alone says when a run starts. A
-  run the session only found (another window's) is not followed: its result, and a stop asked
-  for there, never reach this session.
-- A launch missed in a typed turn is made at the first turn that may launch (silk § 3's third
-  moment). Each typed `/silk` sets the switch afresh from its own preflight.
+- In `/silk` the command to retype is always `/silk`. A run the session only found (another
+  window's) is not followed: its result, and a stop asked for there, never reach this session.
+- A run says so (`markerLeft`, and a log line) when its marker could not be removed; the
+  `run-marker-failed` exit cleans up as a refused script does; `stale-launch:` in the tool's
+  words counts when a relay drops the flag.

@@ -69,7 +69,10 @@ describe('the skills', () => {
     assert.match(rule, /ask the owner to type `\/silkie:run`/);
     assert.match(rule, /`relayed-request`[^]*Do not launch again in\s+that turn/);
     // /silk says what becomes of its planning half; plan starts no run at all.
-    assert.match(skill('silk'), /run § 0 holds: launch nothing[^]*go on to § 2 here/);
+    assert.match(
+      skill('silk'),
+      /run § 0 holds: run no preflight, launch nothing[^]*go on to § 2 here/,
+    );
     const close = skill('plan').slice(skill('plan').indexOf('## 6. Close'));
     assert.match(close, /type `\/silk` to start a run/);
     assert.match(close, /This skill starts no run\s+itself and doesn't ask to/);
@@ -77,125 +80,106 @@ describe('the skills', () => {
     assert.doesNotMatch(close, /follow run §§ 1/);
   });
 
-  it('/silk starts the next run itself, behind one switch', () => {
+  it('/silk starts the next run only at the end of a run it launched', () => {
     const silk = skill('silk');
-    const from = silk.indexOf('## 3. The next run starts by itself');
+    const from = silk.indexOf("## 3. When this session's run ends, the next one starts");
     assert.notEqual(from, -1);
     const next = silk.slice(from);
+    const part = (start, end) => {
+      const a = next.indexOf(start);
+      const b = end ? next.indexOf(end) : next.length;
+      assert.ok(a !== -1 && b > a, `§ 3 has "${start}" before "${end}"`);
+      return next.slice(a, b);
+    };
     const has = (text, re) => assert.match(text, re);
     has(next, /they are not asked "start a run\?" again/);
-    // The arguments and the switch live in a file, not in what the session remembers.
-    has(next, /<scratchpad>\/silkie-watch\.md/);
-    has(next, /Read them from the file, never\s+from memory/);
     has(
       next,
-      /write the switch there each time it changes\. No file, or no such line, is\s+\*\*off\*\*/,
+      /one case in which this session starts a run by itself, and no other: \*\*the completion\s+notice of a run this session launched\*\*/,
     );
-    // What keeps it off from the start, and each thing that turns it off.
+    // No other moment survives from the wider drafts.
+    assert.doesNotMatch(next, /moment [123]/);
+    assert.doesNotMatch(next, /An answer that makes an item `ready`\*\*/);
+    assert.doesNotMatch(next, /launch that was missed/);
+
+    const file = part('**What the watch file holds.**', '**The switch is on**');
+    has(file, /<scratchpad>\/silkie-watch\.md/);
+    has(file, /`arguments: [^`]*`, `run: [^`]*`, and\s+`auto-launch: on` or `off`/);
+    has(file, /Read them from the file, never from memory/);
     has(
-      next,
-      /Each typed `\/silk` sets it afresh from its own § 1 preflight: \*\*on\*\*, unless that\s+preflight's `passed` holds `maxItems` or `"mergeToTrunk": false`/,
+      file,
+      /No file, no such line, or a `run:` that isn't the run whose notice\s+this is: \*\*off\*\*/,
     );
-    has(next, /or prints no\s+`passed` at all \(it stopped on `config` or `arguments`/);
-    const off = next.slice(
-      next.indexOf('It goes **off**'),
-      next.indexOf('**When a launch is due.**'),
-    );
+
+    const on = part('**The switch is on**', '**It goes off**');
+    has(on, /only when this session launched the run/);
+    has(on, /holds neither `maxItems` nor `"mergeToTrunk": false`/);
+    has(on, /Nothing launched, or a run this session only found: off/);
+
+    const off = part('**It goes off**', '**At the completion notice**');
     for (const cause of [
       /stays off until the owner types `\/silk` again/,
-      /`stopRequested: true`/,
-      /a `trunkConflict`/,
-      /a `stoppedBecause` other than\s+`no unblocked work left`/,
-      /or an `error`\. Not for `args-with-launch-copy`, `args-as-string` or\s+`stale-launch`/,
       /the owner runs `\/silkie:stop`/,
       /starts a run themselves with `\/silkie:run`/,
       /says `run-died`/,
-      /the owner says, in words, not to start a run, or to wait before starting one/,
-      /write `auto-launch: off`, and say so in one line/,
-      /type `\/silk <the file's arguments>`/,
+      /types anything about runs, deploys, the trunk, the arguments, or holding or\s+waiting/,
+      /When unsure whether a message is one of these, it is/,
     ]) {
       has(off, cause);
     }
-    // When it launches: two moments, in a turn that may, and no other.
-    const due = next.slice(
-      next.indexOf('**When a launch is due.**'),
-      next.indexOf('**The launch.**'),
-    );
-    has(due, /With auto-launch on, no run going, and a turn that may launch \(run\s+§ 0/);
-    has(due, /at\s+one of these moments, and no other/);
-    has(due, /\*\*A run's completion notice\*\*/);
-    has(due, /On `run-ended`\s+alone, wait for the notice/);
-    has(due, /\*\*An answer that makes an item `ready`\*\*/);
-    has(due, /only once its completion notice has been read/);
-    // A run that moved nothing is not followed at its notice, but the switch stays on.
+
+    const notice = part('**At the completion notice**', '**The launch.**');
     has(
-      due,
-      /Not after a run whose `outcomes` hold no item that ended\s+`done`, `done-partial` or `planned`, unless an answer has made an item `ready` since that\s+run started/,
+      notice,
+      /launch the\s+next run only if all of this holds; otherwise write `auto-launch: off`/,
     );
-    has(due, /The switch stays on either way/);
+    for (const needed of [
+      /the switch is on, and the owner has typed nothing in this turn \(run § 0\)/,
+      /no `error`/,
+      /`stopRequested` is false/,
+      /no `trunkConflict`/,
+      /`stoppedBecause` is `no unblocked work left`/,
+      /an item that ended `done`, `done-partial` or `planned`/,
+    ]) {
+      has(notice, needed);
+    }
     has(
-      due,
-      /\*\*The first turn that may launch after a launch was missed\*\* in a typed turn/,
+      notice,
+      /`args-with-launch-copy`, `args-as-string` or `stale-launch`[^]*follow run § 2's remedy once/,
     );
-    has(due, /the notice is then moment 1, with that answer counted/);
-    // Ordinary typing costs one launch, not the switch.
+    has(notice, /`markerLeft`[^]*holds the next launch until it is deleted/);
+
+    const how = part('**The launch.**', '**Every other time');
+    has(how, /preflight with the file's arguments/);
+    has(how, /\*\*`ok: true`\*\*: stop the watch of the run that ended/);
+    has(how, /write\s+the new `run:` to the file, and arm one watch/);
     has(
-      next,
-      /Typing anything else does not turn it off\. It only means this turn may not launch/,
+      how,
+      /\*\*Any other stop\*\* \(`uncommitted-plans`, `run-in-progress`, the rest\): launch nothing, never\s+pass `--commit-plans` or `--force` here, write `auto-launch: off`/,
     );
-    has(next, /make no launch, and say once in that\s+turn/);
-    has(
-      next,
-      /The switch\s+stays on, and the launch that was missed is made at moment 3/,
-    );
-    // The old rules are gone, not merely joined by the new ones.
-    const offCauses = next.slice(
-      next.indexOf('It goes **off**'),
-      next.indexOf('Typing anything else'),
-    );
-    assert.doesNotMatch(offCauses, /types anything/);
-    assert.doesNotMatch(offCauses, /`outcomes`/);
-    assert.doesNotMatch(next, /switch goes off\b/);
+
+    const rest = part('**Every other time');
+    has(rest, /an approval after the run ended/);
+    has(rest, /a found run's `run-ended`/);
+    has(rest, /start nothing\s+and say once/);
+    has(rest, /type `\/silk <the file's\s+arguments>` to start a run/);
+
+    assert.doesNotMatch(silk, /AskUserQuestion: \*\*Start/);
     has(
       silk,
-      /the\s+command to retype is always `\/silk`, wherever run says `\/silkie:run`/,
+      /the command to retype is always `\/silk`, wherever run or a run's own result\s+says `\/silkie:run`/,
     );
-    has(silk, /§ 3\s+alone says when this session starts a run/);
+    has(silk, /run no preflight, launch nothing/);
     has(
       silk,
       /\(another window's\) is not followed: its result, and any stop its owner\s+asked for there, never reach this session/,
     );
-    assert.doesNotMatch(silk, /treat that as the moment/);
-    assert.doesNotMatch(silk, /tell them to type `\/silkie:run`/);
-    has(skill('plan'), /`--seen` with nothing after it when there are none yet/);
-    // How: one watch per run, the same arguments, and no question the owner didn't ask for.
-    const how = next.slice(next.indexOf('**The launch.**'));
-    has(how, /with the arguments from the file/);
-    has(how, /\*\*`ok: true`\*\*: stop the watch of the run that ended/);
-    has(
-      how,
-      /\*\*`uncommitted-plans`\*\*: do not ask, and never pass `--commit-plans` here/,
-    );
-    has(how, /reaches plan § 6's close with\s+this still in the way, say so there/);
-    has(
-      how,
-      /\*\*`run-in-progress`\*\*:[^]*keep or arm the watch on\s+it[^]*never `--force` here/,
-    );
-    has(
-      how,
-      /\*\*Any other stop\*\*: turn auto-launch off and do what § 1 here says for that stop/,
-    );
-    assert.doesNotMatch(silk, /AskUserQuestion: \*\*Start/);
-    has(
-      silk,
-      /a run the owner starts\s+with `\/silkie:run` is theirs[^]*§ 3 starts none after it/,
-    );
     has(silk, /A second `\/silk` in a session[^]*keeps the watch that is going/);
-    // Plan agrees about a run that died.
     has(
       skill('plan'),
       /No run is started for\s+them after a run that died, in `\/silk` either/,
     );
+    has(skill('plan'), /`--seen` with nothing after it when there are none yet/);
   });
 
   it('/silkie:plan approves plans with nothing left to ask in one multi-select', () => {

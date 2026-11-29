@@ -2513,6 +2513,44 @@ describe("a launch's own copy of the script", () => {
     assert.ok(world.prompts['run-end'].includes("--run-nonce 'run-n2'"));
   });
 
+  it("reads stale from the tool's words when the relay dropped the flag", async () => {
+    const world = makeWorld({
+      toolProbe: { ok: false, problem: 'stale-launch: this launch was already used' },
+    });
+    const { result } = await launch(world, undefined);
+    assert.equal(result.error, 'stale-launch');
+    assert.deepEqual(world.events, ['probe:tool-runner', 'run-end']);
+  });
+
+  it('a run that could not write its marker cleans up as a refused one: no name, no token', async () => {
+    const failed = { ok: false, problem: 'EACCES: permission denied' };
+    const world = makeWorld({ toolProbe: failed, runStart: failed });
+    const { result } = await launch(world, undefined);
+    assert.equal(result.error, 'run-marker-failed');
+    assert.doesNotMatch(world.prompts['run-end'], /--run-nonce|--launch-token/);
+  });
+
+  for (const [why, options] of [
+    [
+      "finish left it: not this run's by name",
+      { finishExtra: { runRemoved: false, runKept: "another run's marker" } },
+    ],
+    ['wrap-up died and the run-end died too', { dies: { 'wrap-up': 1, 'run-end': 1 } }],
+  ]) {
+    it(`says so when its marker stays (${why}), which would hold the next launch`, async () => {
+      const world = makeWorld(options);
+      const { result, logs } = await launch(world, undefined);
+      assert.equal(result.markerLeft, `${P2P_PROJECT.worktreeRoot}/RUN`);
+      assert.ok(logs.some((l) => /marker .* could not be removed/.test(l)));
+    });
+  }
+
+  it('says nothing of the marker when it went', async () => {
+    const { result, logs } = await launch(makeWorld(), undefined);
+    assert.equal(result.markerLeft, undefined);
+    assert.ok(!logs.some((l) => /could not be removed/.test(l)));
+  });
+
   it('a script refused as stale cleans up with no name and no token', async () => {
     const world = makeWorld({ toolProbe: staleAnswer });
     const { result } = await launch(world, undefined);
