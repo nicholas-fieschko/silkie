@@ -273,6 +273,16 @@ describe('the project config', () => {
       { commits: 'owner' },
       /commits: 'owner' needs run: 'attended'/,
     ],
+    [
+      'item commits under the runner, which makes its own',
+      { commits: 'items' },
+      /commits: 'items' needs run: 'attended'/,
+    ],
+    [
+      'a commit mode it has no rule for',
+      { run: 'attended', commits: 'sometimes' },
+      /commits is silkie, owner or items/,
+    ],
     ['a ticket with no key', { ticket: { read: 'cat t.md' } }, /ticket needs key/],
     [
       'a ticket read command naming what it is not given',

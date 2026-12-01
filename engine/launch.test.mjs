@@ -27,6 +27,7 @@ import {
   clock,
   DEAD_AFTER_MS,
   inProgressItems,
+  itemLaunch,
   launchFile,
   launchScript,
   mark,
@@ -2009,4 +2010,117 @@ describe('mark, which records the launched run in its marker', () => {
       assert.equal(existsSync(runFile(await projectConfig(dir))), false);
     });
   }
+});
+
+describe("item, which prepares an attended item's build", () => {
+  after(() => configure(config));
+  const ATTENDED = { run: 'attended', commits: 'owner' };
+  const launchArgsOf = (scriptPath) =>
+    JSON.parse(/^const LAUNCH_ARGS = (.*);$/m.exec(readFileSync(scriptPath, 'utf8'))[1]);
+  const queueOf = (dir) => readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+
+  it('marks the next ready item in progress from a fresh snapshot, and writes its launch copy', async () => {
+    const dir = makeRepo({ over: ATTENDED });
+    const head = git(dir, 'rev-parse', 'HEAD');
+    writeFileSync(join(dir, 'app.txt'), 'edited\n');
+    const r = await itemLaunch(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.item, { id: 'W01', title: 'Sign-in page', lane: 'web' });
+    assert.equal(git(dir, 'show', `${r.before}:app.txt`), 'edited');
+    const queue = queueOf(dir);
+    assert.ok(
+      queue.includes('### W01 · Sign-in page\n- Status: in-progress (attended)\n'),
+      queue,
+    );
+    assert.ok(queue.includes(`- Depends on: —\n- Before: ${r.before}\n\n### W02`), queue);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+    assert.equal(
+      r.scriptPath,
+      join(git(dir, 'rev-parse', '--absolute-git-dir'), 'silkie', 'item-run.js'),
+    );
+    const args = launchArgsOf(r.scriptPath);
+    assert.deepEqual(
+      [args.item, args.before, args.resume, args.fix, args.away, args.project.run],
+      [r.item, r.before, false, null, false, 'attended'],
+    );
+  });
+
+  it('builds one item at a time, and an item only once its dependencies are done', async () => {
+    const dir = makeRepo({ over: ATTENDED });
+    assert.equal((await itemLaunch(dir, { id: 'W03' })).stop, 'not-ready');
+    assert.equal((await itemLaunch(dir, { id: 'W02' })).stop, 'not-ready');
+    assert.equal((await itemLaunch(dir)).item.id, 'W01');
+    const second = await itemLaunch(dir);
+    assert.equal(second.stop, 'building');
+    assert.deepEqual(second.items, ['W01']);
+    writeFileSync(
+      join(dir, 'plan/QUEUE.md'),
+      queueOf(dir).replace('in-progress (attended)', 'done (uncommitted)'),
+    );
+    assert.equal((await itemLaunch(dir)).item.id, 'W03');
+  });
+
+  it('resumes or fixes the item being built from its own Before, the findings from its entry', async () => {
+    const dir = makeRepo({ over: ATTENDED });
+    const first = await itemLaunch(dir);
+    writeFileSync(join(dir, 'app.txt'), 'built\n');
+    const resumed = await itemLaunch(dir, { id: 'W01', resume: true });
+    assert.equal(resumed.ok, true, JSON.stringify(resumed));
+    assert.equal(resumed.before, first.before);
+    assert.equal(launchArgsOf(resumed.scriptPath).resume, true);
+    assert.equal(
+      (await itemLaunch(dir, { id: 'W01', fix: true })).stop,
+      'nothing-to-fix',
+    );
+    const left = ['[must-fix] [a.ts] one', '[should-fix] [b.ts] two'];
+    const wrote = queueTool(['write', '--repo', dir], () =>
+      JSON.stringify({ id: 'W01', fields: { 'Left to fix': left } }),
+    );
+    assert.equal(wrote.ok, true, wrote.problem);
+    const fixing = await itemLaunch(dir, { id: 'W01', fix: true });
+    assert.deepEqual(
+      [fixing.before, fixing.fix, launchArgsOf(fixing.scriptPath).fix],
+      [first.before, 2, left],
+    );
+    assert.equal(
+      (await itemLaunch(dir, { id: 'W03', resume: true })).stop,
+      'not-building',
+    );
+    assert.equal(
+      (await itemLaunch(dir, { id: 'W01', resume: true, fix: true })).stop,
+      'arguments',
+    );
+  });
+
+  it('refuses a project the runner builds, and says what the queue holds when nothing is ready', async () => {
+    assert.equal((await itemLaunch(makeRepo())).stop, 'not-attended');
+    const none = await itemLaunch(
+      makeRepo({
+        over: ATTENDED,
+        queue: QUEUE.replaceAll('Status: ready', 'Status: planned'),
+      }),
+    );
+    assert.equal(none.stop, 'nothing-ready');
+    assert.equal(none.counts.planned, 2);
+  });
+
+  it('prints the scriptPath and what it launches, never the config', () => {
+    const dir = makeRepo({ over: ATTENDED });
+    const cli = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./launch.mjs', import.meta.url)),
+        'item',
+        '--repo',
+        dir,
+        '--away',
+      ],
+      { encoding: 'utf8' },
+    );
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.ok, true, cli.stdout);
+    assert.deepEqual([out.item.id, out.away, out.started], ['W01', true, true]);
+    assert.equal(launchArgsOf(out.scriptPath).away, true);
+    assert.ok(!cli.stdout.includes('"project"'));
+  });
 });

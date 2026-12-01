@@ -349,7 +349,11 @@ describe('the skills', () => {
         new RegExp(`\\$\\{CLAUDE_PLUGIN_ROOT\\}/skills/${other}/SKILL\\.md`),
       );
     }
-    assert.doesNotMatch(silk, /launch\.mjs/, "the preflight command is run's to give");
+    assert.doesNotMatch(
+      silk,
+      /launch\.mjs" (?!item )/,
+      "the preflight command is run's to give",
+    );
     assert.match(silk, /\/rc silk q <MM\/DD>/);
   });
 
@@ -388,23 +392,47 @@ describe('the skills', () => {
     }
   });
 
-  it("/silk's attended build passes item-run exactly the arguments it reads", () => {
+  it("/silk's attended build launches each item's own copy of item-run, from a turn that may", () => {
     const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
-    assert.match(attended, /\$\{CLAUDE_PLUGIN_ROOT\}\/engine\/item-run\.js/);
-    const script = readFileSync(
-      new URL('../engine/item-run.js', import.meta.url),
-      'utf8',
+    const has = (re) => assert.match(attended.replace(/\s+/g, ' '), re);
+    has(/launch\.mjs" item --repo \.`, with `--away`/);
+    has(/`--id <id> --resume` or `--id <id> --fix`/);
+    has(/Call `Workflow` with the `scriptPath` it printed and nothing else: no `args`/);
+    has(/\*\*Only in a turn that may launch\*\* \(run § 0\)/);
+    has(/run `sleep 1` with Bash's `run_in_background`/);
+    has(
+      /\*\*`error` `relayed-request`\.\*\* Nothing was built\. Set the status back to `ready`/,
     );
-    const known = /const KNOWN_ARGS = \[([^\]]*)\]/
-      .exec(script)[1]
-      .match(/'(\w+)'/g)
-      .map((s) => s.slice(1, -1));
-    for (const arg of known) assert.match(attended, new RegExp(`\`${arg}[\`:]`), arg);
+    // What item-run takes as `fix` is the entry's list, so every path that leaves findings
+    // records them there.
+    has(/findings it returned in `left`, if any, go in `Left to fix`/);
+    has(/record `left` as `Left to fix`/);
     assert.doesNotMatch(
       attended,
-      /launch\.mjs|\/silkie:run/,
+      /launch\.mjs" preflight|\/silkie:run/,
       'an attended project has no runner',
     );
+  });
+
+  it("commits an attended item only with commits: 'items': its own change, marked, attributed", () => {
+    const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
+    const done = attended.slice(
+      attended.indexOf('- **`done`.**'),
+      attended.indexOf('- **`blocked`.**'),
+    );
+    assert.match(done, /With `commits: 'items'`, commit it\. `stage --id <id>`/);
+    assert.match(
+      done,
+      /git commit -F - <<'COMMIT_MESSAGE'\n\s*<its Commit field>\n\n\s*Queue item <id>\.\n\n\s*<this session's attribution lines>\n\s*COMMIT_MESSAGE/,
+    );
+    assert.match(done, /`write` the status `done <the commit's short sha>`/);
+    for (const name of ['brainstorm', 'plan']) {
+      assert.match(
+        skill(name).replace(/\s+/g, ' '),
+        /With `commits: 'owner'` or `'items'` in the config, commit nothing/,
+        name,
+      );
+    }
   });
 
   it('/silkie:handoff drafts each artifact the config can name', async () => {
@@ -412,6 +440,25 @@ describe('the skills', () => {
     const handoff = skill('handoff');
     for (const key of HANDOFF_KEYS)
       assert.match(handoff, new RegExp(`^### ${key}$`, 'm'), key);
-    assert.match(handoff, /never commits, pushes, posts or writes to the tracker/);
+    assert.match(
+      handoff.replace(/\s+/g, ' '),
+      /commits only that squash, and never pushes, posts or writes to the tracker/,
+    );
+  });
+
+  it("/silkie:handoff squashes the items' commits only on the owner's approval of the message", () => {
+    const commit = skill('handoff').slice(
+      skill('handoff').indexOf('### commit'),
+      skill('handoff').indexOf('### pr'),
+    );
+    const flat = commit.replace(/\s+/g, ' ');
+    assert.match(flat, /item-commits --repo \. --base <ticket\.base>/);
+    assert.match(flat, /`indexClean` false .* show the message and stop there/);
+    assert.match(flat, /\*\*Squash with this message\*\* \(Recommended\)/);
+    assert.match(flat, /`git reset --soft <its reset>` \(`HEAD~<n>`\)/);
+    assert.ok(
+      flat.indexOf('**Squash with this message**') < flat.indexOf('git reset --soft'),
+      'asked before anything moves',
+    );
   });
 });

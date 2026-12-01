@@ -746,3 +746,28 @@ sections above, with each change the owner's call:
 
 Phases 0–5 are done (PROGRESS.md, 2026-11-24 and 2026-11-25). Phase 6, on the work machine, is
 the next step.
+
+### Revised again: silkie commits the items (owner, 2026-12-01)
+
+- **Commits.** The owner chose to have silkie commit, carrying the attribution trailer that the
+  employer's agent plugin requires on every commit Claude runs (its policy: every commit holding
+  AI-generated code carries one), over committing by hand. That plugin's hook stays as it is: a
+  prompt that let a Claude commit through without the trailer would route around the policy, not
+  meet it. A third value, `commits: 'items'`:
+  - The session commits each item once it returns done. `queue-tool stage` puts the item's own
+    change in the index, its diff from the `Before` snapshot applied to the index alone, so an
+    edit of the owner's stays uncommitted beside it. The message is the item's `Commit` field,
+    `Queue item <id>.` and the session's attribution lines.
+  - Plans and the queue are never committed.
+  - The handoff's commit step squashes the item commits at the top of the branch (down to the
+    first that isn't one, or was pushed: `queue-tool item-commits`) into one commit, with the
+    message the owner approves.
+- **Launch copies for item-run**, after upstream's for the runner. `launch.mjs item` picks the
+  item, takes its snapshot, marks it in progress, and writes `<git dir>/silkie/item-run.js` with
+  the arguments inside; the session passes the Workflow tool that path alone. A linked worktree's
+  git folder is the main checkout's, outside the project, so the Workflow tool needs it readable
+  there (a Read allow rule).
+- **The relay check**, upstream's `probe:relay`. Item-run's first agent reports what the launching
+  turn relayed, and anything but `/silk` ends the build with `relayed-request` before an agent
+  works. § A3 launches only from a turn that began with `/silk` or a notice; in any other it starts
+  `sleep 1` in the background and launches at its notice.

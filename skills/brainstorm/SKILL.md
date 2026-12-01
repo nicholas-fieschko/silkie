@@ -184,5 +184,6 @@ rest are planned with the owner).
 
 Commit the session's files if the project is a git repository and its `CLAUDE.md` says
 finished work is committed; otherwise list them and ask. A folder that isn't a repository yet:
-offer `git init` with the trunk as its first branch. Never push. With `commits: 'owner'` in the
-config, commit nothing and don't ask: list the files changed, and the ticket updates if any.
+offer `git init` with the trunk as its first branch. Never push. With `commits: 'owner'` or
+`'items'` in the config, commit nothing and don't ask: list the files changed, and the ticket
+updates if any.

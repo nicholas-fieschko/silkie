@@ -1,14 +1,16 @@
 ---
 name: handoff
-description: Draft a finished queue's handoff from the ticket, the plans and the diff — the ticket review, a walkthrough of why each mechanism exists, the commit message, the PR text, the QA test plan, the local test guide — each checked by a fresh reader before the owner sees it. Nothing is committed, pushed or posted. Use when the owner asks for the handoff, or /silk's close offers it.
+description: Draft a finished queue's handoff from the ticket, the plans and the diff — the ticket review, a walkthrough of why each mechanism exists, the commit message, the PR text, the QA test plan, the local test guide — each checked by a fresh reader before the owner sees it. Nothing is pushed or posted, and nothing committed but the squash of the items' commits the owner approves (config commits 'items'). Use when the owner asks for the handoff, or /silk's close offers it.
 argument-hint: "[review | walkthrough | commit | pr | qa | localTest …; none for the config's handoff list]"
 disable-model-invocation: true
 ---
 
-The owner ships these by hand: they paste the PR text, post the QA test plan on the ticket,
-commit with the message. This skill drafts each one from what the queue built, has a reader who
-hasn't seen the drafting check it, and leaves the owner the final say. It writes only the files
-the config's `handoff` entries name, and never commits, pushes, posts or writes to the tracker.
+The owner ships these by hand: they paste the PR text, post the QA test plan on the ticket, and
+commit with the message, unless silkie commits the items (config `commits: 'items'`), when the
+commit step squashes those commits on their approval. This skill drafts each one from what the
+queue built, has a reader who hasn't seen the drafting check it, and leaves the owner the final
+say. It writes only the files the config's `handoff` entries name, commits only that squash, and
+never pushes, posts or writes to the tracker.
 
 Arguments: $ARGUMENTS
 
@@ -83,7 +85,28 @@ code? Drop an entry that fails.
 
 One message in `text.commitMessage`'s form for the whole ticket, drafted from the items' `Commit`
 fields and the diff. Then the items' own messages, for an owner who commits item by item. Shown,
-never committed.
+never committed, unless the items are commits already (`commits: 'items'`). Then the message
+replaces theirs in one squash:
+
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" item-commits --repo . --base <ticket.base>`.
+   Its `commits` are the item commits at the top of the branch, newest first, down to the first
+   that isn't one or was already pushed (`stoppedAt`, which stays as it is). With no `commits`,
+   or `indexClean` false (the owner has staged work, which a squash would sweep in), show the
+   message and stop there.
+2. Ask (AskUserQuestion): **Squash with this message** (Recommended), its preview the message and
+   the commits it replaces, or **Keep the item commits**. A message the owner edits in "Other" is
+   the one used.
+3. On the squash, `git reset --soft <its reset>` (`HEAD~<n>`), then
+
+   ```bash
+   git commit -F - <<'COMMIT_MESSAGE'
+   <the approved message>
+
+   <this session's attribution lines>
+   COMMIT_MESSAGE
+   ```
+
+   and show the new commit's short sha.
 
 ### pr
 
@@ -149,8 +172,8 @@ written?
 Give one table: each artifact, its file (or "shown"), the reader's verdict, and what was folded
 in. Then what is left for the owner, in the order they'll do it:
 
-1. Commit, with the drafted message.
+1. Commit, with the drafted message (with `commits: 'items'`, the squash did).
 2. Open the PR with its text.
 3. After the merge, post the QA test plan on the ticket.
 
-Nothing here does any of these for them.
+Nothing here does the rest for them.

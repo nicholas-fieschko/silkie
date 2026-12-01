@@ -5,23 +5,24 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import { resolveConfig } from './config.mjs';
+import { launchScript } from './launch.mjs';
 import { parallel, pipeline } from '../test/runner-harness.mjs';
 
-const source = readFileSync(new URL('./item-run.js', import.meta.url), 'utf8').replace(
-  'export const meta',
-  'const meta',
-);
+const SOURCE = readFileSync(new URL('./item-run.js', import.meta.url), 'utf8');
 const AsyncFunction = (async () => {}).constructor;
-const script = new AsyncFunction(
-  'agent',
-  'parallel',
-  'pipeline',
-  'phase',
-  'log',
-  'args',
-  'budget',
-  source,
-);
+// The script as the workflow runtime runs it; `text` may be a launch's own copy.
+const compile = (text) =>
+  new AsyncFunction(
+    'agent',
+    'parallel',
+    'pipeline',
+    'phase',
+    'log',
+    'args',
+    'budget',
+    text.replace('export const meta', 'const meta'),
+  );
+const script = compile(SOURCE);
 
 const project = {
   ...resolveConfig(
@@ -69,10 +70,20 @@ const finding = (over = {}) => ({
 });
 
 // world: { implement: [answers], review: { key: answer }, verdicts: { label: verdict },
-// fix: [answers], gate: [answers] }; anything else gets a clean answer.
-async function runWith(world, over = {}) {
+// fix: [answers], gate: [answers], relayed: what the launching turn relayed, relayDies: probes
+// that return nothing }; anything else gets a clean answer.
+async function runWith(world, over = {}, { run = script, args } = {}) {
   const calls = [];
+  const probes = [];
   const agent = async (prompt, opts) => {
+    if (opts.label === 'probe:relay') {
+      probes.push(opts);
+      if (world.relayDies > 0) {
+        world.relayDies--;
+        return null;
+      }
+      return { relayed: world.relayed ?? '' };
+    }
     calls.push({ label: opts.label, prompt, opts });
     const kind = opts.label.split(':')[0];
     if (kind === 'implement')
@@ -101,21 +112,23 @@ async function runWith(world, over = {}) {
       return (world.gate || []).shift() || { ...clean, verifyPassed: true };
     throw new Error(`no stub for ${opts.label}`);
   };
-  const result = await script(
+  const result = await run(
     agent,
     parallel,
     pipeline,
     () => {},
     () => {},
-    {
-      project,
-      item: ITEM,
-      before: TREE,
-      ...over,
-    },
+    args !== undefined
+      ? args
+      : {
+          project,
+          item: ITEM,
+          before: TREE,
+          ...over,
+        },
     { total: null },
   );
-  return { result, calls, labels: calls.map((c) => c.label) };
+  return { result, calls, labels: calls.map((c) => c.label), probes };
 }
 
 describe('an attended item', () => {
@@ -271,5 +284,72 @@ describe('an attended item', () => {
     const away = await runWith({}, { away: true });
     assert.match(away.calls[0].prompt, /\*\*Sam is away\.\*\*/);
     assert.match(away.calls[0].prompt, /to undo: <what to\s+change>/);
+  });
+
+  it('takes its arguments from a launch copy, and refuses args beside them or as a string', async () => {
+    const copy = compile(
+      launchScript(
+        { project, item: ITEM, before: TREE, resume: false, fix: null, away: false },
+        SOURCE,
+      ),
+    );
+    const { result, labels } = await runWith({}, {}, { run: copy, args: null });
+    assert.equal(result.result, 'done');
+    assert.equal(labels[0], 'implement:T01');
+    const both = await runWith({}, {}, { run: copy, args: { away: true } });
+    assert.equal(both.result.error, 'args-with-launch-copy');
+    assert.deepEqual(both.labels, []);
+    const text = await runWith({}, {}, { args: JSON.stringify({ project }) });
+    assert.equal(text.result.error, 'args-as-string');
+  });
+
+  it('builds nothing when the launching turn relayed anything but /silk', async () => {
+    const typed = await runWith({
+      relayed: 'go with the second option, and check the logs',
+    });
+    assert.equal(typed.result.error, 'relayed-request');
+    assert.match(typed.result.relayed, /second option/);
+    assert.deepEqual(typed.labels, []);
+    assert.equal(
+      (await runWith({ relayed: "don't /silk yet" })).result.error,
+      'relayed-request',
+    );
+    for (const relayed of [
+      '',
+      'none',
+      '/silk',
+      '/silk away',
+      '<command-message>silkie:silk</command-message>\n<command-name>/silkie:silk</command-name>',
+    ]) {
+      assert.equal((await runWith({ relayed })).result.result, 'done', relayed);
+    }
+  });
+
+  it('checks the relay on the default model when the small one returns nothing', async () => {
+    const { result, probes } = await runWith({ relayed: 'yes', relayDies: 1 });
+    assert.deepEqual(
+      probes.map((p) => p.model),
+      ['haiku', undefined],
+    );
+    assert.equal(result.error, 'relayed-request');
+  });
+
+  it("asks the relay check in the runner's own words", () => {
+    const runner = readFileSync(new URL('./queue-run.js', import.meta.url), 'utf8');
+    const prompt =
+      /Report what you were given before this task\.[^`]*?Run nothing and read nothing\./.exec(
+        runner,
+      )[0];
+    assert.ok(SOURCE.includes(prompt));
+  });
+
+  it('tells its agents who commits: the owner, or the session once the item is reviewed', async () => {
+    const owner = await runWith({});
+    assert.match(owner.calls[0].prompt, /switch branches; Sam commits\./);
+    const items = await runWith({}, { project: { ...project, commits: 'items' } });
+    assert.match(
+      items.calls[0].prompt,
+      /the session commits this item once it is reviewed/,
+    );
   });
 });

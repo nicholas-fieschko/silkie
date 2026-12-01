@@ -5,6 +5,7 @@
 //   node launch.mjs mark --repo . --run <run id> --dir <transcript dir>
 //   node launch.mjs stop --repo .
 //   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
+//   node launch.mjs item --repo . [--id <id>] [--resume | --fix] [--away]
 //
 // `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
 // /start-queue did by hand, refusing first while a run is live (its RUN marker stands and its
@@ -33,6 +34,9 @@
 // every <seconds> and prints one line per question not yet seen (`question <id> · <title>`),
 // then `run-ended` and exits once the run's marker is gone, or `run-died <id>` once the marker's
 // transcript folder has gone quiet: a Monitor's event stream for /silkie:plan's watch.
+//
+// `item` prepares an attended project's next build (`itemLaunch` below) and prints the scriptPath
+// /silk's Workflow call takes.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -51,9 +55,11 @@ import { keepTrailers, loadConfig } from './config.mjs';
 import {
   configure,
   countStatuses,
+  itemBlock,
   lintQueue,
   loadHooks,
   parseQueue,
+  pickOrder,
   readRunMarker,
   readText,
   run as runTool,
@@ -229,7 +235,7 @@ const LAUNCH_ARGS_LINE = 'const LAUNCH_ARGS = null;';
 export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
   if (source.split(LAUNCH_ARGS_LINE).length !== 2) {
     throw new Error(
-      `${RUNNER} has no single "${LAUNCH_ARGS_LINE}" line to write the arguments on`,
+      `the script has no single "${LAUNCH_ARGS_LINE}" line to write the arguments on`,
     );
   }
   // U+2028 and U+2029 end a line in older JavaScript sources; JSON leaves them bare.
@@ -242,10 +248,135 @@ export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
 // The token of the launch a preflight prepared, which that run's first command takes once
 // (queue-tool run-start): the script is launchable for that one launch, not from memory later.
 export const launchFile = (project) => join(project.worktreeRoot, 'LAUNCH');
-export function launchScriptPath(repo, env) {
+export function launchScriptPath(repo, env, name = 'queue-run.js') {
   const dir = git(repo, ['rev-parse', '--absolute-git-dir'], env);
   if (!dir.ok) throw new Error(`no git folder for ${repo}: ${dir.err}`);
-  return join(dir.out, 'silkie', 'queue-run.js');
+  return join(dir.out, 'silkie', name);
+}
+
+// ============ AN ATTENDED ITEM'S LAUNCH ============
+//
+// What comes before /silk's Workflow call for one item of an attended project: the item (the next
+// ready one whose dependencies are done, or the one being resumed or fixed), the snapshot its diff
+// starts from, its status, and the launch's own copy of item-run.js with all of that inside, so no
+// model copies the config, a tree sha or the findings into the call.
+export const ITEM_RUNNER = fileURLToPath(new URL('./item-run.js', import.meta.url));
+const BUILDING = /^in-progress \(attended\)/;
+const BEFORE_FIELD = /^- Before: ([0-9a-f]{40})$/m;
+export async function itemLaunch(
+  repo,
+  { id, resume = false, fix = false, away = false } = {},
+) {
+  const project = await projectConfig(repo);
+  const refuse = (stop, problem, detail = {}) => ({
+    ok: false,
+    stop,
+    problem,
+    ...detail,
+  });
+  if (project.run !== 'attended') {
+    return refuse(
+      'not-attended',
+      "item launches an attended project's build (config run: 'attended'); this project's runs start with /silkie:run",
+    );
+  }
+  if (resume && fix)
+    return refuse('arguments', '--resume and --fix are one or the other');
+  const queueText = readText(join(project.root, project.queue));
+  const items = parseQueue(queueText);
+  const building = items.filter((i) => BUILDING.test(i.statusText));
+  let item;
+  let before;
+  if (resume || fix) {
+    item = items.find((i) => i.id === id);
+    if (!item) {
+      return refuse(
+        'arguments',
+        `--${resume ? 'resume' : 'fix'} takes --id <an item in ${project.queue}>`,
+      );
+    }
+    if (!building.includes(item)) {
+      return refuse(
+        'not-building',
+        `${item.id} is "${item.statusText}", not in-progress (attended)`,
+      );
+    }
+    const at = BEFORE_FIELD.exec(itemBlock(queueText, item.id));
+    if (!at)
+      return refuse(
+        'no-before',
+        `${item.id} has no Before field: the snapshot its build started at`,
+      );
+    before = at[1];
+    if (fix && !item.mustFixLeft.length) {
+      return refuse(
+        'nothing-to-fix',
+        `${item.id} has no Left to fix field: the findings to fix`,
+      );
+    }
+  } else {
+    if (building.length) {
+      return refuse(
+        'building',
+        `${building.map((i) => i.id).join(', ')} ${building.length > 1 ? 'are' : 'is'} in progress (attended): one item builds at a time`,
+        { items: building.map((i) => i.id) },
+      );
+    }
+    const landed = new Set(
+      items.filter((i) => ['done', 'done-partial'].includes(i.status)).map((i) => i.id),
+    );
+    const startable = pickOrder(items).filter(
+      (i) => i.status === 'ready' && i.dependsOn.every((d) => landed.has(d)),
+    );
+    item = id ? startable.find((i) => i.id === id) : startable[0];
+    if (!item) {
+      return refuse(
+        id ? 'not-ready' : 'nothing-ready',
+        id
+          ? `${id} is not ready, or waits on an item not done`
+          : 'no item is ready with its dependencies done',
+        { counts: countStatuses(items) },
+      );
+    }
+    const snapshot = runTool(['snapshot', '--repo', repo]);
+    if (!snapshot.ok) return refuse('snapshot', snapshot.problem);
+    before = snapshot.tree;
+    const marked = runTool(['write', '--repo', repo], () =>
+      JSON.stringify({
+        id: item.id,
+        status: 'in-progress (attended)',
+        fields: { Before: before },
+      }),
+    );
+    if (!marked.ok) return refuse('write', marked.problem);
+  }
+  const scriptPath = launchScriptPath(repo, project.gitEnv, 'item-run.js');
+  mkdirSync(join(scriptPath, '..'), { recursive: true });
+  const launched = { id: item.id, title: item.title, lane: item.lane };
+  writeFileSync(
+    scriptPath,
+    launchScript(
+      {
+        project,
+        item: launched,
+        before,
+        resume,
+        fix: fix ? item.mustFixLeft : null,
+        away,
+      },
+      readFileSync(ITEM_RUNNER, 'utf8'),
+    ),
+  );
+  return {
+    ok: true,
+    scriptPath,
+    item: launched,
+    before,
+    started: !(resume || fix),
+    resume,
+    fix: fix ? item.mustFixLeft.length : 0,
+    away,
+  };
 }
 
 // ============ IS A RUN LIVE ============
@@ -1015,10 +1146,20 @@ function parseCli(argv) {
     else if (flag === '--dry-run') o.dryRun = true;
     else if (flag === '--force') o.force = true;
     else if (flag === '--stdin') o.stdin = true;
+    else if (flag === '--resume') o.resume = true;
+    else if (flag === '--fix') o.fix = true;
+    else if (flag === '--away') o.away = true;
     else if (
-      ['--repo', '--args', '--trailer', '--watch', '--seen', '--run', '--dir'].includes(
-        flag,
-      )
+      [
+        '--repo',
+        '--args',
+        '--trailer',
+        '--watch',
+        '--seen',
+        '--run',
+        '--dir',
+        '--id',
+      ].includes(flag)
     ) {
       // `--seen` with no ids after it is none seen: a session's first watch.
       if (
@@ -1037,6 +1178,7 @@ function parseCli(argv) {
       } else if (flag === '--seen') o.seen = value.split(',').filter(Boolean);
       else if (flag === '--run') o.run = value;
       else if (flag === '--dir') o.dir = value;
+      else if (flag === '--id') o.id = value;
       else if (flag === '--args') o.argsText = value;
       else o.trailers.push(value);
     } else throw new Error(`unexpected argument: ${flag}`);
@@ -1058,12 +1200,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === 'stop') result = await stopRun(o.repo);
     else if (command === 'mark') result = await mark(o.repo, o);
     else if (command === 'catch-up') result = await catchUp(o.repo);
+    else if (command === 'item') result = await itemLaunch(o.repo, o);
     else if (command === 'questions') {
       result = await questions(o.repo, o);
       if (result === null) process.exit(0);
     } else
       throw new Error(
-        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up`,
+        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up, item`,
       );
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };

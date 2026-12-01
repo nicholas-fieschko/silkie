@@ -503,8 +503,8 @@ clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and dele
   uncommitted rather than sweep it in). Never commit an item still being talked through, or
   readiness fixes folded in before the owner has answered that item's question: those are
   theirs to see first. The items ticked in one § 4 batch may share a commit, since one answer
-  settled them. Never push. With `commits: 'owner'` in the config, commit nothing and don't
-  ask: the owner's plans stay uncommitted, and § 6 lists the files changed.
+  settled them. Never push. With `commits: 'owner'` or `'items'` in the config, commit nothing
+  and don't ask: the plans stay uncommitted, and § 6 lists the files changed.
 - Run `read` again when done: it must parse, every approved item must read `ready`, and no id
   may appear twice.
 

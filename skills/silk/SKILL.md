@@ -141,10 +141,13 @@ preflight will ask about committing them.
 ## A. Attended: brainstorm, plan, then build as the owner approves
 
 The project builds in this session (config `run: 'attended'`): one item at a time, each in the
-background as the `${CLAUDE_PLUGIN_ROOT}/engine/item-run.js` Workflow, while this session plans
-with the owner and asks each item's questions as they come. Items build uncommitted in this
+background as an item-run Workflow (`${CLAUDE_PLUGIN_ROOT}/engine/item-run.js`), while this
+session plans with the owner and asks each item's questions as they come. Items build in this
 checkout, each on top of the last. With `commits: 'owner'` nothing here commits, stages or moves
-a ref (queue-tool refuses the commands that would); the owner commits whenever they like.
+a ref (queue-tool refuses the commands that would), and the owner commits whenever they like.
+With `commits: 'items'` this session commits each item once it returns done (A4), with this
+session's attribution lines, and nothing else: plans and the queue stay uncommitted, and the
+handoff squashes the items' commits on the owner's approval.
 
 Arguments: `away`, or none. `away`: the owner is leaving the session to build. Items decide the
 owner's easy-to-reverse calls themselves and log them (item-run's away rule), a question parks
@@ -153,7 +156,7 @@ stop.
 
 The tool is `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" <command> --repo .`; `write`
 takes a spec on stdin in a quoted heredoc (`<<'QUEUE_SPEC'`), the shape `apply` takes: `id`,
-`status`, `fields`, `forOwner`, `waitingOnOwner`, `followUps`.
+`status`, `fields`, `removeFields`, `forOwner`, `waitingOnOwner`, `followUps`.
 
 ### A1. Before anything
 
@@ -164,8 +167,8 @@ takes a spec on stdin in a quoted heredoc (`<<'QUEUE_SPEC'`), the shape `apply` 
   `read` must then parse.
 - An item `in-progress (attended)` is one an earlier session was building: its `Before` field
   is the tree it started from. Ask (AskUserQuestion) whether to **Resume it** (Recommended:
-  A3's launch with `resume: true` and that tree) or **Park it** (`needs-review: stopped
-mid-build`). Nothing else builds until it's settled.
+  A3 with `--id <id> --resume`) or **Park it** (`needs-review: stopped mid-build`). Nothing
+  else builds until it's settled.
 
 ### A2. Route, each time something settles
 
@@ -185,16 +188,23 @@ One item builds at a time: they share this checkout.
 
 ### A3. Build the next item
 
-1. Take the first `ready` item, in the queue's order, whose dependencies are `done` or
-   `done-partial`; one with `Priority: high` first.
-2. `snapshot`: the `tree` it prints is the item's baseline. `write` the item's status
-   `in-progress (attended)` with the field `Before: <tree>`.
-3. Call `Workflow` with `scriptPath` `${CLAUDE_PLUGIN_ROOT}/engine/item-run.js` and `args`:
-   `project` (§ 0's config, as printed), `item` (`id`, `title`, `lane`), `before` (the tree),
-   and `away: true` when this session was given `away`. Then `resume: true` when resuming, or
-   `fix` (the findings) when A4 says so. If the Workflow tool refuses the script, as lying
-   outside the project, change no setting: tell the owner to allow the plugin folder once
-   (`/add-dir "${CLAUDE_PLUGIN_ROOT}"` or a Read allow rule), and stop.
+1. **Only in a turn that may launch** (run § 0): one that began with the owner's `/silk` or with
+   a task notification, the owner having typed nothing since. The harness hands every agent of a
+   Workflow the message the owner typed in the launching turn as their request, so a build
+   launched from any other turn ends with `relayed-request`. In such a turn, launch nothing
+   there: run `sleep 1` with Bash's `run_in_background`, say in a line which item starts when it
+   returns, and come back to this step at its notice. A turn the owner types in before then
+   waits the same way.
+2. Run `node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" item --repo .`, with `--away` when this
+   session was given `away`, and `--id <id> --resume` or `--id <id> --fix` when A1 or A4 says
+   so. A fresh build takes the next `ready` item whose dependencies are done (`Priority: high`
+   first), the snapshot its diff starts from as its `Before`, and the status
+   `in-progress (attended)`. Each launch gets its own copy of item-run.js with the arguments
+   inside. On `"ok": false`, `stop` says why: `nothing-ready` and `building` launch nothing (back
+   to A2); report anything else in its `problem`'s words.
+3. Call `Workflow` with the `scriptPath` it printed and nothing else: no `args`. If the Workflow
+   tool refuses the script, as lying outside the project, change no setting: tell the owner to
+   allow its folder once (`/add-dir <that folder>` or a Read allow rule), and stop.
 4. Say in one line what started. Its completion notice arrives on its own.
 
 ### A4. When an item's build returns
@@ -202,40 +212,65 @@ One item builds at a time: they share this checkout.
 Record it with `write` first, then act on `result`:
 
 - **`done`.**
-  - The status is `done (uncommitted)`.
+  - The status is `done (uncommitted)`, and `removeFields` takes out `Left to fix`.
   - The fields hold `Commit` (its `commitMessage`), `Decisions` (`decisionsMade`), and `Unmet`
     (`unmetCriteria`) when there are any.
   - `forOwner` and `followUps` go in as the spec takes them. A follow-up becomes a `needs-plan`
     item, which A2's plan step takes up.
-  - Tell the owner in a few lines what it did, the commit message, and the files it changed
-    (`snapshot`, then `git diff --stat <Before> <tree>`). Then A2.
+  - With `commits: 'items'`, commit it. `stage --id <id>` puts exactly the item's own change in
+    the index, leaving out any edit of the owner's; then
+
+    ```bash
+    git commit -F - <<'COMMIT_MESSAGE'
+    <its Commit field>
+
+    Queue item <id>.
+
+    <this session's attribution lines>
+    COMMIT_MESSAGE
+    ```
+
+    and `write` the status `done <the commit's short sha>`. When `stage` refuses (staged
+    changes, a secret, an owner's edit inside the item's), the item stays `done (uncommitted)`:
+    give the owner its `problem` in a line.
+
+  - Tell the owner in a few lines what it did, the commit message (and sha), and the files it
+    changed (`snapshot`, then `git diff --stat <Before> <tree>`). Then A2.
+
 - **`blocked`.**
   - The status is `blocked: <owner> (see Question)`, with `Question` holding one line per
-    question (`<question> (unblocks: …; proposal: …)`) and a `waitingOnOwner` line each.
+    question (`<question> (unblocks: …; proposal: …)`) and a `waitingOnOwner` line each. The
+    findings it returned in `left`, if any, go in `Left to fix`, a list.
   - Then ask, unless `away`. Tag each question Confirm or Debate as plan § 3 does. A Confirm
     goes to AskUserQuestion with the proposal first (`(Recommended)` when you agree),
     alternatives with their cost, and **Talk it through**. A Debate is talked through.
   - Write the answer on the entry as `- Answer: (<owner>, <today>) …` in their words, set
     `in-progress (attended)`, and delete its "Waiting on" lines, by hand. Re-read the file
-    first: the owner may have edited it. Then relaunch the item: with `fix` set to its `left`
-    findings when it returned some, or else with `resume: true`, and the same `before`.
+    first: the owner may have edited it. Then A3 with `--id <id> --fix` when it has
+    `Left to fix`, or else `--id <id> --resume`.
   - With `away`: leave it blocked, and go on with A2. A2 builds only items that don't depend on
     it.
-- **`fix-retry`.** No must-fix left was the owner's, so relaunch once with `fix` set to `left`.
-  A second `fix-retry` is a question: offer **Talk it through** (Recommended; read the work as
+- **`fix-retry`.** No must-fix left was the owner's: record `left` as `Left to fix`, keep the
+  status `in-progress (attended)`, and take A3 once with `--id <id> --fix`. A second
+  `fix-retry` is a question: offer **Talk it through** (Recommended; read the work as
   `git diff <Before> <tree>`), **Fix it by hand**, and **Leave it parked**
   (`needs-review: <why>`).
 - **`needs-review`.** The status is `needs-review: <why>`. Tell the owner, and offer
-  **Talk it through** (as above), **Try again** (relaunch with `resume: true`), or **Leave it**.
-- **`error`.** Say what it says, and build nothing more until it's fixed.
+  **Talk it through** (as above), **Try again** (set `in-progress (attended)`, then A3 with
+  `--id <id> --resume`), or **Leave it**.
+- **`error` `relayed-request`.** Nothing was built. Set the status back to `ready`, and take A3
+  from step 1.
+- **Any other `error`.** Say what it says, and build nothing more until it's fixed.
 
 ### A5. Close
 
 When nothing is ready, building or waiting on a plan, give one table: each item, how it ended,
-and its drafted commit message. Then:
+and its commit message (with its short sha under `commits: 'items'`). Then:
 
-- **The commits are the owner's.** The work is uncommitted in this checkout. They can commit it
-  item by item with these messages, or squash it under one.
+- **The commits.** With `commits: 'owner'` they are the owner's: the work is uncommitted in this
+  checkout, to commit item by item with these messages or squash under one. With
+  `commits: 'items'` each done item is a commit, and the handoff's commit step squashes them
+  into one on the owner's approval; name any item left `done (uncommitted)`.
 - **Ticket updates** from the decisions, if any, to carry to the tracker.
 - **The `For <owner>` lines** this build added.
 - **With `away`:** "Needs your input" (each parked question, ranked by how many items its answer

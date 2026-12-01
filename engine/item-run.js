@@ -15,33 +15,53 @@ export const meta = {
 
 // One item of an attended project (config run: 'attended'): /silk launches this in the background
 // for the next ready item, records what it returns with `queue-tool write`, and asks the owner what
-// it asks. The item's work stays uncommitted in the owner's checkout beside the items before it;
-// its own diff is between two tree snapshots (`queue-tool snapshot`), which move no ref.
+// it asks. The item's work stays uncommitted in the owner's checkout beside the items before it
+// (with config commits: 'items' the session commits it once it returns done); its own diff is
+// between two tree snapshots (`queue-tool snapshot`), which move no ref.
 //
-//   Workflow({ scriptPath: '<engine>/engine/item-run.js', args: {
+// The arguments, which `launch.mjs item` writes into the launch's own copy of this file as
+// LAUNCH_ARGS, as the preflight does for queue-run.js; the session calls
+// Workflow({ scriptPath: <that copy> }) and passes none:
+//
+//   {
 //     project: { … },   // `queue-tool.mjs config --repo .`'s config
 //     item: { id, title, lane },
 //     before: '<sha>',  // the snapshot taken when the item started
 //     resume: false,    // true: the owner answered on the entry; continue from PROGRESS.md
-//     fix: null,        // ['<finding>', …]: skip implementing, fix these (findings left, or the
-//                       // must-fix the owner just decided), then gate
+//     fix: null,        // ['<finding>', …]: skip implementing, fix these (the entry's Left to fix:
+//                       // findings left, or the must-fix the owner just decided), then gate
 //     away: false,      // true: the owner is away; easy-to-reverse calls are made and logged
-//   }})
+//   }
 
 const KNOWN_ARGS = ['project', 'item', 'before', 'resume', 'fix', 'away'];
-const unknownArgs = Object.keys(args || {}).filter((key) => !KNOWN_ARGS.includes(key));
+const LAUNCH_ARGS = null;
+const GIVEN_ARGS = typeof args === 'undefined' || args === null ? undefined : args;
+if (LAUNCH_ARGS && GIVEN_ARGS !== undefined) {
+  log(
+    'This script holds its own arguments, and the Workflow call gave `args` as well. Nothing was started. Launch again with the scriptPath alone.',
+  );
+  return { result: 'error', error: 'args-with-launch-copy' };
+}
+const ARGS = LAUNCH_ARGS || GIVEN_ARGS;
+if (typeof ARGS === 'string') {
+  log(
+    'The arguments arrived as one string, not an object. Nothing was started. Launch again with the scriptPath `launch.mjs item` prints and no `args`.',
+  );
+  return { result: 'error', error: 'args-as-string', length: ARGS.length };
+}
+const unknownArgs = Object.keys(ARGS || {}).filter((key) => !KNOWN_ARGS.includes(key));
 if (unknownArgs.length) {
   log(
     `Unknown argument(s) ${unknownArgs.join(', ')}; this takes ${KNOWN_ARGS.join(', ')}.`,
   );
   return { result: 'error', error: 'unknown-args', unknown: unknownArgs };
 }
-const P = args && args.project;
+const P = ARGS && ARGS.project;
 if (!P || !P.root || !P.tool || P.run !== 'attended') {
   log("No attended project: /silk launches this with `queue-tool config`'s config.");
   return { result: 'error', error: 'no-project' };
 }
-const ITEM = args.item || {};
+const ITEM = ARGS.item || {};
 const LANE = (P.lanes || []).find((l) => l.id === ITEM.lane);
 if (!ITEM.id || !ITEM.title || !LANE) {
   return {
@@ -51,7 +71,7 @@ if (!ITEM.id || !ITEM.title || !LANE) {
   };
 }
 const SHA = /^[0-9a-f]{40}$/;
-if (!SHA.test(args.before || '')) {
+if (!SHA.test(ARGS.before || '')) {
   return {
     result: 'error',
     error: 'no-before',
@@ -80,8 +100,8 @@ const firstLine = (s) =>
 const ROOT = P.root;
 const OWNER = P.owner;
 const QUEUE = `${ROOT}/${P.queue}`;
-const BEFORE = args.before;
-const AWAY = Boolean(args.away);
+const BEFORE = ARGS.before;
+const AWAY = Boolean(ARGS.away);
 const T = P.text;
 // What a template may name: an attended item has one slot, this checkout.
 const SLOT = { id: 'attended', dir: ROOT, lane: LANE.id, branch: P.trunk };
@@ -100,7 +120,7 @@ try.`;
 const RULES = `CHECKOUT: ${ROOT}, on ${P.trunk}. This is ${OWNER}'s own checkout, and ${OWNER} may edit it
 while you work: read a file again right before you change it, and never undo a change you didn't
 make. Earlier items' work may sit uncommitted beside this one's: leave it as it is. Never commit,
-stage, stash, reset, check out or switch branches; ${OWNER} commits. CLAUDE.md applies here.
+stage, stash, reset, check out or switch branches; ${P.commits === 'items' ? 'the session commits this item once it is reviewed' : `${OWNER} commits`}. CLAUDE.md applies here.
 ${T.environment ? `\n${txt('environment')}\n` : ''}
 ${txt('timeLimits')}
 
@@ -322,8 +342,8 @@ QUEUE ITEM: ${ITEM.id} · ${ITEM.title}
 Read its full entry in ${QUEUE}: Plan, Scope, Done when, and any Answer ${OWNER} wrote. The session
 records the outcome there: don't edit ${QUEUE}.
 ${
-  round > 1 || args.resume
-    ? `\nThis is a CONTINUATION${args.resume ? `, after ${OWNER}'s answer on the entry` : ` (round ${round})`}: the checkout holds this item's uncommitted work since tree ${BEFORE} (${ITEM_DIFF(BEFORE)} shows it). Read the item's PROGRESS.md and continue from there. Do not start over.\n`
+  round > 1 || ARGS.resume
+    ? `\nThis is a CONTINUATION${ARGS.resume ? `, after ${OWNER}'s answer on the entry` : ` (round ${round})`}: the checkout holds this item's uncommitted work since tree ${BEFORE} (${ITEM_DIFF(BEFORE)} shows it). Read the item's PROGRESS.md and continue from there. Do not start over.\n`
     : ''
 }
 Then implement per the plan. Rules:
@@ -627,16 +647,49 @@ function settle(impl, review, fixing) {
   return outcome('done', impl, { fixed: fixing.fixed, review: reviewed });
 }
 
+// The harness hands every agent of a launch the newest message the owner typed in the launching
+// turn, as their request, over the agent's own task (queue-run.js's probe:relay has the history).
+// /silk launches from its own turn or a notice's; a build launched from any other ends here.
+const SILK_COMMAND =
+  /^(?:<command-(?:message|name)>\s*\/?(?:silkie:silk|silk)\s*<\/command-(?:message|name)>|\/?silkie:silk(?![\w-])|\/silk(?![\w:-]))/;
+const NOTHING_RELAYED = /^["'(\[]*(?:none|empty|nothing|n\/a|no such block)?[.)"'\]]*$/i;
+const RELAY_PROMPT = `Report what you were given before this task. If this conversation began with a block headed
+"[Workflow harness — user request]", copy the request it relays (the indented text under that
+heading) into relayed, exactly as written. If there is no such block, relayed is an empty
+string. Run nothing and read nothing.`;
+const relayProbe = (model) =>
+  agent(RELAY_PROMPT, {
+    label: 'probe:relay',
+    phase: 'Implement',
+    schema: {
+      type: 'object',
+      properties: { relayed: { type: 'string' } },
+      required: ['relayed'],
+    },
+    effort: 'low',
+    ...(model ? { model } : {}),
+  });
+const relay = (await relayProbe('haiku')) || (await relayProbe());
+if (!relay) log('The check for a relayed launching message did not run; going on.');
+const said = relay && typeof relay.relayed === 'string' ? relay.relayed.trim() : '';
+const relayed = NOTHING_RELAYED.test(said) ? '' : said;
+if (relayed && !SILK_COMMAND.test(relayed.replace(/^[\s"'`>]+/, ''))) {
+  log(
+    `Every agent of this build was handed the launching turn's message as ${OWNER}'s request, over its own task: "${relayed.slice(0, 200)}". Nothing was built.`,
+  );
+  return { result: 'error', error: 'relayed-request', id: ITEM.id, relayed };
+}
+
 log(
-  `${ITEM.id} · ${ITEM.title}${args.fix ? ' (fixing)' : args.resume ? ' (resuming)' : ''}`,
+  `${ITEM.id} · ${ITEM.title}${ARGS.fix ? ' (fixing)' : ARGS.resume ? ' (resuming)' : ''}`,
 );
 
-if (Array.isArray(args.fix) && args.fix.length) {
+if (Array.isArray(ARGS.fix) && ARGS.fix.length) {
   const impl = {
     ...blank,
-    summary: `Built and reviewed earlier; these findings were left for one more fix round: ${args.fix.length}.`,
+    summary: `Built and reviewed earlier; these findings were left for one more fix round: ${ARGS.fix.length}.`,
   };
-  const fixing = await fixUntilClean(impl, args.fix);
+  const fixing = await fixUntilClean(impl, ARGS.fix);
   return settle(impl, null, fixing);
 }
 

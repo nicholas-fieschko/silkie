@@ -3995,4 +3995,139 @@ describe('an attended project: run attended, commits the owner’s', () => {
     );
     assert.equal(r.g(r.project, 'show', `${first.tree}:app.txt`), 'v2');
   });
+
+  // commits: 'items': the session commits each item, and the handoff squashes them.
+  const ITEMS = { commits: 'items' };
+  const stage = (r, id = 'A02') => run(['stage', '--repo', r.project, '--id', id]);
+  const startItem = (r, id = 'A02') => {
+    const wrote = inProject(r, 'write', {
+      id,
+      fields: { Before: inProject(r, 'snapshot').tree },
+    });
+    assert.equal(wrote.ok, true, wrote.problem);
+  };
+
+  it("stages only the item's own change, and leaves an edit of the owner's beside it", () => {
+    const r = makeRepo();
+    attended(
+      r,
+      () => {
+        r.write(r.project, 'package-lock.json', '{\n  "v": 2\n}\n');
+        startItem(r);
+        r.write(r.project, 'app.txt', 'v2\n');
+        r.write(r.project, 'src/new.ts', 'export const a = 1;\n');
+        const out = stage(r);
+        assert.equal(out.ok, true, out.problem);
+        assert.deepEqual(out.files, ['app.txt', 'src/new.ts']);
+        assert.equal(
+          r.g(r.project, 'diff', '--cached', '--name-only'),
+          'app.txt\nsrc/new.ts',
+        );
+        r.g(r.project, 'commit', '-q', '-m', 'A02 - the item', '-m', 'Queue item A02.');
+        assert.equal(r.g(r.project, 'show', 'HEAD:app.txt'), 'v2');
+        assert.equal(
+          r.g(
+            r.project,
+            'status',
+            '--porcelain',
+            '--',
+            'app.txt',
+            'src',
+            'package-lock.json',
+          ),
+          'M package-lock.json',
+        );
+      },
+      ITEMS,
+    );
+  });
+
+  it("stages nothing over staged changes, a secret, or an owner's edit under the item's", () => {
+    const r = makeRepo();
+    attended(
+      r,
+      () => {
+        r.write(r.project, 'app.txt', 'owner\n');
+        startItem(r);
+        r.write(r.project, 'app.txt', 'owner\nitem\n');
+        const overlap = stage(r);
+        assert.equal(overlap.ok, false);
+        assert.match(overlap.problem, /doesn't apply to the committed files by itself/);
+        assert.equal(r.g(r.project, 'diff', '--cached', '--name-only'), '');
+        r.g(r.project, 'add', 'app.txt');
+        assert.match(stage(r).problem, /the index holds staged changes \(app\.txt\)/);
+        r.g(r.project, 'reset', '-q');
+        r.g(r.project, 'checkout', '-q', '--', 'app.txt');
+        startItem(r);
+        r.write(r.project, 'apps/api/AuthKey_ABC.p8', 'PRIVATE\n');
+        assert.match(stage(r).problem, /apps\/api\/AuthKey_ABC\.p8 look like secrets/);
+        assert.equal(r.g(r.project, 'diff', '--cached', '--name-only'), '');
+      },
+      ITEMS,
+    );
+  });
+
+  it("names the item commits on top, down to the owner's own or one already pushed", () => {
+    const r = makeRepo();
+    attended(
+      r,
+      () => {
+        const commitItem = (file, id) => {
+          r.write(r.project, file, `${id}\n`);
+          r.g(r.project, 'add', file);
+          r.g(r.project, 'commit', '-q', '-m', `${id} - work`, '-m', `Queue item ${id}.`);
+        };
+        r.commit(r.project, 'mine.txt', 'mine\n', 'my own change');
+        commitItem('a.txt', 'A02');
+        commitItem('b.txt', 'A03');
+        const out = run(['item-commits', '--repo', r.project]);
+        assert.equal(out.ok, true, out.problem);
+        assert.deepEqual(
+          [
+            out.commits.map((c) => c.id),
+            out.reset,
+            out.stoppedAt.subject,
+            out.stoppedAt.why,
+          ],
+          [['A03', 'A02'], 'HEAD~2', 'my own change', "not an item's commit"],
+        );
+        assert.equal(out.indexClean, true);
+        const bounded = run(['item-commits', '--repo', r.project, '--base', 'HEAD~2']);
+        assert.deepEqual([bounded.reset, bounded.stoppedAt], ['HEAD~2', null]);
+        const bare = join(r.project, '..', 'remote.git');
+        r.g(r.project, 'init', '-q', '--bare', bare);
+        r.g(r.project, 'remote', 'add', 'origin', bare);
+        r.g(r.project, 'push', '-q', 'origin', 'HEAD~1:refs/heads/dev');
+        const pushed = run(['item-commits', '--repo', r.project]);
+        assert.deepEqual(
+          [pushed.commits.map((c) => c.id), pushed.stoppedAt.why],
+          [['A03'], 'already pushed'],
+        );
+      },
+      ITEMS,
+    );
+  });
+
+  it("keeps the item commands to commits: 'items', and the runner's out of it", () => {
+    const r = makeRepo();
+    assert.match(stage(r).problem, /stage is for commits: 'items'/);
+    attended(r, () => {
+      for (const command of ['stage', 'item-commits']) {
+        assert.match(inProject(r, command).problem, /commits are its owner's/, command);
+      }
+    });
+    attended(
+      r,
+      () => {
+        for (const command of ['pick', 'apply', 'land', 'finish']) {
+          assert.match(
+            tool(r, command, {}).problem,
+            /commits are its items' alone/,
+            command,
+          );
+        }
+      },
+      ITEMS,
+    );
+  });
 });

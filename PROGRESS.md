@@ -626,3 +626,30 @@ run). Nothing in the work mode changed but this:
   - The harness gives every agent of a Workflow the message the owner typed in the launching turn
     (run § 0). § A launches an item in the turn it was approved, so words typed there reach every
     agent building it.
+
+## 2026-12-01: silkie commits attended items; item-run's launch copy and relay check
+
+PLAN.md § Work mode, "Revised again". Both items left open on 11-30 are built.
+
+- **`commits: 'items'`** (`config.mjs`; needs `run: 'attended'`).
+  - `queue-tool stage --id <id>` applies the item's own change to the index with
+    `git apply --cached`: the diff from its `Before` snapshot to the working tree now, taken by
+    plumbing and passed as bytes. It stages nothing over staged changes, a file that looks
+    secret, or a change that applies only with an edit of the owner's under it.
+  - `queue-tool item-commits [--base <ref>]` lists the item commits (`Queue item <id>.`) at the
+    top of the branch, down to the first that isn't one, is a merge or was pushed, and gives the
+    squash's reset as `HEAD~<n>`.
+  - Under `items`, queue-tool runs the queue's own commands and these two, and refuses the
+    runner's.
+  - `/silk` § A4 commits each done item, brainstorm and plan commit nothing, and the handoff's
+    commit step squashes on the owner's approval.
+- **`launch.mjs item [--id] [--resume | --fix] [--away]`.** A fresh build takes the next `ready`
+  item whose dependencies are done, refusing while one builds. It snapshots, writes
+  `in-progress (attended)` and `Before`, and writes the launch copy. `--resume` and `--fix` take
+  the item being built, its `Before`, and for `--fix` its `Left to fix` list, which § A4 now
+  records wherever a build returns findings.
+- **item-run** takes `LAUNCH_ARGS`, refusing `args` beside them or as one string. Its first agent
+  is `probe:relay`, on haiku and then on the default model if that one returns nothing, in the
+  runner's words (a test holds the two together).
+- **Tests.** Each new guard, broken in turn, failed its test (11 of 11).
+- `npm run verify` on Windows: 674 tests, 672 pass, 2 skipped.

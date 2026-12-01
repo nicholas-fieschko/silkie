@@ -103,7 +103,7 @@ const TOP = {
   preMergeCheck: 'string', // run in the integration worktree before the trunk fast-forwards
   archive: 'object', // { afterDays, dir }: landed entries moved out of the queue at each launch
   run: 'string', // workflow: /silkie:run's unattended runner; attended: /silk builds in the session
-  commits: 'string', // silkie: the engine and skills commit; owner: nothing commits, the owner does
+  commits: 'string', // silkie: the engine and skills commit; owner: nothing does; items: each attended item
   ticket: 'object', // { key, read, base }: the tracker ticket the queue breaks down
   handoff: 'array', // [{ key, out, exemplars }]: what /silkie:handoff drafts by default
 };
@@ -138,12 +138,12 @@ export function resolveConfig(raw, { root } = {}) {
     throw new Error(`config run is workflow or attended, not "${c.run}"`);
   }
   c.commits = c.commits || 'silkie';
-  if (!['silkie', 'owner'].includes(c.commits)) {
-    throw new Error(`config commits is silkie or owner, not "${c.commits}"`);
+  if (!['silkie', 'owner', 'items'].includes(c.commits)) {
+    throw new Error(`config commits is silkie, owner or items, not "${c.commits}"`);
   }
-  if (c.commits === 'owner' && c.run !== 'attended') {
+  if (c.commits !== 'silkie' && c.run !== 'attended') {
     throw new Error(
-      "config commits: 'owner' needs run: 'attended': the workflow runner lands each item as a commit",
+      `config commits: '${c.commits}' needs run: 'attended': the workflow runner lands each item as a commit`,
     );
   }
   // Resolved once here, so /silkie:stop, the preflight and the runner's STOP file agree on it.

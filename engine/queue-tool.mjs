@@ -3,7 +3,7 @@
 // shell access, so each of these used to be a model reading or hand-editing a 1,600-line file
 // under the run's lock. An agent now runs one command and returns the JSON it prints.
 //
-//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id|write|snapshot> --repo <integration> …
+//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id|write|snapshot|stage|item-commits> --repo <integration> …
 //
 // Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -60,6 +60,7 @@ let ARCHIVE_DIR; // where archive files go, from the repo root (ends with /)
 let ARCHIVE_AFTER_DAYS; // a landed entry this many days old is archived; false: never
 let ATTENDED; // config run: 'attended': /silk builds in the session from this checkout's queue
 let OWNER_COMMITS; // config commits: 'owner': nothing here may commit or move a ref
+let ITEMS_COMMIT; // config commits: 'items': the session commits each attended item, nothing else
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -96,6 +97,7 @@ export function configure(config, hooks = {}) {
     config.archive || resolveArchive(config));
   ATTENDED = config.run === 'attended';
   OWNER_COMMITS = config.commits === 'owner';
+  ITEMS_COMMIT = config.commits === 'items';
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -1043,7 +1045,7 @@ function commitsIn(cwd, range, paths = [], options = []) {
 // has "Queue item <id>.". Runs before the trailer used "queue: …" subjects with free-form
 // endings that only a pattern can tell from Nick's, so the pattern is trusted only for commits
 // older than the first trailered one.
-const ITEM_MARKER = /^Queue item \S+\.$/m;
+const ITEM_MARKER = /^Queue item (\S+)\.$/m;
 export const isRunnerCommit = (c, legacyBefore = Infinity) =>
   /^Queue-Runner: /m.test(c.body) ||
   ITEM_MARKER.test(c.body) ||
@@ -1524,15 +1526,15 @@ function cmdWrite(o, trailers, readStdin) {
 // The working tree as a tree object, the plan folder left out, so an attended item's diff is
 // its own: `git diff <before> <after>`. It goes through a scratch copy of the index, which
 // writes objects and nothing else: no commit, ref, index or file of the owner's changes.
-function cmdSnapshot(o) {
-  const at = git(o.repo, ['rev-parse', '--git-path', 'index']);
-  const index = isAbsolute(at) ? at : join(o.repo, at);
+function snapshotTree(repo) {
+  const at = git(repo, ['rev-parse', '--git-path', 'index']);
+  const index = isAbsolute(at) ? at : join(repo, at);
   const scratch = mkdtempSync(join(tmpdir(), 'silkie-index-'));
   const env = {
     env: { ...process.env, ...(GIT_ENV || {}), GIT_INDEX_FILE: join(scratch, 'index') },
   };
   const scratchGit = (args) =>
-    execFileSync('git', ['-C', o.repo, ...args], {
+    execFileSync('git', ['-C', repo, ...args], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 64 * 1024 * 1024,
@@ -1541,10 +1543,126 @@ function cmdSnapshot(o) {
   try {
     if (existsSync(index)) cpSync(index, join(scratch, 'index'));
     scratchGit(['add', '-A', '--', '.', `:(exclude)${PLAN_DIR_REL.replace(/\/$/, '')}`]);
-    return { ok: true, tree: scratchGit(['write-tree']) };
+    return scratchGit(['write-tree']);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+function cmdSnapshot(o) {
+  return { ok: true, tree: snapshotTree(o.repo) };
+}
+
+// ============ AN ATTENDED ITEM'S COMMIT ============
+//
+// With config commits: 'items', /silk commits each item once it returns done, and the handoff
+// squashes those commits into one before the pull request. `stage` puts exactly the item's own
+// change in the index, its diff from the snapshot it started at to the working tree now, so the
+// session's `git commit` holds that and nothing of the owner's: an edit they made by hand stays
+// uncommitted beside it. `item-commits` says which commits at the top of the branch are items'
+// own and not yet pushed: what the handoff's squash may take.
+const BEFORE_FIELD = /^- Before: ([0-9a-f]{40})$/m;
+function cmdStage(o) {
+  if (!ITEMS_COMMIT) throw new Error("stage is for commits: 'items'");
+  if (!o.id) throw new Error('--id is required');
+  const block = itemBlock(readQueueFile(o.repo), o.id);
+  if (!block) throw new Error(`no item ${o.id} in ${QUEUE_REL}`);
+  const before = BEFORE_FIELD.exec(block);
+  if (!before) {
+    throw new Error(`${o.id} has no Before field: the snapshot its build started at`);
+  }
+  const staged = lines(git(o.repo, ['diff-index', '--cached', '--name-only', 'HEAD']));
+  if (staged.length) {
+    throw new Error(
+      `the index holds staged changes (${staged.slice(0, 5).join(', ')}): an item's commit holds only its own work, so commit or unstage them first`,
+    );
+  }
+  const after = snapshotTree(o.repo);
+  // Plumbing throughout, which a diff tool or rename setting in the owner's git config can't change.
+  const changed = (filter = []) =>
+    lines(git(o.repo, ['diff-tree', '-r', '--name-only', ...filter, before[1], after]));
+  const files = changed();
+  if (!files.length) return { ok: true, staged: false, files: [], tree: after };
+  const secret = changed(['--diff-filter=AM']).filter((f) => SECRET_FILE.test(f));
+  if (secret.length) {
+    throw new Error(
+      `${secret.join(', ')} look like secrets: nothing was staged; move them out of the checkout, then stage again`,
+    );
+  }
+  // Bytes, not text: a file in another encoding would come back changed from a round trip.
+  const patch = execFileSync(
+    'git',
+    [
+      '-C',
+      o.repo,
+      'diff-tree',
+      '-p',
+      '--binary',
+      '--no-color',
+      '--no-ext-diff',
+      before[1],
+      after,
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 256 * 1024 * 1024,
+      ...gitEnv(),
+    },
+  );
+  try {
+    execFileSync('git', ['-C', o.repo, 'apply', '--cached', '--whitespace=nowarn'], {
+      input: patch,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...gitEnv(),
+    });
+  } catch (e) {
+    throw new Error(
+      `${o.id}'s change doesn't apply to the committed files by itself (${
+        String(e.stderr || e.message)
+          .trim()
+          .split('\n')[0]
+      }): a file it changed held edits of the owner's from before it started. Nothing was staged; commit it by hand`,
+    );
+  }
+  return { ok: true, staged: true, files, tree: after };
+}
+
+function cmdItemCommits(o) {
+  if (!ITEMS_COMMIT) throw new Error("item-commits is for commits: 'items'");
+  const bound = o.base ? git(o.repo, ['merge-base', 'HEAD', o.base]) : '';
+  const log = git(o.repo, [
+    'log',
+    '--first-parent',
+    '--format=%H%x1f%h%x1f%P%x1f%s%x1f%B%x1e',
+    bound ? `${bound}..HEAD` : 'HEAD',
+  ]);
+  const commits = [];
+  let stoppedAt = null;
+  for (const entry of log.split('\x1e').map((c) => c.replace(/^\n/, ''))) {
+    if (!entry) continue;
+    const [sha, short, parents, subject, body] = entry.split('\x1f');
+    const marker = ITEM_MARKER.exec(body);
+    const why =
+      parents.split(' ').length > 1
+        ? 'a merge'
+        : !marker
+          ? "not an item's commit"
+          : lines(git(o.repo, ['branch', '-r', '--contains', sha])).length
+            ? 'already pushed'
+            : '';
+    if (why) {
+      stoppedAt = { short, subject, why };
+      break;
+    }
+    commits.push({ short, subject, id: marker[1] });
+  }
+  return {
+    ok: true,
+    commits,
+    // The squash's own words: HEAD~<n> can't be miscopied the way a sha can.
+    reset: commits.length ? `HEAD~${commits.length}` : null,
+    stoppedAt,
+    indexClean: !git(o.repo, ['diff-index', '--cached', '--name-only', 'HEAD']),
+  };
 }
 
 // Untracked files that must never reach a wip commit. .env and *.key are ignored already, so
@@ -2563,9 +2681,13 @@ const COMMANDS = {
   refresh: cmdRefresh,
   write: cmdWrite,
   snapshot: cmdSnapshot,
+  stage: cmdStage,
+  'item-commits': cmdItemCommits,
 };
 // What may run when the project's commits are its owner's: nothing that commits or moves a ref.
 const OWNER_SAFE = new Set(['read', 'next-id', 'write', 'snapshot']);
+// And with commits: 'items', the two an item's commit and the handoff's squash need.
+const ITEM_COMMIT_SAFE = new Set([...OWNER_SAFE, 'stage', 'item-commits']);
 const REPEATED = new Set(['trailer', 'var']);
 const BOOLEAN = new Set([
   'merge',
@@ -2607,6 +2729,11 @@ export function run(argv, readStdin = () => '') {
     if (OWNER_COMMITS && !OWNER_SAFE.has(command)) {
       throw new Error(
         `${command} writes to git, and this project's commits are its owner's (config commits: 'owner')`,
+      );
+    }
+    if (ITEMS_COMMIT && !ITEM_COMMIT_SAFE.has(command)) {
+      throw new Error(
+        `${command} is the runner's, and this project's commits are its items' alone (config commits: 'items')`,
       );
     }
     const trailers = TRAILER_KEYS ? keepTrailers(o.trailer, TRAILER_KEYS) : o.trailer;
