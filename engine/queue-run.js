@@ -2769,8 +2769,9 @@ runNonce = typeof toolProbe.run === 'string' && toolProbe.run ? toolProbe.run : 
 // harmless there, and a turn a notification started relays nothing; anything else starts nothing.
 // The request has to BE the command, from its first character: as a slash command arrives
 // (<command-message>silkie:silk</command-message>…), or as typed. "don't /silkie:run yet" is not.
+// The harness may relay the tags escaped, a backslash after each `<` (seen 2026-11-30).
 const RUN_COMMAND =
-  /^(?:<command-(?:message|name)>\s*\/?(?:silkie:(?:silk|run)|silk)\s*<\/command-(?:message|name)>|\/?silkie:(?:silk|run)(?![\w-])|\/silk(?![\w:-]))/;
+  /^(?:<\\?command-(?:message|name)>\s*\/?(?:silkie:(?:silk|run)|silk)\s*<\\?\/command-(?:message|name)>|\/?silkie:(?:silk|run)(?![\w-])|\/silk(?![\w:-]))/;
 // What a small model writes for "no such block" when it doesn't leave the field empty.
 const NOTHING_RELAYED = /^["'(\[]*(?:none|empty|nothing|n\/a|no such block)?[.)"'\]]*$/i;
 const relay = await agent(

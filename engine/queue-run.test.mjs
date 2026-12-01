@@ -2660,6 +2660,7 @@ describe('the launching message, relayed to every agent', () => {
     'silkie:silk',
     '<command-message>silkie:silk</command-message>\n<command-name>/silkie:silk</command-name>',
     '<command-message>silkie:run</command-message> <command-name>/silkie:run</command-name> <command-args>1 no-merge</command-args>',
+    '<\\command-message>silkie:silk<\\/command-message>\n<\\command-name>/silkie:silk<\\/command-name>',
     '/silk 2',
     '  /silkie:run plan 0',
   ]) {
@@ -2674,6 +2675,7 @@ describe('the launching message, relayed to every agent', () => {
   for (const relayed of [
     'yes',
     '<command-message>silkie:plan</command-message> <command-name>/silkie:plan</command-name> <command-args>W11c</command-args>',
+    '<\\command-message>silkie:plan<\\/command-message>\n<\\command-name>/silkie:plan<\\/command-name>',
     "i'd like to also run the brainstorm on the inbox",
     'Logged in to dev aws; you can move forward on running with deploy',
     'please do not /silk yet',
