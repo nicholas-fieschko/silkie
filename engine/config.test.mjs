@@ -263,11 +263,91 @@ describe('the project config', () => {
       },
       /devices\.visualQa is not set/,
     ],
+    [
+      'a run mode it has no executor for',
+      { run: 'overnight' },
+      /run is workflow or attended/,
+    ],
+    [
+      'commits left to the owner under the runner, which lands each item as a commit',
+      { commits: 'owner' },
+      /commits: 'owner' needs run: 'attended'/,
+    ],
+    ['a ticket with no key', { ticket: { read: 'cat t.md' } }, /ticket needs key/],
+    [
+      'a ticket read command naming what it is not given',
+      { ticket: { key: 'ABC-1', read: 'show {{id}}' } },
+      /ticket\.read names \{\{id\}\}/,
+    ],
+    [
+      'a ticket key it does not read',
+      { ticket: { key: 'ABC-1', url: 'https://x.test' } },
+      /ticket: unknown url/,
+    ],
+    [
+      'a handoff it has no draft for',
+      { handoff: [{ key: 'release-notes' }] },
+      /handoff: each key is one of/,
+    ],
+    [
+      'a handoff named twice',
+      { handoff: [{ key: 'qa' }, { key: 'qa' }] },
+      /handoff names qa twice/,
+    ],
+    [
+      'a handoff exemplar that is not there to read',
+      { handoff: [{ key: 'qa', exemplars: ['/nowhere/qa-plan.md'] }] },
+      /exemplar \/nowhere\/qa-plan\.md doesn't exist/,
+    ],
   ]) {
     it(`refuses ${why}`, () => {
       assert.throws(() => resolve(over), problem);
     });
   }
+
+  it('leaves a project that names no mode as it was: the runner, silkie committing', () => {
+    const c = resolve();
+    assert.deepEqual(
+      [c.run, c.commits, c.ticket, c.handoff],
+      ['workflow', 'silkie', null, []],
+    );
+    assert.equal(c.text.environment, '');
+    assert.match(c.text.commitMessage, /No trailers/);
+  });
+
+  it('lets an attended project, whose items name their own checks, leave verify out', () => {
+    const { verify: _v, ...rest } = minimal();
+    const c = resolveConfig(
+      { ...rest, run: 'attended', commits: 'owner', ticket: { key: 'ABC-1' } },
+      { root: '/home/sam/site' },
+    );
+    assert.deepEqual([c.verify.quick, c.verify.full], ['', '']);
+    assert.deepEqual(c.ticket, { read: null, base: null, key: 'ABC-1' });
+    assert.throws(
+      () => resolveConfig({ ...rest }, { root: '/home/sam/site' }),
+      /needs verify\.quick and verify\.full/,
+    );
+  });
+
+  it('fills a handoff entry, an exemplar found from the checkout', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'silkie-handoff-'));
+    try {
+      writeFileSync(join(dir, 'qa.md'), '# a QA plan\n');
+      const c = resolveConfig(
+        {
+          ...minimal(),
+          handoff: [{ key: 'qa', exemplars: ['qa.md'] }, { key: 'commit' }],
+        },
+        { root: dir },
+      );
+      assert.deepEqual(c.handoff, [
+        { out: null, key: 'qa', exemplars: ['qa.md'] },
+        { out: null, key: 'commit', exemplars: [] },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('the queue-tool CLI', () => {

@@ -3888,3 +3888,111 @@ describe('archive', () => {
     assert.match(archive(r, { now }).problem, /archive runs on dev/);
   });
 });
+
+describe('an attended project: run attended, commits the owner’s', () => {
+  let hooks;
+  before(async () => {
+    hooks = await loadHooks(P2P);
+  });
+  const attended = (r, fn, over = {}) => {
+    configure(
+      {
+        ...P2P,
+        root: r.project,
+        worktreeRoot: r.auto,
+        run: 'attended',
+        commits: 'owner',
+        ...over,
+      },
+      hooks,
+    );
+    try {
+      return fn();
+    } finally {
+      configure(P2P, hooks);
+    }
+  };
+  // As /silk runs it: the session's own spec on stdin, with no --spec-len or --spec-hash.
+  const inProject = (r, command, spec) =>
+    run([command, '--repo', r.project], () => (spec ? JSON.stringify(spec) : ''));
+  const state = (r) => ({
+    head: r.g(r.project, 'rev-parse', 'HEAD'),
+    refs: r.g(r.project, 'for-each-ref', '--format=%(refname) %(objectname)'),
+    index: r.g(r.project, 'write-tree'),
+  });
+
+  it('reads a queue saved with CRLF line endings as the same items', () => {
+    const r = makeRepo();
+    const file = join(r.project, QUEUE_REL);
+    const lf = inProject(r, 'read');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/\n/g, '\r\n'));
+    assert.deepEqual(inProject(r, 'read').items, lf.items);
+  });
+
+  it('writes a status into the queue file in place, and commits nothing', () => {
+    const r = makeRepo();
+    const before = state(r);
+    const out = attended(r, () =>
+      inProject(r, 'write', {
+        id: 'A02',
+        status: 'done (uncommitted)',
+        fields: { Commit: 'A02 - the second scope' },
+        followUps: [
+          {
+            title: 'A defect found on the way',
+            lane: 'app',
+            why: 'seen in A02',
+            scope: 's',
+            doneWhen: 'd',
+            dependsOn: [],
+          },
+        ],
+      }),
+    );
+    assert.equal(out.ok, true, out.problem);
+    assert.equal(out.added.length, 1);
+    const queue = r.queueAt(r.project);
+    assert.equal(queue.A02.statusText, 'done (uncommitted)');
+    assert.equal(queue.A02.status, 'done');
+    assert.equal(queue[out.added[0]].status, 'needs-plan');
+    assert.deepEqual(state(r), before);
+    assert.equal(r.g(r.project, 'status', '--porcelain'), `M ${QUEUE_REL}`);
+  });
+
+  it('refuses write in a project the runner builds, whose queue is git state', () => {
+    const r = makeRepo();
+    const out = inProject(r, 'write', { id: 'A02', status: 'done' });
+    assert.equal(out.ok, false);
+    assert.match(out.problem, /write is for run: 'attended'/);
+  });
+
+  it('refuses every command that commits or moves a ref', () => {
+    const r = makeRepo();
+    attended(r, () => {
+      for (const command of ['pick', 'apply', 'park', 'land', 'finish', 'rebase']) {
+        const out = tool(r, command, {});
+        assert.equal(out.ok, false, command);
+        assert.match(out.problem, /this project's commits are its owner's/, command);
+      }
+      assert.equal(inProject(r, 'read').ok, true);
+    });
+  });
+
+  it('snapshots the working tree, new files in and the plan folder out, and moves nothing', () => {
+    const r = makeRepo();
+    const take = () => attended(r, () => inProject(r, 'snapshot'));
+    r.write(r.project, 'app.txt', 'v2\n');
+    const first = take();
+    assert.equal(first.ok, true, first.problem);
+    const before = state(r);
+    r.write(r.project, 'new.txt', 'new\n');
+    r.write(r.project, 'plan/expense-tracker-epic/notes.md', 'a plan note\n');
+    const second = take();
+    assert.deepEqual(state(r), before);
+    assert.equal(
+      r.g(r.project, 'diff', '--name-status', first.tree, second.tree),
+      'A\tnew.txt',
+    );
+    assert.equal(r.g(r.project, 'show', `${first.tree}:app.txt`), 'v2');
+  });
+});

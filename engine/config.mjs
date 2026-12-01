@@ -29,6 +29,9 @@ const TEXT_DEFAULTS = () => ({
   resolveCollide: '',
   touchedUi: 'Rendered UI changed.',
   userFacing: 'Behavior a user of the product would notice.',
+  environment: '',
+  commitMessage: engineText('commit-message'),
+  handoffRules: engineText('handoff-rules'),
 });
 const TEXT_KEYS = Object.keys(TEXT_DEFAULTS());
 // A lane that names no reviewers gets these, on the default agent with a lens each.
@@ -99,7 +102,13 @@ const TOP = {
   redactPaths: 'boolean', // local paths out of agent text and out of what reaches the trunk
   preMergeCheck: 'string', // run in the integration worktree before the trunk fast-forwards
   archive: 'object', // { afterDays, dir }: landed entries moved out of the queue at each launch
+  run: 'string', // workflow: /silkie:run's unattended runner; attended: /silk builds in the session
+  commits: 'string', // silkie: the engine and skills commit; owner: nothing commits, the owner does
+  ticket: 'object', // { key, read, base }: the tracker ticket the queue breaks down
+  handoff: 'array', // [{ key, out, exemplars }]: what /silkie:handoff drafts by default
 };
+// What /silkie:handoff can draft (skills/handoff/SKILL.md).
+export const HANDOFF_KEYS = ['review', 'walkthrough', 'commit', 'pr', 'qa', 'localTest'];
 const GIT_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const TRAILER_KEY = /^[A-Za-z][\w-]*$/;
 
@@ -124,6 +133,19 @@ export function resolveConfig(raw, { root } = {}) {
     if (typeof c[key] !== 'string' || !c[key]) throw new Error(`config needs ${key}`);
   }
   if (!c.planDir.endsWith('/')) throw new Error('config planDir ends with "/"');
+  c.run = c.run || 'workflow';
+  if (!['workflow', 'attended'].includes(c.run)) {
+    throw new Error(`config run is workflow or attended, not "${c.run}"`);
+  }
+  c.commits = c.commits || 'silkie';
+  if (!['silkie', 'owner'].includes(c.commits)) {
+    throw new Error(`config commits is silkie or owner, not "${c.commits}"`);
+  }
+  if (c.commits === 'owner' && c.run !== 'attended') {
+    throw new Error(
+      "config commits: 'owner' needs run: 'attended': the workflow runner lands each item as a commit",
+    );
+  }
   // Resolved once here, so /silkie:stop, the preflight and the runner's STOP file agree on it.
   c.worktreeRoot = expandHome(c.worktreeRoot);
   if (!isAbsolute(c.worktreeRoot)) {
@@ -155,10 +177,14 @@ export function resolveConfig(raw, { root } = {}) {
       ...lane,
     };
   });
-  if (!c.verify || !c.verify.quick || !c.verify.full) {
+  // An attended build runs the checks each item's Done when names, so a project may have no
+  // project-wide command.
+  if (c.run === 'workflow' && (!c.verify || !c.verify.quick || !c.verify.full)) {
     throw new Error('config needs verify.quick and verify.full');
   }
   c.verify = {
+    quick: '',
+    full: '',
     rules: engineText('verify-rules'),
     finish: engineText('verify-finish'),
     landing: engineText('verify-landing'),
@@ -244,10 +270,64 @@ export function resolveConfig(raw, { root } = {}) {
     }
   }
   if (c.devices) checkDevices(c.devices);
+  c.ticket = checkTicket(c.ticket);
+  c.handoff = checkHandoff(c.handoff, c.root);
   checkTemplates(c);
   checkIdentity(c);
   c.archive = resolveArchive(c);
   return c;
+}
+
+function checkTicket(t) {
+  if (!t) return null;
+  if (typeof t.key !== 'string' || !t.key.trim()) {
+    throw new Error(
+      'config ticket needs key, the ticket this queue breaks down (ABC-123)',
+    );
+  }
+  if (t.read !== undefined && (typeof t.read !== 'string' || !t.read.trim())) {
+    throw new Error('config ticket.read is a shell command that prints the ticket');
+  }
+  if (t.base !== undefined && (typeof t.base !== 'string' || !t.base.trim())) {
+    throw new Error(
+      'config ticket.base is the ref its pull request targets, such as origin/<branch>',
+    );
+  }
+  const extra = Object.keys(t).filter((k) => !['key', 'read', 'base'].includes(k));
+  if (extra.length) throw new Error(`config ticket: unknown ${extra.join(', ')}`);
+  placeholders('ticket.read', t.read || '', ['key']);
+  return { read: null, base: null, ...t };
+}
+
+// An exemplar is read for its shape and voice, so a missing one fails here, not mid-draft.
+function checkHandoff(list, root) {
+  const seen = new Set();
+  return (list || []).map((h) => {
+    if (!h || !HANDOFF_KEYS.includes(h.key)) {
+      throw new Error(`config handoff: each key is one of ${HANDOFF_KEYS.join(', ')}`);
+    }
+    if (seen.has(h.key)) throw new Error(`config handoff names ${h.key} twice`);
+    seen.add(h.key);
+    const extra = Object.keys(h).filter((k) => !['key', 'out', 'exemplars'].includes(k));
+    if (extra.length)
+      throw new Error(`config handoff ${h.key}: unknown ${extra.join(', ')}`);
+    if (h.out !== undefined && (typeof h.out !== 'string' || !h.out.trim())) {
+      throw new Error(`config handoff ${h.key}: out is the file it is written to`);
+    }
+    const exemplars = h.exemplars || [];
+    if (
+      !Array.isArray(exemplars) ||
+      !exemplars.every((p) => typeof p === 'string' && p)
+    ) {
+      throw new Error(`config handoff ${h.key}: exemplars is a list of file paths`);
+    }
+    for (const p of exemplars) {
+      if (!existsSync(isAbsolute(p) ? p : join(root, p))) {
+        throw new Error(`config handoff ${h.key}: exemplar ${p} doesn't exist`);
+      }
+    }
+    return { out: null, ...h, exemplars };
+  });
 }
 
 const expandHome = (path) =>

@@ -3,7 +3,7 @@
 // shell access, so each of these used to be a model reading or hand-editing a 1,600-line file
 // under the run's lock. An agent now runs one command and returns the JSON it prints.
 //
-//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id> --repo <integration> …
+//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id|write|snapshot> --repo <integration> …
 //
 // Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -12,14 +12,15 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { keepTrailers, loadConfig, resolveArchive } from './config.mjs';
@@ -57,6 +58,8 @@ let VERIFY_FULL; // the config's verify.full template
 let DEPLOY_CHECK; // the config's deploy.check: { command, expect? }, or null
 let ARCHIVE_DIR; // where archive files go, from the repo root (ends with /)
 let ARCHIVE_AFTER_DAYS; // a landed entry this many days old is archived; false: never
+let ATTENDED; // config run: 'attended': /silk builds in the session from this checkout's queue
+let OWNER_COMMITS; // config commits: 'owner': nothing here may commit or move a ref
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -91,6 +94,8 @@ export function configure(config, hooks = {}) {
   // A config resolved by config.mjs has archive filled in; a test's bare fixture may not.
   ({ dir: ARCHIVE_DIR, afterDays: ARCHIVE_AFTER_DAYS } =
     config.archive || resolveArchive(config));
+  ATTENDED = config.run === 'attended';
+  OWNER_COMMITS = config.commits === 'owner';
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -976,13 +981,16 @@ function assertClean(cwd, what) {
     throw new Error(`${what} has uncommitted changes: ${lines(dirty).join(', ')}`);
 }
 
-const readQueueFile = (repo) => readFileSync(`${repo}/${QUEUE_REL}`, 'utf8');
+// An editor on Windows saves CRLF, and the parser reads "\n" lines: every heading would be lost.
+export const readText = (path) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+
+const readQueueFile = (repo) => readText(`${repo}/${QUEUE_REL}`);
 
 // Every plan document's text, for the ids it names (addFollowUps).
 export const planIds = (repo) =>
   readdirSync(`${repo}/${PLAN_DIR_REL}`, { recursive: true })
     .filter((f) => String(f).endsWith('.md'))
-    .map((f) => readFileSync(`${repo}/${PLAN_DIR_REL}${f}`, 'utf8'));
+    .map((f) => readText(`${repo}/${PLAN_DIR_REL}${f}`));
 const writeQueueFile = (repo, text) => writeFileSync(`${repo}/${QUEUE_REL}`, text);
 
 // Marks the runner's status commits structurally. Nick writes "queue: …" subjects on the trunk
@@ -1415,7 +1423,7 @@ export function specHash(text) {
   return h.toString(16).padStart(8, '0');
 }
 
-function readSpec(readStdin, o = {}) {
+function readSpec(readStdin, o = {}, { fromRunner = true } = {}) {
   const raw = readStdin();
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
   // An agent retyped the spec into the command. One that differs from what the runner sent is
@@ -1423,7 +1431,10 @@ function readSpec(readStdin, o = {}) {
   // Both flags always: a command retyped without them would otherwise write whatever arrived.
   const got = raw.trim();
   const hash = specHash(got);
-  if (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash']) {
+  if (
+    fromRunner &&
+    (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash'])
+  ) {
     const sent =
       o['spec-len'] === undefined || o['spec-hash'] === undefined
         ? 'the command came without --spec-len and --spec-hash, which say what the runner sent'
@@ -1487,6 +1498,53 @@ function writeStatus(repo, spec, vars, trailers) {
     added,
     ...(merged.ok ? {} : { trunkNotMerged: merged.problem }),
   };
+}
+
+// An attended build's status writes, in the spec `apply` takes, made to this checkout's queue
+// file in place. One session writes it, from the owner's own checkout, so there is no lock to
+// take and no trunk to merge.
+function cmdWrite(o, trailers, readStdin) {
+  if (!ATTENDED) {
+    throw new Error("write is for run: 'attended'; a run records its status with apply");
+  }
+  // The session's own spec, not a copy of one the runner sent: there is no sum to hold it to.
+  const spec = readSpec(readStdin, o, { fromRunner: false });
+  const { text, added } = applySpec(
+    readQueueFile(o.repo),
+    spec,
+    parseVars(o.var || []),
+    planIds(o.repo),
+  );
+  const dupes = duplicateIds(parseQueue(text));
+  if (dupes.length) throw new Error(`two items would share an id: ${dupes.join(', ')}`);
+  writeQueueFile(o.repo, text);
+  return { ok: true, added };
+}
+
+// The working tree as a tree object, the plan folder left out, so an attended item's diff is
+// its own: `git diff <before> <after>`. It goes through a scratch copy of the index, which
+// writes objects and nothing else: no commit, ref, index or file of the owner's changes.
+function cmdSnapshot(o) {
+  const at = git(o.repo, ['rev-parse', '--git-path', 'index']);
+  const index = isAbsolute(at) ? at : join(o.repo, at);
+  const scratch = mkdtempSync(join(tmpdir(), 'silkie-index-'));
+  const env = {
+    env: { ...process.env, ...(GIT_ENV || {}), GIT_INDEX_FILE: join(scratch, 'index') },
+  };
+  const scratchGit = (args) =>
+    execFileSync('git', ['-C', o.repo, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+      ...env,
+    }).trimEnd();
+  try {
+    if (existsSync(index)) cpSync(index, join(scratch, 'index'));
+    scratchGit(['add', '-A', '--', '.', `:(exclude)${PLAN_DIR_REL.replace(/\/$/, '')}`]);
+    return { ok: true, tree: scratchGit(['write-tree']) };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 // Untracked files that must never reach a wip commit. .env and *.key are ignored already, so
@@ -2451,7 +2509,7 @@ function cmdArchive(o, trailers) {
   const path = join(repo, file);
   mkdirSync(dirname(path), { recursive: true });
   const month = file.match(/QUEUE-(\d{4}-\d{2})\.md$/)[1];
-  const archivedBefore = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  const archivedBefore = existsSync(path) ? readText(path) : null;
   const archivedText = addToArchive(archivedBefore, entries, month);
   const lost = entries.filter((e) => !archivedText.includes(e.block.join('\n')));
   if (lost.length) {
@@ -2503,7 +2561,11 @@ const COMMANDS = {
   'run-end': cmdRunEnd,
   'next-id': cmdNextId,
   refresh: cmdRefresh,
+  write: cmdWrite,
+  snapshot: cmdSnapshot,
 };
+// What may run when the project's commits are its owner's: nothing that commits or moves a ref.
+const OWNER_SAFE = new Set(['read', 'next-id', 'write', 'snapshot']);
 const REPEATED = new Set(['trailer', 'var']);
 const BOOLEAN = new Set([
   'merge',
@@ -2542,6 +2604,11 @@ export function run(argv, readStdin = () => '') {
         `unknown command "${command}"; one of ${Object.keys(COMMANDS).join(', ')}`,
       );
     if (!o.repo) throw new Error('--repo is required');
+    if (OWNER_COMMITS && !OWNER_SAFE.has(command)) {
+      throw new Error(
+        `${command} writes to git, and this project's commits are its owner's (config commits: 'owner')`,
+      );
+    }
     const trailers = TRAILER_KEYS ? keepTrailers(o.trailer, TRAILER_KEYS) : o.trailer;
     return fn(o, trailers, readStdin);
   } catch (e) {

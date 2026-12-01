@@ -310,6 +310,25 @@ function withOrigin(dir) {
 }
 
 describe('preflight', () => {
+  it('refuses an attended project, which /silk builds in the session', async () => {
+    const dir = makeRepo({ over: { run: 'attended', commits: 'owner' } });
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.stop, 'attended');
+    assert.match(r.problem, /use \/silk/);
+    assert.deepEqual(r.moved, []);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  });
+
+  it('leaves an attended project nothing launchable from when the runner built it', async () => {
+    const dir = makeRepo({ over: { run: 'attended', commits: 'owner' } });
+    const project = await projectConfig(dir);
+    mkdirSync(project.worktreeRoot, { recursive: true });
+    writeFileSync(launchFile(project), 'token\n');
+    assert.equal((await preflight(dir)).stop, 'attended');
+    assert.equal(existsSync(launchFile(project)), false);
+  });
+
   it('stops before anything when nothing is ready, saying what waits', async () => {
     const dir = makeRepo({ queue: QUEUE.replaceAll('Status: ready', 'Status: planned') });
     const r = await preflight(dir);

@@ -1,13 +1,14 @@
 ---
 name: silk
-description: The one front door to a silkie project — launch a background queue run when items are ready and none is going, then plan beside it, asking the run's questions as they come. Use when the owner types /silk.
-argument-hint: '[the /silkie:run arguments: max items, lane, no-merge, no-deploy, plan 0-3, updates 15|60|none]'
+description: The one front door to a silkie project — launch a background queue run when items are ready and none is going, then plan beside it, asking the run's questions as they come; in an attended project, brainstorm the ticket, plan it, and build each item in the background as the owner approves it. Use when the owner types /silk.
+argument-hint: '[the /silkie:run arguments: max items, lane, no-merge, no-deploy, plan 0-3, updates 15|60|none] or, attended, [away]'
 disable-model-invocation: true
 ---
 
 One command for a session in a silkie project: start the run if there is work for it, then
 plan with the owner while it goes. `/silkie:run` and `/silkie:plan` are owner-invoked only, so
-this skill follows their files rather than calling them. Read both now, in full:
+this skill follows their files rather than calling them. First § 0; then read both now, in full,
+unless § 0 sends you to § A, which needs plan's file and not run's:
 
 - `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` (below, "run")
 - `${CLAUDE_PLUGIN_ROOT}/skills/plan/SKILL.md` (below, "plan")
@@ -20,6 +21,12 @@ Arguments: $ARGUMENTS
 
 These are run's arguments, passed to its preflight as given. None is plan's: plan takes the
 whole queue.
+
+## 0. Which build
+
+Run `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" config --repo .` once and keep its
+`config`. With `run: 'attended'` there, follow § A and nothing else in this file: the project
+has no runner, so there is no preflight and no Workflow run. Otherwise go on to § 1.
 
 ## 1. Launch, if there is work
 
@@ -130,3 +137,110 @@ close), start nothing and say, in place of plan § 6's line: "N items are ready:
 Say it when the first item becomes ready, and once more at the close with the count as it
 then stands, not at every approval. With plan edits still uncommitted, add that the run's
 preflight will ask about committing them.
+
+## A. Attended: brainstorm, plan, then build as the owner approves
+
+The project builds in this session (config `run: 'attended'`): one item at a time, each in the
+background as the `${CLAUDE_PLUGIN_ROOT}/engine/item-run.js` Workflow, while this session plans
+with the owner and asks each item's questions as they come. Items build uncommitted in this
+checkout, each on top of the last. With `commits: 'owner'` nothing here commits, stages or moves
+a ref (queue-tool refuses the commands that would); the owner commits whenever they like.
+
+Arguments: `away`, or none. `away`: the owner is leaving the session to build. Items decide the
+owner's easy-to-reverse calls themselves and log them (item-run's away rule), a question parks
+its item instead of being asked, and A5 lists both. Any other argument: say it isn't one, and
+stop.
+
+The tool is `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" <command> --repo .`; `write`
+takes a spec on stdin in a quoted heredoc (`<<'QUEUE_SPEC'`), the shape `apply` takes: `id`,
+`status`, `fields`, `forOwner`, `waitingOnOwner`, `followUps`.
+
+### A1. Before anything
+
+- The checkout is on the config's `trunk` (`git symbolic-ref --short HEAD`). If not, say so
+  and stop.
+- `<queue>` missing: make it from `${CLAUDE_PLUGIN_ROOT}/templates/QUEUE.md`, with the ticket's
+  key as the project, today's date, the owner, and one empty `## <heading>` section per lane.
+  `read` must then parse.
+- An item `in-progress (attended)` is one an earlier session was building: its `Before` field
+  is the tree it started from. Ask (AskUserQuestion) whether to **Resume it** (Recommended:
+  A3's launch with `resume: true` and that tree) or **Park it** (`needs-review: stopped
+mid-build`). Nothing else builds until it's settled.
+
+### A2. Route, each time something settles
+
+Read the queue, then the first of these that applies:
+
+1. **No items:** brainstorm. Follow `${CLAUDE_PLUGIN_ROOT}/skills/brainstorm/SKILL.md` in ticket
+   mode (the config's `ticket`), then come back here.
+2. **Nothing building, and an item `ready` whose dependencies are `done` or `done-partial`:**
+   A3, then go on down this list while it builds.
+3. **Items waiting on a plan** (`needs-plan`, `planned`, or a question no build is waiting for):
+   follow plan §§ 0 to 6. Each approval sets `ready`, and A2 rule 2 starts it at once, so the
+   first item builds while plan goes on with the rest.
+4. **Nothing left but what builds:** wait for its notice. Don't poll.
+5. **Every item done:** A5.
+
+One item builds at a time: they share this checkout.
+
+### A3. Build the next item
+
+1. Take the first `ready` item, in the queue's order, whose dependencies are `done` or
+   `done-partial`; one with `Priority: high` first.
+2. `snapshot`: the `tree` it prints is the item's baseline. `write` the item's status
+   `in-progress (attended)` with the field `Before: <tree>`.
+3. Call `Workflow` with `scriptPath` `${CLAUDE_PLUGIN_ROOT}/engine/item-run.js` and `args`:
+   `project` (§ 0's config, as printed), `item` (`id`, `title`, `lane`), `before` (the tree),
+   and `away: true` when this session was given `away`. Then `resume: true` when resuming, or
+   `fix` (the findings) when A4 says so. If the Workflow tool refuses the script, as lying
+   outside the project, change no setting: tell the owner to allow the plugin folder once
+   (`/add-dir "${CLAUDE_PLUGIN_ROOT}"` or a Read allow rule), and stop.
+4. Say in one line what started. Its completion notice arrives on its own.
+
+### A4. When an item's build returns
+
+Record it with `write` first, then act on `result`:
+
+- **`done`.**
+  - The status is `done (uncommitted)`.
+  - The fields hold `Commit` (its `commitMessage`), `Decisions` (`decisionsMade`), and `Unmet`
+    (`unmetCriteria`) when there are any.
+  - `forOwner` and `followUps` go in as the spec takes them. A follow-up becomes a `needs-plan`
+    item, which A2's plan step takes up.
+  - Tell the owner in a few lines what it did, the commit message, and the files it changed
+    (`snapshot`, then `git diff --stat <Before> <tree>`). Then A2.
+- **`blocked`.**
+  - The status is `blocked: <owner> (see Question)`, with `Question` holding one line per
+    question (`<question> (unblocks: …; proposal: …)`) and a `waitingOnOwner` line each.
+  - Then ask, unless `away`. Tag each question Confirm or Debate as plan § 3 does. A Confirm
+    goes to AskUserQuestion with the proposal first (`(Recommended)` when you agree),
+    alternatives with their cost, and **Talk it through**. A Debate is talked through.
+  - Write the answer on the entry as `- Answer: (<owner>, <today>) …` in their words, set
+    `in-progress (attended)`, and delete its "Waiting on" lines, by hand. Re-read the file
+    first: the owner may have edited it. Then relaunch the item: with `fix` set to its `left`
+    findings when it returned some, or else with `resume: true`, and the same `before`.
+  - With `away`: leave it blocked, and go on with A2. A2 builds only items that don't depend on
+    it.
+- **`fix-retry`.** No must-fix left was the owner's, so relaunch once with `fix` set to `left`.
+  A second `fix-retry` is a question: offer **Talk it through** (Recommended; read the work as
+  `git diff <Before> <tree>`), **Fix it by hand**, and **Leave it parked**
+  (`needs-review: <why>`).
+- **`needs-review`.** The status is `needs-review: <why>`. Tell the owner, and offer
+  **Talk it through** (as above), **Try again** (relaunch with `resume: true`), or **Leave it**.
+- **`error`.** Say what it says, and build nothing more until it's fixed.
+
+### A5. Close
+
+When nothing is ready, building or waiting on a plan, give one table: each item, how it ended,
+and its drafted commit message. Then:
+
+- **The commits are the owner's.** The work is uncommitted in this checkout. They can commit it
+  item by item with these messages, or squash it under one.
+- **Ticket updates** from the decisions, if any, to carry to the tracker.
+- **The `For <owner>` lines** this build added.
+- **With `away`:** "Needs your input" (each parked question, ranked by how many items its answer
+  unblocks), then "Calls made while you were away" (each `away:` entry in the items'
+  `Decisions`). Then ask the parked questions as A4 does.
+- **The handoff.** When the config names `handoff`, offer it (AskUserQuestion: **Draft the
+  handoff**, recommended, or **Not now**). On yes, follow
+  `${CLAUDE_PLUGIN_ROOT}/skills/handoff/SKILL.md`.

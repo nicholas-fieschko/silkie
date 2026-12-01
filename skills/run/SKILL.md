@@ -62,6 +62,8 @@ resets or resolves anything to make a merge go, and aborts only a merge actually
 It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more is done:
 
 - **`arguments`**: tell the owner the `problems` in one line each, and do not launch.
+- **`attended`**: the project builds in the session (config `run: 'attended'`), never through
+  the runner. Tell the owner to use `/silk`, and do not launch.
 - **`nothing-ready`**: say so in one line (the `counts` say what the queue holds instead),
   add the `notPlanned` line from § 3 if any, and what `moved` lists, and do not launch.
 - **`run-in-progress`**: another run is live in this project (`run` is what its marker says,

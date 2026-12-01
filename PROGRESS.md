@@ -563,3 +563,66 @@ skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no
   - Brainstorm also never asks what its own steps decide.
   - `skills.test.mjs` checks both skills carry the split.
   - Not yet run: a brainstorm of a sample idea, which needs the owner.
+
+## 2026-11-25: work mode, phases 2–5 (PLAN.md § Work mode, Revised as built)
+
+- **Phase 2, the keys.**
+  - `engine/config.mjs` reads `run` (`workflow` or `attended`) and `commits` (`silkie` or
+    `owner`; `owner` needs `attended`). It also reads `ticket` (`key`, `read`, `base`) and
+    `handoff` (`key`, `out`, `exemplars`, each exemplar checked to exist), plus the text keys
+    `environment`, `commitMessage` and `handoffRules`.
+  - An attended project may leave `verify` out.
+  - A project that sets none of these resolves as before, and every earlier test passes untouched.
+- **queue-tool.**
+  - `write` applies an `apply` spec to the queue file in place, attended projects only.
+  - `snapshot` prints the working tree as a tree object through a scratch copy of the index,
+    with the plan folder left out.
+  - Under `commits: 'owner'`, only `read`, `next-id`, `write` and `snapshot` run; every other
+    command is refused.
+  - Queue and plan reads normalize CRLF.
+- **launch.mjs.** The preflight stops with `attended` before anything moves, so `/silkie:run`
+  can't start the runner in an attended project.
+- **Phases 3 and 4, the attended build.**
+  - `engine/item-run.js` builds one item with no git writes. `item-run.test.mjs` drives it on
+    stub agents: done, blocked, refuted, fixed and gated, the owner's must-fix as a question, a
+    fix retry, red checks, the away rule, the prompts' git rules, and the copied paragraph.
+  - The `silk` skill's § A routes brainstorm, then plan, then build, and records each outcome
+    with `write`.
+  - Brainstorm has a ticket mode.
+  - Brainstorm and plan commit nothing, and don't ask to, under `commits: 'owner'`.
+  - Plan skips its run checks in an attended project.
+- **Phase 5, `/silkie:handoff`.**
+  - Six artifacts: review, walkthrough, commit, pr, qa and localTest. Each is drafted by a fresh
+    agent from the ticket, the plans, the queue, the ticket's whole diff and the exemplars.
+  - A fresh reader checks each draft. The QA plan has two readers: one with the document only,
+    one with the code.
+  - An existing `out` file is diffed and asked about before it is replaced.
+  - `skills.test.mjs` checks the handoff covers every `HANDOFF_KEYS` entry, and that `/silk`'s
+    § A names each of item-run's arguments.
+- **README.** The new keys, the skill and the script.
+- **Not yet run live.** No model has followed these prompts yet. That is phase 6: one real ticket
+  on the work machine.
+
+## 2026-11-30: work mode moved onto upstream `b9e1040`
+
+The work-mode commit and phases 2–5, rebased onto upstream `main` at `b9e1040` (2026-11-24 to
+11-29: the run's marker, the archive, launch copies, catch-up, batched approvals, `/silk`'s next
+run). Nothing in the work mode changed but this:
+
+- **Windows.** One new upstream test compared the runner's `/`-joined `STOP` and `RUN` paths with
+  `join`'s: phase 0's separator case.
+- **`write` takes no spec sum.** `apply`, `park` and `land` now refuse a spec that comes without
+  the `--spec-len` and `--spec-hash` the runner computes over what it sends. `write`'s spec is the
+  session's own, so it skips that check, and the attended tests call `write` as `/silk` does, with
+  neither flag.
+- **The `attended` stop clears the last launch**, as every preflight stop past `config` now does,
+  so a launch copy left from before a project went attended can't start the runner.
+- **CRLF.** The archive file that `archive` reads and adds to goes through `readText` too.
+- `npm run verify` on Windows: 656 tests, 654 pass, 2 skipped.
+- **Left open**, from what upstream learned (not built here):
+  - `/silk` § A hands item-run the resolved config in `args`. The runner stopped taking that hand
+    copy after it arrived as a string four times; its launch copy (`launchScript`) would fit
+    item-run too.
+  - The harness gives every agent of a Workflow the message the owner typed in the launching turn
+    (run § 0). § A launches an item in the turn it was approved, so words typed there reach every
+    agent building it.

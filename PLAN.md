@@ -714,3 +714,35 @@ next.
    - The project config is untracked in each ticket's worktree, kept out of `git status` with
      one line in `.git/info/exclude`, which every worktree shares.
    - Then one real ticket end to end.
+
+### Revised as built (owner, 2026-11-24)
+
+Remote Control is off on the work machine, so nothing here relies on it. What changed from the
+sections above, with each change the owner's call:
+
+- **One front door.** On the work machine, `silk <ticket>` is the owner's shell function, outside
+  this repo. It opens the ticket's worktree, making it from the PR's base when it is missing,
+  writes the untracked config stub, and starts `/silk`. In an attended project, `/silk` takes the
+  queue from brainstorm (the ticket, when the queue is empty) to plan, then builds each item the
+  moment it is approved.
+- **Each item builds as a Workflow** (`engine/item-run.js`), one at a time in the background:
+  implement, the lane's reviewers, a verifier per finding, fix and gate rounds, and no git writes.
+  This replaces phase 3's named prompt builders. A Workflow script imports nothing, and the
+  runner's prompts assume slots, `auto/integration` and landing, so item-run has prompts of its
+  own built on the same text keys and lenses. The runner's test-proving paragraph is copied word
+  for word, and `item-run.test.mjs` fails if the two drift apart.
+- **Items stack uncommitted**, and the owner commits whenever they like. An item's diff runs
+  between two tree snapshots (`queue-tool snapshot`), which go through a scratch copy of the
+  index: objects only, with no commit, ref, index or file of the owner's changed.
+- **Away mode is kept**, opt-in, for a session left building overnight. Item-run's away rule makes
+  the owner's easy-to-reverse calls and logs them; a hard-to-reverse call parks its item.
+- **Two keys instead of three.** `run: 'attended'` and `commits: 'owner'` cover what
+  `plansTracked` would have. An attended queue is read from the working tree, so whether git
+  tracks it doesn't matter, and `commits: 'owner'` needs `run: 'attended'`. `worktreeRoot` stays
+  required, unused by an attended build.
+- **The QA test plan has both Requests and Queries**, plus anything else that helps the tester.
+  It takes its shape and voice from the owner's earlier plans, which the config names as
+  exemplars.
+
+Phases 0–5 are done (PROGRESS.md, 2026-11-24 and 2026-11-25). Phase 6, on the work machine, is
+the next step.

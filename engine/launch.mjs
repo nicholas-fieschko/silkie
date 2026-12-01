@@ -55,6 +55,7 @@ import {
   loadHooks,
   parseQueue,
   readRunMarker,
+  readText,
   run as runTool,
   writeRunMarker,
   trunkGuards,
@@ -410,10 +411,10 @@ export function inProgressItems(repo, project) {
   if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
   const integrationQueue = join(project.worktreeRoot, 'integration', project.queue);
   if (existsSync(integrationQueue)) {
-    look(readFileSync(integrationQueue, 'utf8'), 'the integration worktree');
+    look(readText(integrationQueue), 'the integration worktree');
   }
   const trunkQueue = join(project.root, project.queue);
-  if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
+  if (existsSync(trunkQueue)) look(readText(trunkQueue), project.trunk);
   return [...found.values()];
 }
 
@@ -437,7 +438,7 @@ export function questionItems(repo, project) {
   );
   if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
   const trunkQueue = join(project.root, project.queue);
-  if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
+  if (existsSync(trunkQueue)) look(readText(trunkQueue), project.trunk);
   return [...found.values()];
 }
 
@@ -485,7 +486,7 @@ export async function questions(repo, o = {}) {
 // `resuming`: the items in progress, when no live run owns them (or --force says so); the run
 // this launch starts resumes them, so they count as work for it.
 function queueSummary(project, args, notes, resuming = []) {
-  const queueText = readFileSync(join(project.root, project.queue), 'utf8');
+  const queueText = readText(join(project.root, project.queue));
   const items = parseQueue(queueText);
   const lint = lintQueue(queueText);
   if (lint.length) notes.push(...lint.map((p) => `queue: ${p}`));
@@ -554,6 +555,12 @@ export async function preflight(
     if (!['live', 'unknown'].includes(runLiveness(project).state)) clearLaunch();
     return stop(reason, detail);
   };
+
+  if (project.run === 'attended') {
+    return stopFresh('attended', {
+      problem: `this project builds in the session (config run: 'attended'): use /silk, which never launches the runner`,
+    });
+  }
 
   const parsed = parseRunArgs(argsText, project);
   if (!parsed.ok) return stopFresh('arguments', { problems: parsed.problems });

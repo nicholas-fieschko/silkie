@@ -387,4 +387,31 @@ describe('the skills', () => {
       assert.match(text, /`\(<owner>, <(date|today)>, debated\)`/, name);
     }
   });
+
+  it("/silk's attended build passes item-run exactly the arguments it reads", () => {
+    const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
+    assert.match(attended, /\$\{CLAUDE_PLUGIN_ROOT\}\/engine\/item-run\.js/);
+    const script = readFileSync(
+      new URL('../engine/item-run.js', import.meta.url),
+      'utf8',
+    );
+    const known = /const KNOWN_ARGS = \[([^\]]*)\]/
+      .exec(script)[1]
+      .match(/'(\w+)'/g)
+      .map((s) => s.slice(1, -1));
+    for (const arg of known) assert.match(attended, new RegExp(`\`${arg}[\`:]`), arg);
+    assert.doesNotMatch(
+      attended,
+      /launch\.mjs|\/silkie:run/,
+      'an attended project has no runner',
+    );
+  });
+
+  it('/silkie:handoff drafts each artifact the config can name', async () => {
+    const { HANDOFF_KEYS } = await import('./config.mjs');
+    const handoff = skill('handoff');
+    for (const key of HANDOFF_KEYS)
+      assert.match(handoff, new RegExp(`^### ${key}$`, 'm'), key);
+    assert.match(handoff, /never commits, pushes, posts or writes to the tracker/);
+  });
 });

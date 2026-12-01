@@ -49,7 +49,8 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
   says so as `running`, from the run's marker (`RUN` under the worktree root), not from the
   queue: an `in-progress` item with no run going was left by a run that ended, and the next
   launch resumes it. When `running` is true a run is going: say so, and follow § 1b for the
-  whole session.
+  whole session. With `run: 'attended'` in the config there is no run: an `in-progress` item
+  is `/silk`'s own build, so skip this check and § 1b.
 - With ids, take those; with a feature folder (`features/24-bank-linking`), the items whose
   `Plan` points into it. Otherwise the whole queue. Then sort what you took:
   - **Waiting on approval**: `planned`.
@@ -502,7 +503,8 @@ clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and dele
   uncommitted rather than sweep it in). Never commit an item still being talked through, or
   readiness fixes folded in before the owner has answered that item's question: those are
   theirs to see first. The items ticked in one § 4 batch may share a commit, since one answer
-  settled them. Never push.
+  settled them. Never push. With `commits: 'owner'` in the config, commit nothing and don't
+  ask: the owner's plans stay uncommitted, and § 6 lists the files changed.
 - Run `read` again when done: it must parse, every approved item must read `ready`, and no id
   may appear twice.
 
@@ -520,7 +522,8 @@ type `/silk` to start a run and keep planning beside it", and stop. This skill s
 itself and doesn't ask to: the message of the turn that launches a run reaches every one of its
 agents as the owner's request (`${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` § 0), and a run takes
 the owner's arguments, which only their own command gives. A run going, § 1b's watch keeps this session open
-past this close.
+past this close. With `run: 'attended'` there is no run: the line says instead that `/silk`
+builds what is `ready`.
 
 ## 7. With `--for-owner`: the For <owner> pass
 
