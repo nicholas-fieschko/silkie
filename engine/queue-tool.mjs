@@ -1615,12 +1615,12 @@ function cmdStage(o) {
       ...gitEnv(),
     });
   } catch (e) {
+    const errors = String(e.stderr || e.message)
+      .split('\n')
+      .filter((l) => l.startsWith('error: '))
+      .map((l) => l.slice('error: '.length));
     throw new Error(
-      `${o.id}'s change doesn't apply to the committed files by itself (${
-        String(e.stderr || e.message)
-          .trim()
-          .split('\n')[0]
-      }): a file it changed held edits of the owner's from before it started. Nothing was staged; commit it by hand`,
+      `${o.id}'s change doesn't apply to the committed files by itself (${errors.join('; ') || 'git apply refused it'}): an edit of the owner's, or an untracked file, from before it started lies under it. Nothing was staged; commit it by hand`,
     );
   }
   return { ok: true, staged: true, files, tree: after };
