@@ -351,7 +351,7 @@ describe('the skills', () => {
     }
     assert.doesNotMatch(
       silk,
-      /launch\.mjs" (?!item )/,
+      /launch\.mjs" (?!item |ticket )/,
       "the preflight command is run's to give",
     );
     assert.match(silk, /\/rc silk q <MM\/DD>/);
@@ -390,6 +390,63 @@ describe('the skills', () => {
       );
       assert.match(text, /`\(<owner>, <(date|today)>, debated\)`/, name);
     }
+  });
+
+  it('/silk starts an attended ticket from where it stands: settled work is planned and built, not asked', () => {
+    const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
+    const has = (re) => assert.match(attended.replace(/\s+/g, ' '), re);
+    has(/Don't ask what to do with it, and don't interview them about what the ticket/);
+    const stands = attended.slice(
+      attended.indexOf('### A1b.'),
+      attended.indexOf('### A2.'),
+    );
+    assert.ok(stands, 'A1b comes before routing');
+    const flat = stands.replace(/\s+/g, ' ');
+    assert.match(flat, /launch\.mjs" ticket --repo \.`/);
+    assert.match(
+      flat,
+      /Settle what the code can settle by reading it: never ask the owner that/,
+    );
+    for (const route of [
+      /\*\*Work on it lies elsewhere\*\*[^]*Move, merge or cherry-pick nothing without that answer/,
+      /\*\*The ticket `changed` since the queue was written\.\*\* Compare `previous` with `ticket\.md`/,
+      /\*\*To-do parts\*\*[^]*With every choice settled[^]*with no interview\. With something of the owner's open[^]*for the open points alone/,
+      /\*\*Nothing to do\*\*/,
+    ]) {
+      assert.match(flat, route);
+    }
+    const route = attended.slice(
+      attended.indexOf('### A2.'),
+      attended.indexOf('### A3.'),
+    );
+    const flatRoute = route.replace(/\s+/g, ' ');
+    assert.doesNotMatch(flatRoute, /No items:\*\* brainstorm/);
+    assert.match(flatRoute, /with those items' ids, so plan § 1 asks nothing/);
+    assert.match(flatRoute, /Plan § 4's batch is not asked/);
+    assert.match(
+      flatRoute,
+      /`Approved: <today> by \/silk, <the readiness round and verdict>`/,
+    );
+  });
+
+  it("plan drafts an attended queue's needs-plan items itself, and brainstorm asks only what a ticket leaves open", () => {
+    const plan = skill('plan').replace(/\s+/g, ' ');
+    assert.match(plan, /With `run: 'attended'` there is no run to draft it: it is § 2's/);
+    assert.match(plan, /Group 2, when picked, and group 5 in an attended project/);
+    assert.match(
+      plan,
+      /the ticket is `<planDir>ticket\.md`: what it decides is the owner's decision/,
+    );
+    const ticket = skill('brainstorm').replace(/\s+/g, ' ');
+    assert.match(
+      ticket,
+      /What it decides .* is decided: quote it, and never ask it again/,
+    );
+    assert.match(
+      ticket,
+      /With nothing left open, there is no interview: write the items/,
+    );
+    assert.match(skill('handoff'), /launch\.mjs" ticket --repo \.` saves it as/);
   });
 
   it("/silk's attended build launches each item's own copy of item-run, from a turn that may", () => {

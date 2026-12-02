@@ -653,3 +653,28 @@ PLAN.md § Work mode, "Revised again". Both items left open on 11-30 are built.
   runner's words (a test holds the two together).
 - **Tests.** Each new guard, broken in turn, failed its test (11 of 11).
 - `npm run verify` on Windows: 674 tests, 672 pass, 2 skipped.
+
+## 2026-12-02: `/silk` assesses the ticket first; the launcher's command survives Git Bash
+
+PLAN.md § Work mode, "`/silk` starts from where the ticket stands".
+
+- **`launch.mjs ticket`** (`ticketState`) runs `ticket.read` and saves `<planDir>ticket.md`.
+  - When the ticket changed, it keeps the earlier text as `ticket.previous.md`.
+  - It reports the plan folder and queue, and the branch against `ticket.base` (ahead with items
+    marked, behind).
+  - It lists uncommitted work outside the plan folder.
+  - It lists refs not merged into HEAD whose names hold the key or an alias, and commits HEAD
+    lacks that name either one as a word. On the 31,165-commit Rebalancer repo it takes 2.4 s.
+- **Config** `ticket.aliases` (optional). The work profile passes the ticket's old `REB-` key.
+- **item-run** points its implementer and reviewers at the saved ticket.
+- **Skills.**
+  - `/silk` § A1b decides done / queued / to do before anything is asked. § A2 approves plan's
+    batch itself, and an empty queue no longer means a brainstorm.
+  - Plan drafts attended `needs-plan` items (group 5) in § 2, with the ticket as a planner input.
+  - Brainstorm ticket mode quotes what the ticket decides and asks only what it leaves open.
+  - The handoff reads the ticket through the same command.
+- **Work glue** (outside silkie):
+  - `silk()` passes `/silkie:silk`.
+  - `ticket-read.py` adds the ticket's links and comments, each rendered from ADF.
+- **Tests.** Each new guard, broken in turn, failed its test (12 of 12).
+- `npm run verify` on Windows: 683 tests, 681 pass, 2 skipped.

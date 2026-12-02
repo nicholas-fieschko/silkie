@@ -1045,7 +1045,7 @@ function commitsIn(cwd, range, paths = [], options = []) {
 // has "Queue item <id>.". Runs before the trailer used "queue: …" subjects with free-form
 // endings that only a pattern can tell from Nick's, so the pattern is trusted only for commits
 // older than the first trailered one.
-const ITEM_MARKER = /^Queue item (\S+)\.$/m;
+export const ITEM_MARKER = /^Queue item (\S+)\.$/m;
 export const isRunnerCommit = (c, legacyBefore = Infinity) =>
   /^Queue-Runner: /m.test(c.body) ||
   ITEM_MARKER.test(c.body) ||

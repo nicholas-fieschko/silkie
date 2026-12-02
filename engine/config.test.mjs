@@ -295,6 +295,16 @@ describe('the project config', () => {
       /ticket: unknown url/,
     ],
     [
+      'ticket aliases that are not a list of keys',
+      { ticket: { key: 'ABC-1', aliases: 'OLD-1' } },
+      /ticket\.aliases is a list/,
+    ],
+    [
+      'a ticket alias that names no key',
+      { ticket: { key: 'ABC-1', aliases: ['OLD-1', ' '] } },
+      /ticket\.aliases is a list/,
+    ],
+    [
       'a handoff it has no draft for',
       { handoff: [{ key: 'release-notes' }] },
       /handoff: each key is one of/,
@@ -332,7 +342,7 @@ describe('the project config', () => {
       { root: '/home/sam/site' },
     );
     assert.deepEqual([c.verify.quick, c.verify.full], ['', '']);
-    assert.deepEqual(c.ticket, { read: null, base: null, key: 'ABC-1' });
+    assert.deepEqual(c.ticket, { read: null, base: null, aliases: [], key: 'ABC-1' });
     assert.throws(
       () => resolveConfig({ ...rest }, { root: '/home/sam/site' }),
       /needs verify\.quick and verify\.full/,

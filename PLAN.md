@@ -771,3 +771,31 @@ the next step.
   turn relayed, and anything but `/silk` ends the build with `relayed-request` before an agent
   works. § A3 launches only from a turn that began with `/silk` or a notice; in any other it starts
   `sleep 1` in the background and launches at its notice.
+
+### `/silk` starts from where the ticket stands (owner, 2026-12-02)
+
+The first live start, on a clear ticket, would have gone straight into a full brainstorm
+interview. Owner: launching `/silk` on a ticket means building it. That doesn't mean jumping to
+code: find out where the ticket stands (the ticket itself, work planned, work done), build it if
+everything is clear, and interview only if not.
+
+- **§ A1b**, every start. `launch.mjs ticket` saves the ticket as `<planDir>ticket.md` (the copy
+  every later step and agent reads, item-run's included) and reports where things stand:
+  - whether the ticket changed since the last read;
+  - the plan folder and its queue;
+  - the branch's commits against `ticket.base`, items' marked;
+  - uncommitted work;
+  - branches and commits elsewhere that name the ticket, by its key or an alias (the key it went
+    by before a tracker migration).
+
+  The session then reads the code and settles each part as done, queued or to do. Parts to do
+  become `needs-plan` items with no interview when the ticket settles every choice. Brainstorm
+  ticket mode runs only for points the ticket leaves open, and asks nothing the ticket decides.
+
+- **Planning stays the same machinery.** Plan § 2's planners draft attended `needs-plan` items,
+  which had no plan slot to draft them. § 3a reviews the drafts. Plan § 4's batch (plans that
+  passed review with nothing of the owner's open) is approved without a question; anything else
+  plan asks as it does.
+- **The launcher's `/silk` never reached Claude.** Git Bash rewrites an argument that starts
+  with `/` into a Windows path, so the session got `C:/Program Files/Git/silk`. The work
+  machine's `silk` function now passes `/silkie:silk`, which it leaves alone.

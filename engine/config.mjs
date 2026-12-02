@@ -293,10 +293,21 @@ function checkTicket(t) {
       'config ticket.base is the ref its pull request targets, such as origin/<branch>',
     );
   }
-  const extra = Object.keys(t).filter((k) => !['key', 'read', 'base'].includes(k));
+  if (
+    t.aliases !== undefined &&
+    (!Array.isArray(t.aliases) ||
+      !t.aliases.every((a) => typeof a === 'string' && a.trim()))
+  ) {
+    throw new Error(
+      'config ticket.aliases is a list of the other keys the ticket went by (ABC-123)',
+    );
+  }
+  const extra = Object.keys(t).filter(
+    (k) => !['key', 'read', 'base', 'aliases'].includes(k),
+  );
   if (extra.length) throw new Error(`config ticket: unknown ${extra.join(', ')}`);
   placeholders('ticket.read', t.read || '', ['key']);
-  return { read: null, base: null, ...t };
+  return { read: null, base: null, aliases: [], ...t };
 }
 
 // An exemplar is read for its shape and voice, so a missing one fails here, not mid-draft.

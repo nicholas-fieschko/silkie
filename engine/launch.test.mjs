@@ -43,6 +43,7 @@ import {
   runLiveness,
   RUNNER,
   stopRun,
+  ticketState,
   catchUp,
   TOOL,
   WAKE_GRACE_MS,
@@ -2122,5 +2123,111 @@ describe("item, which prepares an attended item's build", () => {
     assert.deepEqual([out.item.id, out.away, out.started], ['W01', true, true]);
     assert.equal(launchArgsOf(out.scriptPath).away, true);
     assert.ok(!cli.stdout.includes('"project"'));
+  });
+});
+
+describe('ticket, which says where an attended ticket stands', () => {
+  after(() => configure(config));
+  const source = join(root, 'ticket-ABC-1.md');
+  const ticketed = (over = {}) => ({
+    run: 'attended',
+    commits: 'items',
+    ticket: {
+      key: 'ABC-1',
+      read: `cat '${join(root, 'ticket-{{key}}.md').replaceAll('\\', '/')}'`,
+      base: 'base',
+      aliases: ['OLD-1'],
+      ...over,
+    },
+  });
+  const withBase = () => {
+    const dir = makeRepo({ over: ticketed() });
+    git(dir, 'branch', 'base');
+    return dir;
+  };
+
+  it('saves the ticket for every later step, and says when it changed since the last read', async () => {
+    writeFileSync(source, '# ABC-1\n\nAC 1: one\n');
+    const dir = withBase();
+    const first = await ticketState(dir);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.deepEqual(first.ticket, { file: 'plan/ticket.md', changed: 'new' });
+    assert.equal(
+      readFileSync(join(dir, 'plan/ticket.md'), 'utf8'),
+      '# ABC-1\n\nAC 1: one\n',
+    );
+    assert.equal((await ticketState(dir)).ticket.changed, 'same');
+    writeFileSync(source, '# ABC-1\n\nAC 1: one\nAC 2: two\n');
+    const changed = await ticketState(dir);
+    assert.deepEqual(changed.ticket, {
+      file: 'plan/ticket.md',
+      changed: 'changed',
+      previous: 'plan/ticket.previous.md',
+    });
+    assert.equal(
+      readFileSync(join(dir, 'plan/ticket.previous.md'), 'utf8'),
+      '# ABC-1\n\nAC 1: one\n',
+    );
+    assert.match(readFileSync(join(dir, 'plan/ticket.md'), 'utf8'), /AC 2: two/);
+    assert.deepEqual(changed.plan.files, ['QUEUE.md', 'ticket.md', 'ticket.previous.md']);
+    assert.equal(changed.plan.queue.counts.ready, 2);
+  });
+
+  it("reads the branch against its base, items' commits marked, and work outside the plan folder", async () => {
+    writeFileSync(source, '# ABC-1\n');
+    const dir = withBase();
+    git(dir, 'switch', '-q', 'base');
+    writeFileSync(join(dir, 'other.txt'), 'theirs\n');
+    commitAll(dir, 'a change on the base');
+    git(dir, 'switch', '-q', 'main');
+    writeFileSync(join(dir, 'mine.txt'), 'mine\n');
+    commitAll(dir, 'my change');
+    writeFileSync(join(dir, 'app.txt'), 'built\n');
+    commitAll(dir, 'W01 - the item\n\nQueue item W01.');
+    writeFileSync(join(dir, 'app.txt'), 'edited\n');
+    writeFileSync(join(dir, 'plan/notes.md'), 'a plan note\n');
+    const r = await ticketState(dir);
+    assert.deepEqual(
+      r.branch.ahead.map(({ subject, item }) => [subject, item]),
+      [
+        ['W01 - the item', 'W01'],
+        ['my change', null],
+      ],
+    );
+    assert.deepEqual(
+      [r.branch.name, r.branch.base, r.branch.behind],
+      ['main', 'base', 1],
+    );
+    assert.deepEqual(r.uncommitted, [' M app.txt']);
+  });
+
+  it('finds the work elsewhere that names the ticket, by its key or an alias, and no other', async () => {
+    writeFileSync(source, '# ABC-1\n');
+    const dir = withBase();
+    const onBranch = (name, subject) => {
+      git(dir, 'switch', '-q', '-c', name, 'base');
+      writeFileSync(join(dir, `${name.replaceAll('/', '-')}.txt`), `${name}\n`);
+      commitAll(dir, subject);
+      git(dir, 'switch', '-q', 'main');
+    };
+    onBranch('feature/abc-1-try', 'ABC-1 - an earlier try');
+    onBranch('abc-10-other', 'ABC-10 - another ticket');
+    onBranch('old', 'OLD-1: started under the old key');
+    git(dir, 'branch', 'abc-1-merged');
+    const r = await ticketState(dir);
+    assert.deepEqual(r.elsewhere.branches, ['feature/abc-1-try']);
+    assert.deepEqual(r.elsewhere.commits.map((c) => c.subject).sort(), [
+      'ABC-1 - an earlier try',
+      'OLD-1: started under the old key',
+    ]);
+  });
+
+  it('refuses a project with no ticket, and a read that fails, writing nothing', async () => {
+    assert.equal((await ticketState(makeRepo())).stop, 'not-attended');
+    const dir = makeRepo({ over: ticketed({ read: 'echo no such ticket >&2; exit 3' }) });
+    const r = await ticketState(dir);
+    assert.equal(r.stop, 'ticket-read');
+    assert.match(r.problem, /no such ticket/);
+    assert.equal(existsSync(join(dir, 'plan/ticket.md')), false);
   });
 });

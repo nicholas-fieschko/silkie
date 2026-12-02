@@ -6,6 +6,7 @@
 //   node launch.mjs stop --repo .
 //   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
 //   node launch.mjs item --repo . [--id <id>] [--resume | --fix] [--away]
+//   node launch.mjs ticket --repo .
 //
 // `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
 // /start-queue did by hand, refusing first while a run is live (its RUN marker stands and its
@@ -36,7 +37,7 @@
 // transcript folder has gone quiet: a Monitor's event stream for /silkie:plan's watch.
 //
 // `item` prepares an attended project's next build (`itemLaunch` below) and prints the scriptPath
-// /silk's Workflow call takes.
+// /silk's Workflow call takes. `ticket` says where its ticket stands (`ticketState`).
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -55,6 +56,7 @@ import { keepTrailers, loadConfig } from './config.mjs';
 import {
   configure,
   countStatuses,
+  ITEM_MARKER,
   itemBlock,
   lintQueue,
   loadHooks,
@@ -376,6 +378,157 @@ export async function itemLaunch(
     resume,
     fix: fix ? item.mustFixLeft.length : 0,
     away,
+  };
+}
+
+// ============ WHERE AN ATTENDED TICKET STANDS ============
+//
+// What /silk reads before it decides anything (§ A1b): the ticket as it reads now, saved as
+// <planDir>ticket.md for every later step and agent to read, with whether it changed since the
+// last read; the plan folder and its queue; the branch's work against the ticket's base;
+// uncommitted work outside the plan folder; and branches or commits elsewhere that name the
+// ticket, by its key or a key it went by before.
+const TICKET_READ_TIMEOUT_MS = 120_000;
+const LISTED = 30;
+const escaped = (key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The key as a word: BDREB-4457 and nfieschk/bdreb-4457-try, not BDREB-44570.
+const keyPattern = (key) => `(^|[^[:alnum:]])${escaped(key)}($|[^[:alnum:]])`;
+const namesKey = (key) => new RegExp(`(^|[^a-z0-9])${escaped(key)}($|[^a-z0-9])`, 'i');
+export async function ticketState(repo) {
+  const project = await projectConfig(repo);
+  const refuse = (stop, problem) => ({ ok: false, stop, problem });
+  if (project.run !== 'attended' || !project.ticket) {
+    return refuse(
+      'not-attended',
+      "ticket reads an attended project's ticket (config run: 'attended' and ticket)",
+    );
+  }
+  const { key, read, base, aliases } = project.ticket;
+  const g = (argv) => git(repo, argv, project.gitEnv);
+  const planDir = join(project.root, project.planDir);
+
+  let ticket = null;
+  if (read) {
+    const command = read.replaceAll('{{key}}', key);
+    const r = spawnSync('sh', ['-c', command], {
+      cwd: project.root,
+      encoding: 'utf8',
+      timeout: TICKET_READ_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (r.error || r.status !== 0 || !(r.stdout || '').trim()) {
+      const why = r.error
+        ? String(r.error.message || r.error)
+        : (r.stderr || '').trim().split('\n').slice(-3).join(' ') ||
+          `exit ${r.status}, nothing printed`;
+      return refuse('ticket-read', `${command} failed: ${why}`);
+    }
+    const text = `${r.stdout.replace(/\r\n/g, '\n').trimEnd()}\n`;
+    const file = join(planDir, 'ticket.md');
+    const previous = existsSync(file) ? readText(file) : null;
+    const changed = previous === null ? 'new' : previous === text ? 'same' : 'changed';
+    mkdirSync(planDir, { recursive: true });
+    if (changed === 'changed')
+      writeFileSync(join(planDir, 'ticket.previous.md'), previous);
+    if (changed !== 'same') writeFileSync(file, text);
+    ticket = {
+      file: `${project.planDir}ticket.md`,
+      changed,
+      ...(changed === 'changed'
+        ? { previous: `${project.planDir}ticket.previous.md` }
+        : {}),
+    };
+  }
+
+  const queueFile = join(project.root, project.queue);
+  const items = existsSync(queueFile) ? parseQueue(readText(queueFile)) : null;
+  const plan = {
+    dir: project.planDir,
+    files: existsSync(planDir)
+      ? readdirSync(planDir, { recursive: true })
+          .map((f) => String(f).replaceAll('\\', '/'))
+          .filter((f) => statSync(join(planDir, f)).isFile())
+          .sort()
+      : [],
+    queue: items && {
+      counts: countStatuses(items),
+      items: items.map(({ id, title, statusText }) => ({
+        id,
+        title,
+        status: statusText,
+      })),
+    },
+  };
+
+  const head = g(['symbolic-ref', '--short', 'HEAD']);
+  const branch = { name: head.ok ? head.out : null, base: base || null };
+  if (base) {
+    const at = g(['merge-base', 'HEAD', base]);
+    if (!at.ok) return refuse('no-base', `no common history with ${base}: ${at.err}`);
+    const commits = g([
+      'log',
+      '--first-parent',
+      '--format=%h%x1f%s%x1f%B%x1e',
+      `${at.out}..HEAD`,
+    ]).out;
+    branch.mergeBase = at.out.slice(0, 10);
+    branch.ahead = commits
+      .split('\x1e')
+      .map((c) => c.replace(/^\n/, ''))
+      .filter(Boolean)
+      .map((c) => {
+        const [short, subject, body] = c.split('\x1f');
+        const marker = ITEM_MARKER.exec(body);
+        return { short, subject, item: marker ? marker[1] : null };
+      });
+    branch.behind = Number(g(['rev-list', '--count', `HEAD..${base}`]).out) || 0;
+  }
+
+  const inPlan = (path) => path.startsWith(project.planDir);
+  const uncommitted = g(['status', '--porcelain', '--untracked-files=all'])
+    .raw.split('\n')
+    .filter(Boolean)
+    .filter((l) => !inPlan(l.slice(3).replace(/^"|"$/g, '')));
+
+  const names = [key, ...aliases];
+  const branches = g([
+    'for-each-ref',
+    '--format=%(refname:short)',
+    '--no-merged=HEAD',
+    'refs/heads',
+    'refs/remotes',
+  ])
+    .out.split('\n')
+    .filter((ref) => ref && ref !== branch.name)
+    .filter((ref) => names.some((n) => namesKey(n).test(ref)));
+  const commits = g([
+    'log',
+    '--all',
+    '--source',
+    '-E',
+    '-i',
+    ...names.flatMap((n) => ['--grep', keyPattern(n)]),
+    '--format=%h%x1f%S%x1f%s',
+    '-n',
+    String(LISTED),
+    '--not',
+    'HEAD',
+  ])
+    .out.split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      const [short, ref, subject] = l.split('\x1f');
+      return { short, ref, subject };
+    });
+
+  return {
+    ok: true,
+    key,
+    ticket,
+    plan,
+    branch,
+    uncommitted: uncommitted.slice(0, LISTED),
+    elsewhere: { branches: branches.slice(0, LISTED), commits },
   };
 }
 
@@ -1201,12 +1354,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === 'mark') result = await mark(o.repo, o);
     else if (command === 'catch-up') result = await catchUp(o.repo);
     else if (command === 'item') result = await itemLaunch(o.repo, o);
+    else if (command === 'ticket') result = await ticketState(o.repo);
     else if (command === 'questions') {
       result = await questions(o.repo, o);
       if (result === null) process.exit(0);
     } else
       throw new Error(
-        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up, item`,
+        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up, item, ticket`,
       );
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };

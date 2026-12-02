@@ -50,35 +50,39 @@ Launch each from a Claude Code session whose project is the repository it works 
 | `/silkie:stop`           | none                                                                                       | With a run live, writes `STOP` under the worktree root (with none, nothing): no new items start; those in flight land or park, then wrap-up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `/silkie:handoff`        | `review`, `walkthrough`, `commit`, `pr`, `qa`, `localTest`; none for the config's list     | Drafts a finished queue's handoff from the ticket, the plans and the diff, each checked by a fresh reader: the ticket review, a walkthrough of why each mechanism exists, the commit message, the PR text, the QA test plan, the local test guide. Writes only the files the config's `handoff` names; pushes and posts nothing, and commits only the squash of the items' commits the owner approves (`commits: 'items'`)                                                                                                                                                                                                                                                                                                                                                                     |
 
-**Attended projects** (config `run: 'attended'`) have no runner: `/silkie:run` refuses, and
-`/silk` (argument `away`, or none) brainstorms the config's `ticket` when the queue is empty,
-plans with the owner, and builds each item as it is approved, one at a time in the background as
-an `engine/item-run.js` Workflow, asking each item's questions as they come. `launch.mjs item`
-prepares each launch: the item, the tree snapshot its diff starts from (which moves no ref), its
-status, and the launch's own copy of item-run.js with the arguments inside. Items build in the
-owner's checkout. With `commits: 'owner'` nothing commits, and queue-tool refuses every command
-that would; with `commits: 'items'` the session commits each item's own change once it returns
-done (`queue-tool stage` leaves an edit of the owner's out), and the handoff squashes those
-commits on the owner's approval.
+**Attended projects** (config `run: 'attended'`) have no runner: `/silkie:run` refuses. `/silk`
+(argument `away`, or none) starts from where the config's `ticket` stands: `launch.mjs ticket`
+saves the ticket and reports the plan folder, the branch's work against its base and any work
+elsewhere that names it. The session reads the ticket and the code, writes the parts still to do
+as items with no interview when the ticket settles every choice (brainstorming only the points it
+leaves open), has each planned and reviewed, approves without asking the plans that leave
+nothing of the owner's open, and builds each item as it is approved, one at a time in the
+background as an `engine/item-run.js` Workflow, asking each item's questions as they come.
+`launch.mjs item` prepares each launch: the item, the tree snapshot its diff starts from (which
+moves no ref), its status, and the launch's own copy of item-run.js with the arguments inside.
+Items build in the owner's checkout. With `commits: 'owner'` nothing commits, and queue-tool
+refuses every command that would; with `commits: 'items'` the session commits each item's own
+change once it returns done (`queue-tool stage` leaves an edit of the owner's out), and the
+handoff squashes those commits on the owner's approval.
 
 The plugin also ships the `silkie:finding-verifier` agent, the default `verifier`. The first
 run in a project is best `/silkie:run 1`, one item.
 
 ## Layout
 
-| Path                      | What                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `engine/queue-run.js`     | The Workflow script. It reads no file: a launch's copy holds its args                                                    |
-| `engine/item-run.js`      | An attended project's one-item Workflow: implement to gate, no git writes                                                |
-| `engine/queue-tool.mjs`   | The queue's parser, scheduler and git bookkeeping, one JSON per command                                                  |
-| `engine/config.mjs`       | Loads, checks and fills in a project's config                                                                            |
-| `engine/launch.mjs`       | `/silkie:run`'s preflight, the run marker's liveness, plan's watch and mid-run catch-up, stop; an attended item's launch |
-| `skills/`, `agents/`      | The plugin's skills and the finding verifier                                                                             |
-| `engine/prompts/`         | The engine's own wording, for any text a project doesn't give                                                            |
-| `test/runner-harness.mjs` | The runner on stub agents: no tokens spent                                                                               |
-| `test/fixtures/p2p/`      | The full-featured config the runner's tests run under (P2P's, as it was)                                                 |
-| `test/fixtures/sample/`   | The smallest config: one lane, no devices, no deploys                                                                    |
-| `scripts/release.mjs`     | `npm run release`: moves `../silkie-live` to `main`                                                                      |
+| Path                      | What                                                                                                                                             |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `engine/queue-run.js`     | The Workflow script. It reads no file: a launch's copy holds its args                                                                            |
+| `engine/item-run.js`      | An attended project's one-item Workflow: implement to gate, no git writes                                                                        |
+| `engine/queue-tool.mjs`   | The queue's parser, scheduler and git bookkeeping, one JSON per command                                                                          |
+| `engine/config.mjs`       | Loads, checks and fills in a project's config                                                                                                    |
+| `engine/launch.mjs`       | `/silkie:run`'s preflight, the run marker's liveness, plan's watch and mid-run catch-up, stop; an attended ticket's state and each item's launch |
+| `skills/`, `agents/`      | The plugin's skills and the finding verifier                                                                                                     |
+| `engine/prompts/`         | The engine's own wording, for any text a project doesn't give                                                                                    |
+| `test/runner-harness.mjs` | The runner on stub agents: no tokens spent                                                                                                       |
+| `test/fixtures/p2p/`      | The full-featured config the runner's tests run under (P2P's, as it was)                                                                         |
+| `test/fixtures/sample/`   | The smallest config: one lane, no devices, no deploys                                                                                            |
+| `scripts/release.mjs`     | `npm run release`: moves `../silkie-live` to `main`                                                                                              |
 
 ## A project's config
 
@@ -124,7 +128,7 @@ export default {
 | `archive`           | `{ afterDays: 3, dir: '<queue dir>/archive/' }` | Each launch, with nothing in progress, moves entries that landed `afterDays` or more ago (by their landing commit) whole into `<dir>QUEUE-<yyyy-mm>.md`, leaving a stub of heading, `Status`, `Lane` and `Archived:` so every status and id still reads. `dir` must be under `planDir` (where `next-id` reads ids), and the month is UTC's. `afterDays: false` never archives; `queue-tool archive --repo . [--older-than <days>] [--dry-run]` runs it by hand                                                      |
 | `run`               | `workflow`                                      | `attended`: `/silk` builds in the session (above) and `/silkie:run` refuses. `verify` becomes optional: items run the checks their Done when names                                                                                                                                                                                                                                                                                                                                                                  |
 | `commits`           | `silkie`                                        | `owner`: nothing commits, stages or moves a ref, and the skills don't ask to. `items`: the session commits each attended item's own change, with its attribution lines, and the handoff squashes those commits on the owner's approval; plans stay uncommitted. Both need `run: 'attended'`                                                                                                                                                                                                                         |
-| `ticket`            | none                                            | `{ key, read?, base? }`: the tracker ticket the queue breaks down. `read` prints it (`{{key}}` filled in) for brainstorm's ticket mode; `base` is the ref its pull request targets, for the handoff's diff                                                                                                                                                                                                                                                                                                          |
+| `ticket`            | none                                            | `{ key, read?, base?, aliases? }`: the tracker ticket the queue breaks down. `read` prints it (`{{key}}` filled in), saved as `<planDir>ticket.md` for every step and agent to read; `base` is the ref its pull request targets, for the branch's state and the handoff's diff; `aliases`, keys it went by before, for finding work elsewhere                                                                                                                                                                       |
 | `handoff`           | none                                            | `[{ key, out?, exemplars? }]`: what `/silkie:handoff` drafts by default, written to `out`, shaped on the `exemplars` the owner shipped before                                                                                                                                                                                                                                                                                                                                                                       |
 
 Text may use `{{owner}}` and `{{ownerDecides}}`; a placeholder the prompt doesn't supply fails
