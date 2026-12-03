@@ -2069,6 +2069,39 @@ describe('each stage’s model', () => {
     assert.ok(logs.some((l) => /opus model probe failed/.test(l)));
     assert.equal(queue.A01.status, 'done');
   });
+
+  it("puts the config's agents over the pins and an agent type's own model, a reviewer's own over its role's", async () => {
+    const world = everyStage();
+    const lanes = P2P_PROJECT.lanes.map((l) =>
+      l.id === 'platform'
+        ? {
+            ...l,
+            reviewers: l.reviewers.map((r) =>
+              r.key === 'tests' ? { ...r, model: 'haiku' } : r,
+            ),
+          }
+        : l,
+    );
+    await runWith(world, {
+      ...WHOLE,
+      project: {
+        ...P2P_PROJECT,
+        lanes,
+        agents: {
+          plan: { effort: 'xhigh' },
+          review: { model: 'sonnet', effort: 'high' },
+          verify: { model: 'sonnet' },
+        },
+      },
+    });
+    const on = (label) => [world.opts[label].model, world.opts[label].effort];
+    assert.deepEqual(on('plan:A04'), ['opus', 'xhigh']);
+    assert.deepEqual(on('review:P01:staff-eng'), ['sonnet', 'high']);
+    assert.deepEqual(on('review:A01:staff-eng'), ['sonnet', 'high']);
+    assert.deepEqual(on('review:P01:tests'), ['haiku', 'high']);
+    assert.deepEqual(on('verify:A01:tests:f1.ts'), ['sonnet', undefined]);
+    assert.deepEqual(on('implement:A01'), ['opus', undefined]);
+  });
 });
 
 describe('slot devices', () => {

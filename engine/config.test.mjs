@@ -105,6 +105,42 @@ describe('the project config', () => {
     }
   });
 
+  it("runs each role's agents on what it always has, unless agents or a reviewer names a model or effort", () => {
+    assert.deepEqual(resolve().agents, {});
+    const on = {
+      implement: { effort: 'xhigh' },
+      verify: { model: 'sonnet', effort: 'high' },
+    };
+    assert.deepEqual(resolve({ agents: on }).agents, on);
+    assert.throws(
+      () => resolve({ agents: { reviewers: {} } }),
+      /roles not understood: reviewers/,
+    );
+    assert.throws(
+      () => resolve({ agents: { verify: { effort: 'huge' } } }),
+      /verify.effort is low/,
+    );
+    assert.throws(
+      () => resolve({ agents: { verify: { model: '' } } }),
+      /verify.model is a model/,
+    );
+    assert.throws(
+      () => resolve({ agents: { fix: { tier: 'opus' } } }),
+      /takes model and effort, not tier/,
+    );
+    const lane = (r) => [
+      { id: 'web', prefix: 'W', reviewers: [{ key: 'x', prompt: '{{context}}', ...r }] },
+    ];
+    assert.equal(
+      resolve({ lanes: lane({ model: 'sonnet' }) }).lanes[0].reviewers[0].model,
+      'sonnet',
+    );
+    assert.throws(
+      () => resolve({ lanes: lane({ effort: 'none' }) }),
+      /reviewer x.effort is low/,
+    );
+  });
+
   it('keeps the attribution lines whose key commitTrailers lists, every line when unset', () => {
     const lines = ['Co-Authored-By: A <a@x.test>\nClaude-Session: https://x.test', ''];
     assert.deepEqual(keepTrailers(lines, ['co-authored-by']), [

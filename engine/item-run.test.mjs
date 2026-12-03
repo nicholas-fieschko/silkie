@@ -366,4 +366,62 @@ describe('an attended item', () => {
     const none = await runWith({}, { project: { ...project, ticket: null } });
     assert.doesNotMatch(none.calls[0].prompt, /TICKET:/);
   });
+
+  it("runs each role on the config's model and effort, a reviewer's own over its role's", async () => {
+    const world = () => ({ review: { tests: { ...clean, issues: [finding()] } } });
+    const inherit = await runWith(world());
+    for (const { label, opts } of inherit.calls) {
+      assert.equal(opts.model, undefined, label);
+      assert.equal(opts.effort, undefined, label);
+    }
+    const reviewers = project.lanes[0].reviewers.map((r) =>
+      r.key === 'tests' ? { ...r, model: 'sonnet' } : r,
+    );
+    const { calls } = await runWith(world(), {
+      project: {
+        ...project,
+        lanes: [{ ...project.lanes[0], reviewers }],
+        agents: {
+          implement: { effort: 'xhigh' },
+          review: { model: 'opus', effort: 'high' },
+          verify: { model: 'sonnet', effort: 'high' },
+          gate: { effort: 'high' },
+        },
+      },
+    });
+    const on = (label) => {
+      const { opts } = calls.find((c) => c.label.startsWith(label));
+      return { model: opts.model, effort: opts.effort, agentType: opts.agentType };
+    };
+    assert.deepEqual(on('implement:'), {
+      model: undefined,
+      effort: 'xhigh',
+      agentType: undefined,
+    });
+    assert.deepEqual(on('review:T01:staff-eng'), {
+      model: 'opus',
+      effort: 'high',
+      agentType: undefined,
+    });
+    assert.deepEqual(on('review:T01:tests'), {
+      model: 'sonnet',
+      effort: 'high',
+      agentType: undefined,
+    });
+    assert.deepEqual(on('verify:'), {
+      model: 'sonnet',
+      effort: 'high',
+      agentType: 'silkie:finding-verifier',
+    });
+    assert.deepEqual(on('fix:'), {
+      model: undefined,
+      effort: undefined,
+      agentType: undefined,
+    });
+    assert.deepEqual(on('gate:'), {
+      model: undefined,
+      effort: 'high',
+      agentType: undefined,
+    });
+  });
 });

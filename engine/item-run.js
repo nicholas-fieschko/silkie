@@ -114,6 +114,13 @@ const txt = (name, vars = {}) =>
 const SNAPSHOT = `node ${shq(P.tool)} snapshot --repo ${shq(ROOT)}`;
 const FIX_ROUNDS = 2;
 const IMPLEMENT_ROUNDS = 3;
+// The model and effort the config's agents give a role (unset, the session's), a reviewer's own
+// over its role's.
+const onRole = (role, own = {}) => ({
+  ...P.agents[role],
+  ...(own.model ? { model: own.model } : {}),
+  ...(own.effort ? { effort: own.effort } : {}),
+});
 
 const CHECKS = `CHECKS: run the commands the item's "Done when" names${
   P.verify && P.verify.quick ? `, and \`${render(P.verify.quick, { slot: SLOT })}\`` : ''
@@ -378,6 +385,7 @@ async function implement() {
       label: `implement:${ITEM.id}${round > 1 ? `:r${round}` : ''}`,
       phase: 'Implement',
       schema: IMPLEMENT_SCHEMA,
+      ...onRole('implement'),
     });
     if (!impl || impl.status !== 'continue') return impl;
   }
@@ -448,6 +456,7 @@ breaks a documented invariant gets fixIsSound: false.`,
       phase: 'Verify',
       schema: VERDICT_SCHEMA,
       agentType: P.verifier,
+      ...onRole('verify'),
     },
   ).then((verdict) => ({ finding, verdict }));
 
@@ -465,6 +474,7 @@ async function reviewAndVerify(impl) {
         phase: 'Review',
         schema: REVIEW_SCHEMA,
         ...(r.agentType ? { agentType: r.agentType } : {}),
+        ...onRole('review', r),
       }),
     (review, reviewer) => {
       if (!review) return null;
@@ -522,7 +532,12 @@ stage. Finish with the item's checks green.
 ${CHECKS}
 
 Return what you fixed, what you skipped and why, and any test you changed and why.`,
-    { label: `fix:${ITEM.id}:r${round}`, phase: 'Fix', schema: FIX_SCHEMA },
+    {
+      label: `fix:${ITEM.id}:r${round}`,
+      phase: 'Fix',
+      schema: FIX_SCHEMA,
+      ...onRole('fix'),
+    },
   );
   if (!fixReport) return { stopped: `fixer did not run (round ${round})` };
   if (!fixReport.verifyPassed) {
@@ -550,6 +565,7 @@ ${CHECKS}`,
       phase: 'Gate',
       schema: GATE_SCHEMA,
       ...(LANE.gate && LANE.gate.agentType ? { agentType: LANE.gate.agentType } : {}),
+      ...onRole('gate'),
     },
   );
   if (!gate) return { stopped: `gate did not run (round ${round})`, fixReport };

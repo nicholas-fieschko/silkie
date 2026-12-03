@@ -106,9 +106,24 @@ const TOP = {
   commits: 'string', // silkie: the engine and skills commit; owner: nothing does; items: each attended item
   ticket: 'object', // { key, read, base }: the tracker ticket the queue breaks down
   handoff: 'array', // [{ key, out, exemplars }]: what /silkie:handoff drafts by default
+  agents: 'object', // { <role>: { model, effort } }: what each kind of agent runs on
 };
 // What /silkie:handoff can draft (skills/handoff/SKILL.md).
 export const HANDOFF_KEYS = ['review', 'walkthrough', 'commit', 'pr', 'qa', 'localTest'];
+// The kinds of agent `agents` sets: the planner and its readiness check, an item's implementer,
+// reviewers, verifiers, fixer and gate, and the handoff's drafters and readers.
+export const AGENT_ROLES = [
+  'plan',
+  'check',
+  'implement',
+  'review',
+  'verify',
+  'fix',
+  'gate',
+  'draft',
+  'read',
+];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const GIT_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const TRAILER_KEY = /^[A-Za-z][\w-]*$/;
 
@@ -228,6 +243,10 @@ export function resolveConfig(raw, { root } = {}) {
           `lane ${lane.id}: reviewer ${r.key} is visual, and devices.visualQa is not set`,
         );
       }
+      checkOn(`lane ${lane.id} reviewer ${r.key}`, {
+        ...(r.model !== undefined ? { model: r.model } : {}),
+        ...(r.effort !== undefined ? { effort: r.effort } : {}),
+      });
     }
   }
   c.verifiedInPlan = { dirs: [], files: [], ...(c.verifiedInPlan || {}) };
@@ -275,7 +294,36 @@ export function resolveConfig(raw, { root } = {}) {
   checkTemplates(c);
   checkIdentity(c);
   c.archive = resolveArchive(c);
+  c.agents = checkAgents(c.agents);
   return c;
+}
+
+// Unset, an agent runs on the model and effort it always has: the runner's pin or the session's.
+function checkAgents(agents) {
+  const a = agents || {};
+  const unknown = Object.keys(a).filter((k) => !AGENT_ROLES.includes(k));
+  if (unknown.length) {
+    throw new Error(
+      `config agents: roles not understood: ${unknown.join(', ')}; it takes ${AGENT_ROLES.join(', ')}`,
+    );
+  }
+  for (const [role, on] of Object.entries(a)) checkOn(`agents.${role}`, on);
+  return a;
+}
+
+function checkOn(where, on) {
+  if (!on || typeof on !== 'object' || Array.isArray(on)) {
+    throw new Error(`config ${where} is { model, effort }`);
+  }
+  const extra = Object.keys(on).filter((k) => !['model', 'effort'].includes(k));
+  if (extra.length)
+    throw new Error(`config ${where} takes model and effort, not ${extra.join(', ')}`);
+  if (on.model !== undefined && (typeof on.model !== 'string' || !on.model.trim())) {
+    throw new Error(`config ${where}.model is a model name, such as sonnet`);
+  }
+  if (on.effort !== undefined && !EFFORTS.includes(on.effort)) {
+    throw new Error(`config ${where}.effort is ${EFFORTS.join(', ')}`);
+  }
 }
 
 function checkTicket(t) {

@@ -18,7 +18,9 @@ Arguments: $ARGUMENTS
 
 Run `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" config --repo .` once. From its
 `config`: `handoff` (each `key`, `out` and `exemplars`), `ticket` (`key`, `read`, `base`),
-`text.handoffRules` and `text.commitMessage`, the `owner`, the `queue` and the `planDir`.
+`text.handoffRules` and `text.commitMessage`, the `owner`, the `queue` and the `planDir`, and
+`agents`: each agent below runs on the model and effort its role there names (`draft`, `read`,
+`review`, `verify`, `fix`; a reviewer's own `model` and `effort` over `review`'s).
 
 The inputs every draft gets, by path or by command, never pasted from your own reading:
 

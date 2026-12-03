@@ -22,8 +22,9 @@ the owner's name (`owner`: write it wherever this skill says "the owner" in a fi
 attribute decisions as `(<owner>, <date>)`), the `trunk`, the queue file (`queue`), the plan
 folder (`planDir`), the lanes, the worktree root, and the text the runner's planners follow
 (`text.ownerDecides`: what is the owner's to decide; `text.planSettled` and
-`text.planSources`: what is already settled, and where). Refer to the owner by name or as
-they/them.
+`text.planSources`: what is already settled, and where), and `agents` (the model and effort a
+role's agents run on, passed to the Agent tool where this skill names the role). Refer to the
+owner by name or as they/them.
 
 Paths below: `<queue>` and `<planDir>` are the config's. A feature's plan is
 `<planDir>features/<nn>-<slug>/PLAN.md` beside its `PROGRESS.md`, and an item names it in its
@@ -174,7 +175,8 @@ An item whose note says it needs splitting is redrafted as its split, without as
 4. Write each draft (below), run § 3a on the drafts as a second launch, then § 4 for them.
 
 **The planner.** One per item: the `Plan` agent type with `model: "opus"` (the runner's planner
-runs on Opus, and the session's model must not decide it), fresh, no fork. Its brief is the
+runs on Opus, and the session's model must not decide it), or with what `agents.plan` names,
+fresh, no fork. Its brief is the
 plan slot's own, so the two can't drift: tell it to read `planPrompt`, `PLAN_RULES`,
 `readOnlyRules`, `OWNER_DECIDES` and `PLAN_SCHEMA` in `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js`
 and follow them, with the values § 0's `config` gives for the owner and the `text` keys they
@@ -302,7 +304,8 @@ Question items are reviewed too, judged as if the owner accepts each proposal.
 
 - **Launch.** One read-only agent per item that needs it, all in one message so they run
   together; items sharing a plan section may share an agent, up to three. Use an agent type
-  with no Write tool, and one that hasn't seen this conversation: no fork. Give it the item's
+  with no Write tool, and one that hasn't seen this conversation: no fork. It runs on what
+  `agents.check` names. Give it the item's
   id, the path of the queue and of the plan section, and the question the runner's check asks
   (`checkPrompt`): could an agent with only the repo build this item from this plan without
   asking anything? It checks against the repo, not only the text: the files, functions and
