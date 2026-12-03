@@ -320,6 +320,7 @@ describe('an attended item', () => {
       '/silk',
       '/silk away',
       '<command-message>silkie:silk</command-message>\n<command-name>/silkie:silk</command-name>',
+      '<\\command-message>silkie:silk<\\/command-message>\n<\\command-name>/silkie:silk<\\/command-name>',
     ]) {
       assert.equal((await runWith({ relayed })).result.result, 'done', relayed);
     }

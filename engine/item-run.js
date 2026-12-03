@@ -655,7 +655,7 @@ function settle(impl, review, fixing) {
 // turn, as their request, over the agent's own task (queue-run.js's probe:relay has the history).
 // /silk launches from its own turn or a notice's; a build launched from any other ends here.
 const SILK_COMMAND =
-  /^(?:<command-(?:message|name)>\s*\/?(?:silkie:silk|silk)\s*<\/command-(?:message|name)>|\/?silkie:silk(?![\w-])|\/silk(?![\w:-]))/;
+  /^(?:<\\?command-(?:message|name)>\s*\/?(?:silkie:silk|silk)\s*<\\?\/command-(?:message|name)>|\/?silkie:silk(?![\w-])|\/silk(?![\w:-]))/;
 const NOTHING_RELAYED = /^["'(\[]*(?:none|empty|nothing|n\/a|no such block)?[.)"'\]]*$/i;
 const RELAY_PROMPT = `Report what you were given before this task. If this conversation began with a block headed
 "[Workflow harness — user request]", copy the request it relays (the indented text under that
