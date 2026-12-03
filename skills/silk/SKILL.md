@@ -268,7 +268,9 @@ One item builds at a time: they share this checkout.
    first), the snapshot its diff starts from as its `Before`, and the status
    `in-progress (attended)`. Each launch gets its own copy of item-run.js with the arguments
    inside. On `"ok": false`, `stop` says why: `nothing-ready` and `building` launch nothing (back
-   to A2); report anything else in its `problem`'s words.
+   to A2); report anything else in its `problem`'s words. A fresh build first moves each
+   committed item's entry to the archive file (`archived`; a stub stays), so read an archived
+   item with `queue-tool entry --id <id>`; a `notArchived` problem is the owner's in a line.
 3. Call `Workflow` with the `scriptPath` it printed and nothing else: no `args`. If the Workflow
    tool refuses the script, as lying outside the project, change no setting: tell the owner to
    allow its folder once (`/add-dir <that folder>` or a Read allow rule), and stop.

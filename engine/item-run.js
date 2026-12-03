@@ -112,6 +112,8 @@ const SLOT = { id: 'attended', dir: ROOT, lane: LANE.id, branch: P.trunk };
 const txt = (name, vars = {}) =>
   render(T[name], { owner: OWNER, ownerDecides: T.ownerDecides, slot: SLOT, ...vars });
 const SNAPSHOT = `node ${shq(P.tool)} snapshot --repo ${shq(ROOT)}`;
+// One entry rather than the whole queue, whose other entries can each be a long plan.
+const ENTRY = `node ${shq(P.tool)} entry --repo ${shq(ROOT)} --id ${ITEM.id}`;
 const FIX_ROUNDS = 2;
 const IMPLEMENT_ROUNDS = 3;
 // The model and effort the config's agents give a role (unset, the session's), a reviewer's own
@@ -350,8 +352,8 @@ const implementPrompt = (
 ${RULES}
 
 QUEUE ITEM: ${ITEM.id} · ${ITEM.title}
-Read its full entry in ${QUEUE}: Plan, Scope, Done when, and any Answer ${OWNER} wrote. The session
-records the outcome there: don't edit ${QUEUE}.${TICKET}
+Read its full entry, which \`${ENTRY}\` prints (another item's by its id): Plan, Scope, Done when,
+and any Answer ${OWNER} wrote. The session records the outcome in ${QUEUE}: don't edit it.${TICKET}
 ${
   round > 1 || ARGS.resume
     ? `\nThis is a CONTINUATION${ARGS.resume ? `, after ${OWNER}'s answer on the entry` : ` (round ${round})`}: the checkout holds this item's uncommitted work since tree ${BEFORE} (${ITEM_DIFF(BEFORE)} shows it). Read the item's PROGRESS.md and continue from there. Do not start over.\n`
@@ -409,7 +411,7 @@ ${ITEM_DIFF(BEFORE)}. Review it, reading the code around it and every file it ad
 uncommitted changes in the checkout are earlier items', reviewed already.`;
   return `${RULES}
 
-QUEUE ITEM: ${ITEM.id} · ${ITEM.title} (full entry in ${QUEUE})${TICKET}
+QUEUE ITEM: ${ITEM.id} · ${ITEM.title} (its full entry: \`${ENTRY}\`)${TICKET}
 
 ${what}
 Read the item's plan section so you judge against what was asked, not your own preferences.
@@ -524,7 +526,7 @@ gate reviews only what you change after it.
 FINDINGS:
 ${describe}
 
-Read the item's entry in ${QUEUE} first: an Answer from ${OWNER} there settles how to fix them.
+Read the item's entry first (\`${ENTRY}\`): an Answer from ${OWNER} there settles how to fix them.
 Fix must-fix items; fix should-fix items where low-risk. After each fix run the affected tests.
 Never weaken an assertion; never lower a coverage threshold to hide lost coverage. Don't commit or
 stage. Finish with the item's checks green.

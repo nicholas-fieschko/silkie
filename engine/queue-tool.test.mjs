@@ -4130,4 +4130,40 @@ describe('an attended project: run attended, commits the owner’s', () => {
       ITEMS,
     );
   });
+
+  it('archives, uncommitted, each entry whose commit the branch holds, and prints any entry', () => {
+    const r = makeRepo();
+    const file = join(r.project, QUEUE_REL);
+    const sha = r.g(r.project, 'rev-parse', '--short', 'HEAD');
+    r.write(
+      r.project,
+      QUEUE_REL,
+      readFileSync(file, 'utf8').replace(
+        '- Status: done 4a8e3c9',
+        `- Status: done ${sha}`,
+      ),
+    );
+    const queued = readFileSync(file, 'utf8');
+    const entry = (id) =>
+      run(['entry', '--repo', r.project, ...(id ? ['--id', id] : [])]);
+    attended(r, () => {
+      const before = state(r);
+      const out = run(['archive', '--repo', r.project, '--older-than', '0']);
+      assert.equal(out.ok, true, out.problem);
+      // A01's e048de6 is no commit of this repo's.
+      assert.deepEqual(out.moved, ['P01']);
+      assert.deepEqual(state(r), before);
+      assert.match(itemBlock(readFileSync(file, 'utf8'), 'P01'), /^- Archived: /m);
+      assert.deepEqual(entry('P01').entries, [
+        { id: 'P01', entry: itemBlock(queued, 'P01'), archived: out.file },
+      ]);
+      const all = entry().entries;
+      assert.deepEqual(
+        all.map((e) => e.id),
+        parseQueue(queued).map((i) => i.id),
+      );
+      assert.equal(all.find((e) => e.id === 'A01').entry, itemBlock(queued, 'A01'));
+      assert.match(entry('A99').problem, /no item A99/);
+    });
+  });
 });

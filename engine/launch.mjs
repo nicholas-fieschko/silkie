@@ -289,6 +289,7 @@ export async function itemLaunch(
   const building = items.filter((i) => BUILDING.test(i.statusText));
   let item;
   let before;
+  let archived = { ok: true, moved: [] };
   if (resume || fix) {
     item = items.find((i) => i.id === id);
     if (!item) {
@@ -340,6 +341,8 @@ export async function itemLaunch(
         { counts: countStatuses(items) },
       );
     }
+    if (project.archive.afterDays !== false)
+      archived = runTool(['archive', '--repo', repo]);
     const snapshot = runTool(['snapshot', '--repo', repo]);
     if (!snapshot.ok) return refuse('snapshot', snapshot.problem);
     before = snapshot.tree;
@@ -378,6 +381,8 @@ export async function itemLaunch(
     resume,
     fix: fix ? item.mustFixLeft.length : 0,
     away,
+    archived: archived.ok ? archived.moved : [],
+    ...(archived.ok ? {} : { notArchived: archived.problem }),
   };
 }
 

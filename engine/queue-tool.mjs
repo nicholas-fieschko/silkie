@@ -666,8 +666,9 @@ const isStub = (raw) => 'Archived' in raw.fields;
 // place. An open item that names it ("follow A18's plan") finds the stub, which says where the
 // entry is; a rule keeping named entries held back 47 of fan-platform's 61 (2026-11-28), since
 // its plans cite landed work throughout. `landedAt(id, statusText)` is the unix time of the
-// item's landing commit, or null when its status names none (an old hand landing: archived).
-export function archivePlan(text, { now, afterDays, landedAt }) {
+// item's landing commit, or null when its status names none (an old hand landing: archived,
+// unless `committedOnly`).
+export function archivePlan(text, { now, afterDays, landedAt, committedOnly = false }) {
   const raws = rawItems(text.split('\n'));
   const items = parseQueue(text);
   const move = [];
@@ -677,6 +678,7 @@ export function archivePlan(text, { now, afterDays, landedAt }) {
     // A lane the config doesn't name has no section in the archive file to go to: it stays.
     if (!UNBLOCKS.has(item.status) || isStub(raw) || !laneById(item.lane)) return;
     const at = landedAt(item.id, item.statusText);
+    if (at === null && committedOnly) return;
     if (at !== null && now - at < afterDays * 86400) young++;
     else move.push(item.id);
   });
@@ -1168,6 +1170,25 @@ const list = (v) =>
 function cmdRead(o) {
   const items = parseQueue(readQueueFile(o.repo));
   return { ok: true, items, counts: countStatuses(items) };
+}
+
+// An item's whole entry, or every item's, an archived one's from the file its stub names: what an
+// agent reads in place of the whole queue.
+function cmdEntry(o) {
+  const text = readQueueFile(o.repo);
+  const ids = o.id ? [o.id] : parseQueue(text).map((i) => i.id);
+  const entries = ids.map((id) => {
+    const block = itemBlock(text, id);
+    if (block === null) throw new Error(`no item ${id} in ${QUEUE_REL}`);
+    const stub = /^- Archived: (.+)$/m.exec(block);
+    if (!stub) return { id, entry: block };
+    const file = stub[1].trim();
+    const path = join(o.repo, file);
+    const entry = existsSync(path) ? itemBlock(readText(path), id) : null;
+    if (entry === null) throw new Error(`${id}'s stub names ${file}, which has no ${id}`);
+    return { id, entry, archived: file };
+  });
+  return { ok: true, entries };
 }
 
 // For an item added by hand (/review-plans, stage planning): the same rule as a follow-up, over
@@ -2562,7 +2583,9 @@ const statusesOf = (text) =>
 
 // Moves landed entries out of the trunk's queue (archivePlan says which), between runs only: with
 // nothing in progress and auto/integration already taken into the trunk, the run's next merge of
-// the trunk changes the queue on one side alone.
+// the trunk changes the queue on one side alone. An attended queue has no run to merge with: its
+// entries move on the branch it is on, uncommitted, each once its item's commit is in that
+// branch's history (`stage --id` reads an uncommitted item's Before from its entry).
 function cmdArchive(o, trailers) {
   const repo = o.repo;
   const afterDays =
@@ -2571,17 +2594,19 @@ function cmdArchive(o, trailers) {
   if (!Number.isFinite(afterDays) || afterDays < 0) {
     throw new Error('--older-than is a number of days, 0 or more');
   }
-  const branch = tryGit(repo, ['symbolic-ref', '--short', 'HEAD']);
-  if (!branch.ok || branch.out !== TRUNK) {
-    throw new Error(
-      `archive runs on ${TRUNK}, and the checkout is on ${branch.out || 'a detached HEAD'}`,
-    );
+  if (!ATTENDED) {
+    const branch = tryGit(repo, ['symbolic-ref', '--short', 'HEAD']);
+    if (!branch.ok || branch.out !== TRUNK) {
+      throw new Error(
+        `archive runs on ${TRUNK}, and the checkout is on ${branch.out || 'a detached HEAD'}`,
+      );
+    }
+    const dirty = git(repo, ['status', '--porcelain', '--', QUEUE_REL, ARCHIVE_DIR]);
+    if (dirty)
+      throw new Error(
+        `uncommitted changes to the queue or its archive: ${lines(dirty).join(', ')}`,
+      );
   }
-  const dirty = git(repo, ['status', '--porcelain', '--', QUEUE_REL, ARCHIVE_DIR]);
-  if (dirty)
-    throw new Error(
-      `uncommitted changes to the queue or its archive: ${lines(dirty).join(', ')}`,
-    );
   const text = readQueueFile(repo);
   // Stubbing works by id: a ready item that reuses a landed one's id would lose its plan to the
   // archive (A54, 2026-10-29, was such a pair).
@@ -2591,26 +2616,35 @@ function cmdArchive(o, trailers) {
       `two items share an id in ${QUEUE_REL}: ${dupes.join(', ')}; renumber one first`,
     );
   }
-  const integration = tryGit(repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
-  const busy = [
-    ...parseQueue(text),
-    ...(integration.ok ? parseQueue(integration.out) : []),
-  ]
-    .filter((i) => i.status === 'in-progress')
-    .map((i) => i.id);
-  if (busy.length) {
-    throw new Error(`${[...new Set(busy)].join(', ')} in progress: archive between runs`);
-  }
-  if (
-    tryGit(repo, ['rev-parse', '-q', '--verify', INTEGRATION_BRANCH]).ok &&
-    !isAncestor(repo, INTEGRATION_BRANCH, 'HEAD')
-  ) {
-    throw new Error(
-      `${INTEGRATION_BRANCH} has commits ${TRUNK} hasn't taken; take them first (the launch preflight does)`,
-    );
+  if (!ATTENDED) {
+    const integration = tryGit(repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
+    const busy = [
+      ...parseQueue(text),
+      ...(integration.ok ? parseQueue(integration.out) : []),
+    ]
+      .filter((i) => i.status === 'in-progress')
+      .map((i) => i.id);
+    if (busy.length) {
+      throw new Error(
+        `${[...new Set(busy)].join(', ')} in progress: archive between runs`,
+      );
+    }
+    if (
+      tryGit(repo, ['rev-parse', '-q', '--verify', INTEGRATION_BRANCH]).ok &&
+      !isAncestor(repo, INTEGRATION_BRANCH, 'HEAD')
+    ) {
+      throw new Error(
+        `${INTEGRATION_BRANCH} has commits ${TRUNK} hasn't taken; take them first (the launch preflight does)`,
+      );
+    }
   }
   const now = o.now !== undefined ? Number(o.now) : Math.floor(Date.now() / 1000);
-  const plan = archivePlan(text, { now, afterDays, landedAt: landingTimes(repo) });
+  const plan = archivePlan(text, {
+    now,
+    afterDays,
+    landedAt: landingTimes(repo),
+    committedOnly: ATTENDED,
+  });
   const file = archiveFileFor(now);
   const bytesBefore = Buffer.byteLength(text);
   const result = { ok: true, file, moved: plan.move, young: plan.young, bytesBefore };
@@ -2634,6 +2668,11 @@ function cmdArchive(o, trailers) {
     throw new Error(
       `${lost.map((e) => e.id).join(', ')} would not reach the archive file; nothing was moved`,
     );
+  }
+  if (ATTENDED) {
+    writeFileSync(path, archivedText);
+    writeQueueFile(repo, after);
+    return result;
   }
   try {
     writeFileSync(path, archivedText);
@@ -2667,6 +2706,7 @@ function cmdArchive(o, trailers) {
 const COMMANDS = {
   archive: cmdArchive,
   read: cmdRead,
+  entry: cmdEntry,
   pick: cmdPick,
   apply: cmdApply,
   park: cmdPark,
@@ -2685,7 +2725,8 @@ const COMMANDS = {
   'item-commits': cmdItemCommits,
 };
 // What may run when the project's commits are its owner's: nothing that commits or moves a ref.
-const OWNER_SAFE = new Set(['read', 'next-id', 'write', 'snapshot']);
+// An attended archive commits nothing, and commits other than silkie's need run: 'attended'.
+const OWNER_SAFE = new Set(['read', 'entry', 'next-id', 'write', 'snapshot', 'archive']);
 // And with commits: 'items', the two an item's commit and the handoff's squash need.
 const ITEM_COMMIT_SAFE = new Set([...OWNER_SAFE, 'stage', 'item-commits']);
 const REPEATED = new Set(['trailer', 'var']);

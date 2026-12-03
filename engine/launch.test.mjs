@@ -48,7 +48,7 @@ import {
   TOOL,
   WAKE_GRACE_MS,
 } from './launch.mjs';
-import { configure, parseQueue, run as queueTool } from './queue-tool.mjs';
+import { configure, itemBlock, parseQueue, run as queueTool } from './queue-tool.mjs';
 import { compile, createHarness, doneImpl } from '../test/runner-harness.mjs';
 
 const SAMPLE_DIR = fileURLToPath(new URL('../test/fixtures/sample', import.meta.url));
@@ -2123,6 +2123,35 @@ describe("item, which prepares an attended item's build", () => {
     assert.deepEqual([out.item.id, out.away, out.started], ['W01', true, true]);
     assert.equal(launchArgsOf(out.scriptPath).away, true);
     assert.ok(!cli.stdout.includes('"project"'));
+  });
+
+  it('moves each committed item to the archive before the next build, uncommitted, the uncommitted ones left', async () => {
+    const dir = makeRepo({
+      over: { ...ATTENDED, commits: 'items', archive: { afterDays: 0 } },
+      queue: QUEUE.replace(
+        '### W02 · Pricing page\n- Status: needs-plan',
+        '### W02 · Pricing page\n- Status: ready',
+      ),
+    });
+    assert.deepEqual((await itemLaunch(dir, { id: 'W01' })).archived, []);
+    const entry = itemBlock(queueOf(dir), 'W01');
+    writeFileSync(join(dir, 'app.txt'), 'signed in\n');
+    git(dir, ...IDENTITY, 'commit', '-q', '-am', 'Add the sign-in page');
+    const sha = git(dir, 'rev-parse', '--short', 'HEAD');
+    const done = (id, status) =>
+      queueTool(['write', '--repo', dir], () => JSON.stringify({ id, status }));
+    assert.equal(done('W01', `done ${sha}`).ok, true);
+    const next = await itemLaunch(dir, { id: 'W02' });
+    assert.deepEqual(next.archived, ['W01'], JSON.stringify(next));
+    assert.equal(git(dir, 'rev-parse', '--short', 'HEAD'), sha);
+    const file = itemBlock(queueOf(dir), 'W01').match(/^- Archived: (.+)$/m)[1];
+    assert.equal(
+      itemBlock(readFileSync(join(dir, file), 'utf8'), 'W01'),
+      entry.replace('in-progress (attended)', `done ${sha}`),
+    );
+    assert.equal(done('W02', 'done (uncommitted)').ok, true);
+    assert.deepEqual((await itemLaunch(dir, { id: 'W03' })).archived, []);
+    assert.match(itemBlock(queueOf(dir), 'W02'), /- Before: /);
   });
 });
 
