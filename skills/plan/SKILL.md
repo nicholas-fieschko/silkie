@@ -8,10 +8,10 @@ disable-model-invocation: true
 The owner plans and approves here instead of scrolling the queue and the feature plans. A
 `needs-plan` item reaches a plan one of three ways: a run's plan slot drafts it, this skill
 redrafts one the slot gave up on, or the owner plans it here in conversation. Nothing builds
-from a plan until the owner approves it here (`ready`). Your job: show the queue in one
-picture, put each decision in front of the owner at the size of a question, apply what they
-say to the plan and the queue in the same pass, and leave nothing approved that they didn't
-see.
+from a plan until it is approved here (`ready`): by the owner, or without asking when its
+review left nothing of theirs to decide (§ 4). Your job: show the queue in one picture, put
+each decision in front of the owner at the size of a question, apply what they say to the
+plan and the queue in the same pass, and leave nothing approved that they weren't told of.
 
 Arguments: $ARGUMENTS
 
@@ -27,7 +27,8 @@ they/them.
 
 Paths below: `<queue>` and `<planDir>` are the config's. A feature's plan is
 `<planDir>features/<nn>-<slug>/PLAN.md` beside its `PROGRESS.md`, and an item names it in its
-`Plan` field (the runner watches `features/` and `references/` paths named there). The queue
+`Plan` field (the runner watches `features/` and `references/` paths named there, a
+`PROGRESS.md` aside). The queue
 tool is `node "${CLAUDE_PLUGIN_ROOT}/engine/queue-tool.mjs" <command> --repo .`; `read` parses the
 queue with the runner's own parser, so a status you read there is the status a run reads, and
 `next-id --lane <lane>` numbers a new item. The plan slot's own prompts are in
@@ -49,7 +50,9 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
   says so as `running`, from the run's marker (`RUN` under the worktree root), not from the
   queue: an `in-progress` item with no run going was left by a run that ended, and the next
   launch resumes it. When `running` is true a run is going: say so, and follow § 1b for the
-  whole session.
+  whole session. When it is false, run § 1b's catch-up once before the first edit all the
+  same: it brings up a trunk the last run's wrap-up left behind, and where it refuses, § 1b's
+  rule about the items that run changed holds for this session too.
 - With ids, take those; with a feature folder (`features/24-bank-linking`), the items whose
   `Plan` points into it. Otherwise the whole queue. Then sort what you took:
   - **Waiting on approval**: `planned`.
@@ -78,42 +81,65 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
 - **Show it** as one short table, a row per group: the count and the ids, and for each item in
   the approval, question and `needs-plan` groups one line: its id, what it is in a clause a
   person would say, and what holds it.
-- **Ask which to work on**, with AskUserQuestion, multi-select, up to four options a question:
-  the approval group, the question group and the group-2 redrafts as one option each
-  (`(Recommended)` when non-empty: these are what the owner's review unblocks), then the
-  `needs-plan` items of groups 1, 3 and 4 one option each, recommending what unblocks the most
-  (count the items that depend on it, directly or not) or carries `Priority: high`. A group-5
-  item is never recommended. With ids or a folder, the items named are picked already: skip
-  the question.
-- **Nothing picked:** close with the table and stop.
+- **Taken without asking:** the approval group, the question group and the group-2 redrafts.
+  These are what the owner's review unblocks, so they are not asked for. Start on them right
+  after the table (§ 2's order).
+- **Ask only which others to add**, with AskUserQuestion, multi-select, up to four options a
+  question: the `needs-plan` items of groups 1, 3 and 4 one option each, recommending what
+  unblocks the most (count the items that depend on it, directly or not) or carries
+  `Priority: high`. A group-5 item is never recommended. Ask it once the first reviews and
+  planners are running, never before them; with nothing taken, right after the table. One
+  such item alone is asked beside a second option, **None for now**. No such item, no
+  question. With ids or a folder, the items named are picked already: skip the question.
+- **Nothing taken and nothing picked:** close with the table and stop.
 
 ## 1b. While a run is going
 
 Every pick merges the trunk into `auto/integration`, so an answer committed on the trunk reaches
 the running queue at its next pick, and an uncommitted one never does. So mid-run:
 
-- **Catch up before the first edit**, and never move the trunk by hand:
+**Catch up before the first edit**, and never move the trunk by hand:
 
-  ```bash
-  node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" catch-up --repo .
-  ```
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" catch-up --repo . --stdin <<'SILKIE_INPUT'
+trailer: <an attribution line>
+SILKIE_INPUT
+```
 
-  It fast-forwards the trunk to `auto/integration` only where the run's own wrap-up would
-  (launched without `no-merge`, nothing unverified, the config's guards pass). When it answers
-  with a `stop`, say its `problem` in a line; until a catch-up passes, leave alone every item
-  whose block differs between the trunk and `auto/integration` (`git diff <trunk>
-auto/integration -- <queue>`): an edit there conflicts at the next pick. That includes the
-  run's questions. Other items can be worked on and committed. Right after a commit of yours,
-  `trunk-diverged` is expected: the run merges it at its next pick or status write, and a
-  catch-up passes again after that.
+One `trailer:` line for each attribution line in this session's system reminder: a merge it
+makes once the run has ended (below) is a commit. It fast-forwards the trunk to
+`auto/integration` only where the run's own wrap-up would (launched without `no-merge`, nothing
+unverified, the config's guards pass). When it answers with a `stop`, say its `problem` in a
+line; until a catch-up passes, leave alone every item whose block the run has changed since
+the two last met (`git diff <trunk>...auto/integration -- <queue>`, three dots: the run's side
+alone): an edit there conflicts at the next pick. That includes the run's questions. Other
+items can be worked on and committed, one this session has just committed among them. Right
+after a commit of yours, with a run going, `trunk-diverged` is expected: the run merges it at
+its next pick or status write, and a catch-up passes again after that.
 
 - Before each commit, catch up again: the run commits every few minutes. With your edits
   uncommitted, save them with `git diff > <scratchpad>/answers.patch`, `git checkout --` those
   files, catch up, then `git apply --3way` the patch, and check `read` still parses. A refusal
   here holds only edits to items the run has changed; commit the rest.
-- Once the run has ended, catch up once more before answering its questions: with the trunk
-  still behind (a `no-merge` run, a merge wrap-up refused, a run that died), it answers
-  `no-run`, and the same rule holds until the next launch's preflight brings the trunk up.
+- Once the run has ended, catch up once more before answering its questions. With no run
+  going, catch-up brings up a trunk that wrap-up left behind: it merges this session's plan
+  commits into `auto/integration` as a pick does (the queue item by item) and fast-forwards,
+  where wrap-up would have. What it still refuses, and what then:
+  - after a `no-merge` run (`no-merge`), over a run that died or a launch just prepared
+    (`no-run`), over code committed on the trunk or changes no verify has run on
+    (`unverified`), or on a guard (`pre-merge-check`): the rule above holds until the next
+    launch's preflight brings the trunk up. A refusal's `moved` may name a merge it made
+    first, which stands (a pick would have made it);
+  - `trunk-diverged` with no run going: no pick is coming to merge anything, so its `problem`
+    says what is in the way (an integration worktree holding uncommitted work or on another
+    branch, another session merging at that moment, or edits uncommitted here that the
+    fast-forward would overwrite: set those aside as above, and catch up again);
+  - `merge-failed`: the trunk and the run each changed the same lines, and every catch-up and
+    preflight stops on it until they agree. Settle it with the owner as
+    `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` § 1 says for that stop, with a catch-up where
+    that says to run the preflight again (a planning turn starts no run): commit the run's
+    text on the trunk, catch up, and only then write the owner's choice. That one edit is the
+    exception to the rule above.
 - **Commit only under `<planDir>`**, staged by path (`git commit -m … -- <planDir>…`). The runner
   treats any other path as something verify can see, so a commit to code or config makes every
   item in flight verify again, and can stop wrap-up's fast-forward of the trunk. Keep such
@@ -142,18 +168,18 @@ auto/integration -- <queue>`): an edit there conflicts at the next pick. That in
   them after a run that died, in `/silk` either: dead is a judgment from silence, and a second
   run over one still alive would share its worktrees. A `<why>` of "it never
   started an agent" is a launch the runner refused: report that run's own error instead. When the monitor expires, arm it
-  again with every id seen so far. Keep the ids asked, answered and handed off in
+  again with every id seen so far. Keep the ids asked, answered, handed off and approved without asking in
   `<scratchpad>/silkie-watch.md`, so a fresh session can resume the watch with `--seen`.
 
 ## 2. Redraft what the plan slot gave up on
 
-Group 2, when picked. Not these, each listed in one line with why:
+Group 2. Not these, each listed in one line with why:
 
 - one whose `Depends on` names an item not `done` or `done-partial`: the files a plan would name
   aren't there yet;
 - any of them while `git log <trunk>..auto/integration` is not empty, since the planner reads
   this checkout and would plan against stale code: say so, and suggest catching up first (§ 1b);
-  with no run going that is the next launch's preflight.
+  where catch-up refuses, that is the next launch's preflight.
 
 An item whose note says it needs splitting is redrafted as its split, without asking (§ 3a).
 
@@ -164,7 +190,8 @@ An item whose note says it needs splitting is redrafted as its split, without as
    ask each redraft's unanswered open questions (the note ends `; open questions: …`, each
    with the planner's proposal; one an `Answer:` on the entry already settles is not asked; an
    older note may lack a proposal: find it in the feature's PROGRESS.md or propose one), as
-   § 4 asks a question item's.
+   § 4 asks a question item's. § 1's question about which other items to add goes in this
+   round too.
 2. Write each answer as `- Answer: (<owner>, <today>) …` on the entry, in their words. The
    status **stays `needs-plan`**: approval is for a drafted plan, and this item has none yet.
 3. Launch the planners for the items that waited on answers. Ask § 4 for the reviewed items
@@ -216,8 +243,10 @@ drafted fields left for the next planner to replace. Tell the owner in a line.
 
 For each picked item, read its queue entry, the `Plan` it cites, every decision the entry or
 section cites, the feature's PLAN.md and PROGRESS.md (readiness reviews live there), and the
-code the plan will touch. Run `git diff -- <plan file>` to see what changed since the last
-commit, which is roughly what the owner hasn't seen. Also read what `text.planSettled` and
+code the plan will touch. What the owner hasn't seen of an item is what changed since their
+last answer on it: its readiness records say, and `git log -p` on the plan file and the queue
+since then shows it (fixes are committed as they are folded in, so `git diff` no longer does).
+Also read what `text.planSettled` and
 `text.planSources` name: settled, so not asked again.
 
 Sort the decisions into two piles:
@@ -252,8 +281,7 @@ of these:
 
 - **A plan that fits one run.** Write each answer as `- Answer: (<owner>, <today>) …` on the
   entry, then draft the plan with § 2's planner, so the plan has the shape the runner expects.
-  Write the draft as § 2 says, then run § 3a's readiness review and ask § 4's approval
-  question. Approve sets `ready`.
+  Write the draft as § 2 says, then run § 3a's readiness review; § 4 then approves it or asks.
 - **A split.** Too big for one run: write the feature's plan section in
   `<planDir>features/<nn>-<slug>/PLAN.md` (a new folder numbered after the last, when none
   fits), one section a part, each standing on its own (below); add the parts with ids from
@@ -284,7 +312,8 @@ of these:
 The owner approves only plans a fresh reader has checked against the repo. An item needs one
 when its feature's PROGRESS.md records no readiness review naming it, or when its queue entry or
 plan section changed after the last one recorded (`git log` and `git diff` on both files
-against the review's date). The plan slot's own check counts only if PROGRESS.md records it.
+against the review's date). The plan slot's own check never counts: the review § 4's first
+condition means is one this skill ran and recorded.
 Question items are reviewed too, judged as if the owner accepts each proposal.
 
 - **Launch.** One read-only agent per item that needs it, all in one message so they run
@@ -316,6 +345,12 @@ Question items are reviewed too, judged as if the owner accepts each proposal.
   feature has none): the date, the round, each item's verdict before fixes, each finding and
   what was done with it. A `Plan: This entry` item is recorded in the PROGRESS.md of the feature
   it changes.
+- **Commit it** once folded in and recorded, where § 5 commits at all (the project's rule, or
+  the owner's one answer): that item's fixes and its record, one commit an item (items that
+  shared a reviewer may share one), staged by path, with § 5's care for what else the file
+  holds. The item stays `planned` or blocked, so nothing builds from it, and its question or
+  § 4's lines still name every fix. Nothing is held uncommitted for an answer: uncommitted
+  plan edits are what stops a run's wrap-up from moving the trunk.
 - **Not ready after two rounds:** a § 2 redraft follows that section's "After § 3a". For any
   other item, don't offer Approve: its question offers Hold (Recommended) and Talk it through,
   with the open gaps in the preview.
@@ -324,49 +359,60 @@ Question items are reviewed too, judged as if the owner accepts each proposal.
 
 ## 4. Ask
 
-AskUserQuestion, up to four questions per call, one item or one shared decision per question
-(the batch below is the one exception). The owner may see only the dialog, so each question
-stands on its own: name the item, and say what it builds in a clause.
+AskUserQuestion, up to four questions per call, one item or one shared decision per question.
+The owner may see only the dialog, so each question stands on its own: name the item, and say
+what it builds in a clause.
 
 - **A shared decision:** the question is the decision ("W42 keeps one customer record per
   household rather than per person: simpler, but two invoices if a household splits. Keep
   it?"). Your recommendation first, marked `(Recommended)`, then the realistic alternatives,
   each with a description that gives its cost.
-- **Plans with nothing left to ask, in one question.** A `planned` item goes in the batch
-  only when all of this holds:
+- **Plans with nothing left to ask are approved without asking.** A `planned` item is set
+  `ready` at once, with no dialog, only when all of this holds:
   - § 3a ended **ready** or **ready with fixes** for it, in a recorded review;
   - none of its "not yet theirs" choices (§ 3) touches what the config's `text.ownerDecides`
     names, read as the config words it and no wider: those are the owner's, and are asked. A
     scope cut is product behaviour, and a choice that is hard to undo once data or users rest
     on it is theirs too. Its other choices (a name, a library within the stack, a test
     strategy, an internal shape) don't keep it out, whatever other sections ask about;
-  - its entry holds no `Question:` (the owner held it once, with a reason);
-  - its `Timing` asks nothing of the owner, and it waits on no precondition of theirs.
+  - its entry holds no `Question:` (the owner held it once);
+  - its `Timing` asks nothing of the owner, and it waits on no precondition of theirs, nor on
+    a decision a "Waiting on <owner>" line asks of them about it. The line a draft comes with
+    ("plan ready for review…", "the plan is drafted assuming…") is not one.
 
-  Two or more such items are approved in one AskUserQuestion with `multiSelect: true`. The
-  owner may see nothing but the dialog, so it carries everything, and no brief is printed
-  first:
-  - **The question** says what a tick does and what no tick does: "Tick the plans to approve
-    (recommended: all). Each passed its readiness review and leaves no product decision open.
-    One left unticked stays planned." With more than four items, each question names its part
-    ("Plans 1–3 of 7: …") and has its own `header`, so no two questions read alike.
-  - **Each option** is one item: the label its id and two or three words of its title; the
-    description what it builds, its Done when, what it depends on, the planner's choices in a
-    clause ("chose: links.id as the id; UTC dates"), each fix the review folded in, and the
-    `Readiness` round. An item whose choices don't fit two sentences is asked on its own.
-  - **Two to four options a question, never one**, up to four questions a call: five items go
-    three and two. Past sixteen, a second call.
+  Such a plan leaves the owner nothing to choose, so a question would only make it wait. When
+  unsure whether a condition holds, it doesn't: ask that item on its own.
 
-  Then, per item: a tick approves that item (§ 5) and no other. No tick is a Hold: it stays
-  `planned`, with no second question; name those in one line after, with "say so to talk one
-  through". Words the owner types are followed as written when they name items, and reach no
-  further than the question they were typed under ("all of them" is that question's items;
-  "all but W32"). A change they ask of an item, or a doubt they voice about it, takes it out
-  of the batch, tick or not: apply the change (§ 5), answer the doubt, and ask that item on
-  its own. A single batchable item is asked on its own.
+  Approve each as § 5 says, in a commit whose subject says `approved without asking` (§ 6, and
+  a session after compaction, read the list from those subjects). Then tell the owner in one
+  block, two lines an item, which carry what a dialog would have: what it builds, its Done
+  when, what it depends on, the planner's choices in a clause, each fix the review folded in,
+  by name, and the `Readiness` round:
 
-- **An item to approve on its own** (anything the batch doesn't take, or took out for a change
-  or a doubt):
+  ```
+  Approved without asking (say "hold W32" to pull one back):
+  W32 · builds the links table, POST /v1/links and /complete · done when: start→complete gives one link
+        depends W42 W31 · chose: links.id as the id; UTC dates · round 2 ready · fixed: the id helper's path
+  ```
+
+  The owner may see only a dialog. So when a question follows in the same turn, its first
+  question opens with the ids too: "Approved without asking: W32, W41 (say hold <id> to pull
+  one back)."
+
+  **A hold** the owner asks for afterwards sets the item back to `planned` with a `Question:`
+  recording it (§ 5 Hold), committed at once, so a run that is going doesn't pick it. If the
+  run has picked it already (`in-progress`), say so before touching it, and ask whether to let
+  it finish or park it. To park it: once a catch-up has passed (§ 1b), add the hold's
+  `Question:` to its entry and leave its `Status` as the run wrote it; the landing's plan
+  check then parks the work as `needs-review`, on its branch. Where catch-up refuses (a
+  `no-merge` run), it can't be parked from here: say so, and put the hold to them again once
+  it has landed. An item already `done` is
+  built: say so, and what to do about it is a new decision of theirs. A change they ask of an
+  item, or a doubt they voice about it, is a hold first: apply the change (§ 5), answer the
+  doubt, and ask that item on its own.
+
+- **An item to approve on its own** (anything not approved without asking, or held after it
+  for a change or a doubt):
   a brief of at most 15 lines in the `preview` of every option, so it shows whichever option is
   focused:
 
@@ -379,11 +425,13 @@ stands on its own: name the item, and say what it builds in a clause.
   Not yet yours:
     · link id from links.id, not the provider ref (review round 1)
     · linked_on is today in UTC
+  Fixed in review: the id helper's path; a retry test that couldn't fail
   Risk: none open · Readiness: round 2 clean
   ```
 
-  `Readiness` is § 3a's result for this item: the round, the verdict, and how many findings were
-  folded in. The options are **Approve: set ready** (Recommended, when the review is clean),
+  `Readiness` is § 3a's result for this item, the round and the verdict. `Fixed in review`
+  names each finding folded in, in a few words: those are committed already (§ 3a), and this
+  line is where the owner sees them. The options are **Approve: set ready** (Recommended, when the review is clean),
   **Hold: leave planned**, and **Talk it through**. The owner uses "Other" or the notes to ask
   for a change.
 
@@ -402,11 +450,10 @@ stands on its own: name the item, and say what it builds in a clause.
   item again. For an item with a `Partial work` branch whose question is about its code (a
   retry that failed, a must-fix, a red verify), talking it through may read and fix that code:
   § 4b.
-- Only the batch above puts more than one item's approval in a question, and there each tick
-  stands for its own item. Whatever has a real question (a choice that is the owner's to
-  make, a `Question:` on the entry, a question item, a review that ended not ready or was
-  skipped, a `Timing` or a precondition for the owner) is never batched, and an approval for
-  one item doesn't extend to the next.
+- No question holds more than one item's approval. Whatever has a real question (a choice that
+  is the owner's to make, a `Question:` on the entry, a question item, a review that ended not
+  ready or was skipped, a `Timing` or a precondition for the owner) is always asked, and an
+  approval for one item doesn't extend to the next.
 
 ## 4a. A command the permission system refused
 
@@ -468,8 +515,8 @@ clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and dele
   change touches what another item depends on, say which items, and fix their text too. Then
   tell the owner in two or three lines what changed, and ask the item again if the change was
   more than wording.
-- **Approve:** set `Status: ready`. When every item a "Waiting on <owner>" line names is
-  decided, delete that line. If the item's `Timing` asks something of the owner (the config's
+- **Approve:** set `Status: ready`, and delete a `Question:` that only records a hold. When
+  every item a "Waiting on <owner>" line names is decided, delete that line. If the item's `Timing` asks something of the owner (the config's
   `text.planTiming` says what), Approve asks it, and the answer may hold the item as
   `blocked: <what it waits on>` instead.
 - **A question answered:** write `- Answer: (<owner>, <today>) …` on the entry in their words,
@@ -477,32 +524,38 @@ clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and dele
   overturns the proposal the plan rests on, set `needs-plan` instead and take the item through
   § 2 now, as an item with no open questions, so the redraft happens in this session.
 - **Rain check:** leave the entry exactly as it is.
-- **Hold:** leave it `planned`. If the owner said why, add a `Question:` to the entry in their
-  words, so the next review starts there.
+- **Hold:** leave it `planned`, and add a `Question:` to the entry, `held by <owner>
+(<today>)`, with their reason in their words if they gave one. A hold always leaves that
+  line: it is what keeps § 4 from approving the item without asking next time, and where the
+  next review starts.
 - Edit only files under `<planDir>` (PROGRESS.md included) and the queue, and, in a § 4b
   hand-off, the item's own `Partial work` branch in its worktree.
 - **Commit each item once it is settled**, if the project's `CLAUDE.md` says finished work is
   committed; otherwise ask once. An item is settled when the owner's answer to it is applied
-  (approved, answered, held, split, redrafted, decided) and `read` parses; a rain check changes
-  nothing to commit. Commit that item's changes, its readiness record and any other item's text
+  (approved, answered, held, split, redrafted, decided), or it is approved without asking
+  (§ 4), and `read` parses; a rain check changes nothing to commit. Commit that item's changes, its readiness record and any other item's text
   it touched, staged by path (`git commit -m … -- <planDir>…`), one commit per item or per
   shared decision with the items resting on it, ending with this session's attribution lines.
   Before committing, check `git diff` on those files holds only this session's edits: other
   sessions edit this checkout, and a hunk that isn't yours stays out (say so and leave the file
-  uncommitted rather than sweep it in). Never commit an item still being talked through, or
-  readiness fixes folded in before the owner has answered that item's question: those are
-  theirs to see first. The items ticked in one § 4 batch may share a commit, since one answer
-  settled them. Never push.
+  uncommitted rather than sweep it in). Never commit an item still being talked through. A
+  commit of the queue takes the whole file, whatever path it is staged by: so such an item's
+  edits are written when it settles, not before, and any already in the tree when another
+  commit is due are set aside first as § 1b does (patch, checkout, commit, apply).
+  Readiness fixes are committed when they are folded in (§ 3a), before the owner answers: the
+  item is not `ready` yet, and its question names each fix. The items approved without asking
+  together (§ 4) may share a commit. Never push.
 - Run `read` again when done: it must parse, every approved item must read `ready`, and no id
   may appear twice.
 
 ## 6. Close
 
-A short table: each item worked and what it ended as (ready; held; rain-checked; redrafted then
+A short table: each item worked and what it ended as (ready; ready, approved without asking; held; rain-checked; redrafted then
 ready or held; fixed on its branch and sent back as land-retry or fix-retry; split into …; decided and now needs-plan; deferred; dropped; still waiting on …),
 its readiness result from § 3a, each decision the owner changed, and what is left waiting on the
 owner or anyone else. If an item was approved without a review, because the owner skipped the
-step for it, say so: it's the one thing they should know they skipped. Then one line for the
+step for it, say so: it's the one thing they should know they skipped. Name each item approved
+without asking once more, with what it builds, from this session's commits whose subject says so: the close is their second chance to hold one. Then one line for the
 `needs-plan` items not picked, by group, so the owner knows what is still parked, and the
 commits made (short sha and subject) with anything left uncommitted and why. When `ready` items
 are waiting and no run is going, close with the line **Start the run**: "N items are ready:

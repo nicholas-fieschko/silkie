@@ -185,15 +185,13 @@ launched in the same turn as "stop the run, switch A24 to the money rule": every
 read the stop as addressed to it and parked its item as blocked. A message that also gives
 instructions about other work, or about the queue, reaches each agent the same way.
 
-**Uncommitted plan edits stop the launch.** Only commits on `dev` reach a run. If
-`plan/expense-tracker-epic/` has uncommitted edits in the owner's checkout, the run returns
-`error: 'uncommitted-plan-changes'` with the files before it touches anything. The launching
-session then asks the owner whether to commit them on `dev`. That commit is an explicit ask, so the
-git rule allows it. Before committing, the session checks that the checkout is on `dev`
-(`git symbolic-ref --short HEAD`) and stops if it is not: the commit would land on whatever
-branch is checked out, where no run reads it. It commits with a pathspec
-(`git commit -m … -- plan/`), so a file staged elsewhere stays out. Then relaunch, or pass
-`ignoreUncommittedPlans: true` to run without them.
+**Uncommitted plan edits are committed at the owner's launch.** Only commits on the trunk
+reach a run. A launch the owner typed (`/silk`, `/silkie:run`) commits what is uncommitted
+under the plan folder first, by pathspec, so a file staged elsewhere stays out (the preflight's
+`--commit-plans`; the owner was asked 15 times and said yes 15 times, 2026-12-08). It commits
+nothing when the edits leave the queue with a lint problem its committed copy lacks
+(`queue-problems`), and the relaunch a session makes by itself when its run ends passes no
+such flag: it stops at `uncommitted-plans` and says so.
 A workflow can't stop to ask in the middle of a run, so edits made while a run is going don't
 block it. The summary lists them under `uncommittedPlanFiles` as not picked up.
 
@@ -340,12 +338,15 @@ back byte for byte. Anything that throws while resolving aborts the merge like a
 
 What only the owner can settle stops new work: a field both sides changed differently, an item
 changed on one side and deleted on the other, one id given to two items, or a conflict in any
-other file. The merge is aborted, leaving `auto/integration` as it was. Items in flight still land or park, their status
+other file (but not lines both sides added at one place in another plan file: both are kept,
+the run's first). The merge is aborted, leaving `auto/integration` as it was. Items in flight still land or park, their status
 written without the merge (`trunkNotMerged`), and the summary's `trunkConflict` lists each
-conflict with its base, run and trunk versions. The launching session asks the owner which to keep,
-writes his answer on `dev` after merging `auto/integration` in, and relaunches. It checks first
-that the checkout is on `dev` (`git symbolic-ref --short HEAD`), and stops if it is not: a merge
-and a commit made there would go onto whichever branch is checked out.
+conflict with its base, run and trunk versions. The next preflight meets the same conflict
+(`merge-failed`, with the same entries) and the launching session asks the owner which version
+stands, an entry a question. For a queue entry or a plan file it writes the run's text over the
+trunk's and commits that, so the engine's own merge passes, then writes the owner's choice on top
+if it was not the run's; a conflict in any other file is the owner's merge to make
+(`/silkie:run` § 1).
 
 Two items under one id that git merged without a conflict (the A54 collision of 2026-10-29) are
 caught after the merge instead: the pick fails with "two items share an id … renumber one on

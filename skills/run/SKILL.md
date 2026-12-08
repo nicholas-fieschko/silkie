@@ -44,20 +44,28 @@ if none), and one `trailer:` line for each attribution line in this session's sy
 The quoted heredoc passes them as they are, so no quote or `$` in them reaches the shell:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" preflight --repo . --stdin <<'SILKIE_INPUT'
+node "${CLAUDE_PLUGIN_ROOT}/engine/launch.mjs" preflight --repo . --commit-plans --stdin <<'SILKIE_INPUT'
 args: <the arguments>
 trailer: <an attribution line>
 SILKIE_INPUT
 ```
 
+`--commit-plans` is for a turn the owner's own `/silk` or `/silkie:run` began: their command
+is the say-so to commit what is uncommitted under the plan folder. In a turn a notice began
+(§ 0's second case), leave it out.
+
 It reads `.claude/silkie.config.mjs` (trunk, lanes, owner, `alsoMerge`, the deploy section),
 then, in this order: refuses unless the checkout is on the trunk; refuses while a run is live
 (its `RUN` marker under the worktree root stands and its transcript folder is being written);
-removes a `STOP` no live run owns; stops on uncommitted edits under the plan folder (below); fetches the
-trunk's upstream remote, if there is one; fast-forwards the trunk to `auto/integration` (the
-last run's work); merges in what the upstream holds that the trunk lacks; then each ref the
-config's `alsoMerge` names; and only then counts the `ready` items per lane. It never stashes,
-resets or resolves anything to make a merge go, and aborts only a merge actually in progress.
+removes a `STOP` no live run owns; commits uncommitted edits under the plan folder, by path
+(below); fetches the trunk's upstream remote, if there is one; fast-forwards the trunk to
+`auto/integration` (the last run's work), first merging the trunk into `auto/integration`,
+in the integration worktree, when the trunk has commits of its own (that plan commit, or a
+session's after its run ended); merges in what the upstream holds that the trunk lacks; then
+each ref the config's `alsoMerge` names; and only then counts the `ready` items per lane. It
+never stashes or resets anything. It resolves only what every pick resolves (the queue item by
+item, each side's changes taken; in a plan file of prose that no test reads, lines both sides
+added at one place, both kept, the run's first), and aborts a merge it can't complete.
 
 It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more is done:
 
@@ -78,16 +86,46 @@ It prints one JSON object. On `"ok": false`, `stop` says why, and nothing more i
   **`pre-merge-check`**, **`plan-commit-failed`**, **`config`**, **`no-queue`**,
   **`not-a-repo`**: report the `problem` in git's words and the files it names, and what
   `moved` lists, which is then ahead of its upstream and unpushed. Do not launch. A merge that didn't complete is the owner's to make;
-  don't try it another way.
-- **`uncommitted-plans`**: the run refuses to start over uncommitted edits under the plan folder,
-  since only commits on the trunk reach it, and git would not move the trunk over them. Ask the
-  owner (AskUserQuestion) whether to commit `files` on the trunk now, recommending it. On yes,
-  run the same preflight again, with the same heredoc (the same `args:` and `trailer:` lines),
-  plus `--commit-plans`; it commits by pathspec, so a file staged elsewhere stays out, and does
-  so before the trunk moves. On no, do not launch.
+  don't try it another way. `trunk-diverged` now means the trunk and `auto/integration` have
+  each moved and the preflight could not merge them itself; its `problem` says why (an
+  integration worktree holding uncommitted work or on another branch, another session
+  merging at that moment, a fast-forward git refused).
+- **`merge-failed`** whose `conflict` names `files`: the trunk and the run each changed the
+  same lines, and every preflight and catch-up stops on it until the two agree. Neither
+  branch has taken the other; the trunk holds at most the plan commit `moved` names. (The
+  bullet above is a `merge-failed` with no `conflict`: the trunk's upstream, an `alsoMerge`
+  ref.) Show each entry of its `queue` (`where`, then what `run` and `trunk` each say) and its
+  `files`, and ask the owner which stands (AskUserQuestion, an entry a question). For a file
+  under the plan folder other than the queue, read the two sides first
+  (`git diff <trunk>...auto/integration -- <file>`, and the same with the two swapped) and
+  ask what the merged text should be. Then:
+  1. write the run's text over the trunk's at that place and commit it under the plan folder
+     (the same on both sides, it merges);
+  2. run the preflight again;
+  3. once its `moved` names the merge or the fast-forward, whatever it then answers
+     (`nothing-ready` too), write what the owner chose, if that was not the run's text, as a
+     commit of its own;
+  4. if that preflight answered `ok: true`, launch it as § 2 says: the owner's answers here
+     were not typed messages (§ 0).
 
-`notes` hold what it skipped and why (no remote, so nothing fetched; a ref that doesn't exist);
-pass them on in the closing lines.
+  An entry with no `run` and `trunk` text (two items sharing an id), a conflict in any other
+  file, or an owner who would rather merge by hand, ends it here: that merge is theirs. With
+  no `files`, git refused the merge for the reason `problem` gives; and a `problem` saying
+  the engine could not complete the merge is no conflict either (a commit hook, git itself):
+  report it as it reads.
+
+- **`queue-problems`**: the uncommitted edits leave the queue with `problems` it didn't have
+  (two items sharing an id, a status not understood), so nothing was committed and nothing
+  moved: an edit half made, here or by another session in this checkout. Say each in a line
+  and do not launch; the owner types the command again once the queue reads clean.
+- **`uncommitted-plans`**: only without `--commit-plans`, so in a turn a notice began. The run
+  refuses to start over uncommitted edits under the plan folder, since only commits on the
+  trunk reach it, and git would not move the trunk over them. Do not launch, and don't run the
+  preflight again with the flag: say that `files` are uncommitted and that the owner's own
+  `/silkie:run` commits them (by pathspec, so a file staged elsewhere stays out) and launches.
+
+`notes` hold what it skipped and why (no remote, so nothing fetched; a ref that doesn't exist)
+and what the trunk took that no verify has run on; pass them on in the closing lines.
 
 ## 2. Launch
 
@@ -132,8 +170,9 @@ Do not poll the run; its completion notice arrives on its own.
 ## 3. Tell the owner
 
 After the call returns, two or three lines: how many items were ready per lane (`ready`), what
-was passed (`passed`: item limit, lanes, planners, merge at wrap-up, deploys), whether the preflight moved
-the trunk (`moved`; the owner pushes it, if it has a remote), and that `/silkie:stop` winds the
+was passed (`passed`: item limit, lanes, planners, merge at wrap-up, deploys), what the preflight did to
+the trunk (`moved`: the plan files it committed, a merge of the trunk into `auto/integration` and how
+it went, the fast-forward; the owner pushes it, if it has a remote), and that `/silkie:stop` winds the
 run down cleanly. With `resumedDeadRun` in the JSON, one more line: this run resumes its `items`,
 left in progress by run `runId` (or "an earlier run"), and `why` (the `resumed-dead-run` note
 has the sentence). Then one line naming the `notPlanned` items, the `needs-plan` items this run's

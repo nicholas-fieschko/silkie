@@ -12,13 +12,14 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -228,11 +229,14 @@ const parseDepends = (value) =>
     .replace(/\([^)]*\)/g, '')
     .match(new RegExp(`\\b(?:${ID_ALT})\\d+(?:[a-z]\\d*)?\\b`, 'g')) || [];
 
+// The files a landing's plan check watches for the owner's edits (plan-changes). A PROGRESS.md
+// is not one: it holds notes and readiness records that any item of the feature appends to, so
+// another item's record there parked an item whose Plan field named the file (S18, 2026-11-24).
 const parsePlanFiles = (value) => [
   ...new Set(
-    ((value || '').match(/\b(?:features|references)\/[\w./-]+\.md\b/g) || []).map(
-      (p) => PLAN_DIR_REL + p,
-    ),
+    ((value || '').match(/\b(?:features|references)\/[\w./-]+\.md\b/g) || [])
+      .filter((p) => !/(?:^|\/)PROGRESS\.md$/.test(p))
+      .map((p) => PLAN_DIR_REL + p),
   ),
 ];
 
@@ -1062,58 +1066,219 @@ function legacyCutoff(repo) {
   return times.length ? Number(times[times.length - 1]) : Infinity;
 }
 
+// A plan file that conflicts only because both sides added lines at one place (two decisions
+// appended to the same list) merges by keeping both in full, the run's lines first: what the
+// owner did by hand each time (2026-12-07). Each side's lines are kept whole, a blank line both
+// began with included: `git merge-file --union` drops the second one, and a heading then
+// follows text with no line between, which a project's format check refuses.
+//
+// It declines (no bytes) wherever keeping both could lose the owner's meaning, and the conflict
+// then stops for them as it always did:
+// - a conflict holds a line of the base, which one side changed or deleted: keeping both would
+//   double an amended entry;
+// - the trunk's lines don't start a block of their own (a heading, an unindented list item, a
+//   table row, or a blank line with no indented line after it): put after the run's, a
+//   continuation line ("  Answer: …") would sit under the run's entry, not the one it was
+//   written under;
+// - the two sides added a line that reads the same: an entry copied across and changed on one
+//   side would come out twice;
+// - a side's lines in the conflict hold a line the base holds too: git's diff took that line
+//   away in a hunk of its own and gave it back here, so the other side's lines, written after
+//   it, would come out before it.
+// The texts are bytes read one character a byte, so a byte that is not UTF-8 goes back as it
+// came. The diff is histogram, which `git merge` uses: with merge-file's own default the two
+// could disagree on whether a file conflicts at all.
+const OPENS_A_BLOCK = /^(?:#{1,6}\s|(?:[-*+]|\d+[.)])\s|\|)/;
+const startsABlock = (lines) => {
+  if (lines[0].trim()) return OPENS_A_BLOCK.test(lines[0]);
+  const next = lines.find((l) => l.trim());
+  return next === undefined || !/^\s/.test(next);
+};
+function keepBothAdded(base, ours, theirs) {
+  const dir = mkdtempSync(join(tmpdir(), 'silkie-merge-'));
+  try {
+    const file = (name, bytes) => {
+      writeFileSync(join(dir, name), bytes);
+      return join(dir, name);
+    };
+    const paths = [file('run', ours), file('base', base), file('trunk', theirs)];
+    // Markers longer than any run of marker characters that starts a line of the three texts,
+    // so no line of the file itself can read as one (a Markdown heading's `=======`).
+    const longest = Math.max(
+      0,
+      ...[base, ours, theirs].flatMap((bytes) =>
+        bytes
+          .toString('latin1')
+          .split('\n')
+          .map((l) => /^(?:<+|\|+|=+|>+)/.exec(l)?.[0].length ?? 0),
+      ),
+    );
+    const size = Math.max(7, longest + 1);
+    const r = spawnSync(
+      'git',
+      [
+        'merge-file',
+        '-p',
+        '--diff3',
+        '--diff-algorithm=histogram',
+        `--marker-size=${size}`,
+        ...paths,
+      ],
+      { encoding: 'latin1', maxBuffer: 64 * 1024 * 1024, ...gitEnv() },
+    );
+    if (r.error) throw r.error;
+    // git's exit status is the number of conflicts; 128 and up is git failing (a binary file).
+    if (r.status === null || r.status > 127) {
+      throw new Error(`git merge-file failed: ${String(r.stderr || '').trim()}`);
+    }
+    const done = (text) => ({
+      conflicts: r.status,
+      bytes: text === null ? null : Buffer.from(text, 'latin1'),
+    });
+    if (r.status === 0) return done(r.stdout);
+    const mark = (c) => c.repeat(size);
+    const bare = (l) => l.replace(/\r$/, '');
+    const inBase = new Set(
+      base
+        .toString('latin1')
+        .split('\n')
+        .map(bare)
+        .filter((l) => l.trim()),
+    );
+    const kept = [];
+    let run = [];
+    let trunk = [];
+    let part = 'both'; // outside a conflict; inside one: 'run', 'base', then 'trunk'
+    for (const raw of r.stdout.split('\n')) {
+      const line = raw.replace(/\r$/, '');
+      if (part === 'both' && line.startsWith(`${mark('<')} `)) part = 'run';
+      else if (part === 'run' && line.startsWith(mark('|'))) part = 'base';
+      else if (part === 'base' && line === mark('=')) part = 'trunk';
+      else if (part === 'trunk' && line.startsWith(`${mark('>')} `)) {
+        const said = new Set(run.map(bare).filter((l) => l.trim()));
+        if (!trunk.length || !startsABlock(trunk.map(bare))) return done(null);
+        if (trunk.some((l) => said.has(bare(l)))) return done(null);
+        if ([...run, ...trunk].some((l) => inBase.has(bare(l)))) return done(null);
+        kept.push(...run, ...trunk);
+        run = [];
+        trunk = [];
+        part = 'both';
+      } else if (part === 'base') return done(null);
+      else if (part === 'run') run.push(raw);
+      else if (part === 'trunk') trunk.push(raw);
+      else kept.push(raw);
+    }
+    // A conflict that never closed is one this did not read right.
+    return done(part === 'both' ? kept.join('\n') : null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The same for three texts: the merged text, or `null` where it declines.
+export function mergeBothAdded(base, ours, theirs) {
+  const { bytes } = keepBothAdded(...[base, ours, theirs].map((t) => Buffer.from(t)));
+  return bytes && bytes.toString('utf8');
+}
+
+// Which conflicted files that may be done to: prose under the plan folder that no test opens.
+// A data file there (a `.json` verify reads, anything under a folder verify can see) is merged
+// by nobody but the owner: two lines kept can be two values for one key.
+const keepsBothAdded = (file) =>
+  file.startsWith(PLAN_DIR_REL) && file.endsWith('.md') && !affectsVerify([file]).length;
+
 // Every status write merges the trunk first, as a pick does, so the run's edit lands on top of a
-// newer one of Nick's (his answer under Waiting on Nick, a rescope's last line). A conflict
-// confined to QUEUE.md is merged item by item; anything that leaves is Nick's to settle, and the
-// merge is aborted so auto/integration stays as it was.
-function mergeTrunk(repo, trailers = []) {
+// newer one of the owner's (an answer under "Waiting on", a rescope's last line). What git
+// conflicts on is merged here where nothing is lost by it: QUEUE.md item by item, and another
+// plan file where both sides only added lines (keepBothAdded). Anything else is the owner's to
+// settle, and the merge is aborted so auto/integration stays as it was. The preflight and
+// catch-up merge a trunk that moved after its run ended the same way (launch.mjs).
+export function mergeTrunk(repo, trailers = []) {
   const merge = tryGit(repo, ['merge', '--no-edit', TRUNK]);
   if (merge.ok) return { ok: true, resolved: [] };
   const files = lines(tryGit(repo, ['diff', '--name-only', '--diff-filter=U']).out);
   let queue = [];
+  let failed = '';
   // Anything that throws in here still aborts the merge below: a merge left in progress would
   // fail every later status write on a dirty tree.
   try {
-    if (files.length === 1 && files[0] === QUEUE_REL) {
-      // Untrimmed, unlike git(): the merge keeps the file's own ending.
-      const stage = (n) => {
-        try {
-          return execFileSync('git', ['-C', repo, 'show', `:${n}:${QUEUE_REL}`], {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-            maxBuffer: 64 * 1024 * 1024,
-            ...gitEnv(),
-          });
-        } catch {
-          return null;
+    // Untrimmed, unlike git(): the merge keeps the file's own ending. As bytes for a file
+    // whose text this does not parse, so none of them is rewritten.
+    const stage = (n, file, encoding) => {
+      try {
+        return execFileSync('git', ['-C', repo, 'show', `:${n}:${file}`], {
+          encoding,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          maxBuffer: 64 * 1024 * 1024,
+          ...gitEnv(),
+        });
+      } catch {
+        return null;
+      }
+    };
+    const stages = (file, encoding) => {
+      const three = [1, 2, 3].map((n) => stage(n, file, encoding));
+      return three.some((x) => x === null) ? null : three;
+    };
+    const merged = new Map();
+    const body = [];
+    const resolved = [];
+    // A merge that failed with no file in conflict is not one to commit.
+    let left = files.length ? 0 : 1;
+    for (const file of files) {
+      if (file === QUEUE_REL) {
+        const three = stages(file, 'utf8');
+        const m = three && mergeQueueText(...three);
+        if (!m || m.conflicts.length) {
+          if (m) queue = m.conflicts;
+          left++;
+          continue;
         }
-      };
-      const stages = [1, 2, 3].map(stage);
-      if (stages.every((x) => x !== null)) {
-        const m = mergeQueueText(...stages);
-        if (!m.conflicts.length) {
-          writeQueueFile(repo, m.text);
-          git(repo, ['add', QUEUE_REL]);
-          const how = m.resolved.length ? `; ${m.resolved.join('; ')}` : '';
-          git(repo, [
-            'commit',
-            '-m',
-            `Merge ${TRUNK} into ${INTEGRATION_BRANCH}`,
-            '-m',
-            `${QUEUE_REL} merged item by item, each side's changes taken${how}.`,
-            '-m',
-            [...trailers, RUNNER_TRAILER].join('\n'),
-          ]);
-          return { ok: true, resolved: [`${QUEUE_REL} merged item by item${how}`] };
+        const how = m.resolved.length ? `; ${m.resolved.join('; ')}` : '';
+        merged.set(file, m.text);
+        body.push(`${QUEUE_REL} merged item by item, each side's changes taken${how}.`);
+        resolved.push(`${QUEUE_REL} merged item by item${how}`);
+      } else if (keepsBothAdded(file)) {
+        const three = stages(file, 'buffer');
+        const m = three && keepBothAdded(...three);
+        // No conflict found where git found one is not this function's to call either.
+        if (!m || !m.conflicts || !m.bytes) {
+          left++;
+          continue;
         }
-        queue = m.conflicts;
+        merged.set(file, m.bytes);
+        body.push(
+          `${file}: both sides added lines at the same place; both kept, the run's first.`,
+        );
+        resolved.push(`${file} merged keeping the lines both sides added`);
+      } else {
+        left++;
       }
     }
+    if (!left) {
+      for (const [file, content] of merged) {
+        writeFileSync(`${repo}/${file}`, content);
+        git(repo, ['add', '--', file]);
+      }
+      git(repo, [
+        'commit',
+        '-m',
+        `Merge ${TRUNK} into ${INTEGRATION_BRANCH}`,
+        '-m',
+        body.join('\n'),
+        '-m',
+        [...trailers, RUNNER_TRAILER].join('\n'),
+      ]);
+      return { ok: true, resolved };
+    }
   } catch (e) {
+    // Not a conflict: the merge was resolved, or would have been, and something else stopped
+    // it (a commit hook, git itself).
+    failed = String(e.message || e).trim();
     queue = [
       {
-        where: QUEUE_REL,
-        why: `the item-by-item merge failed: ${String(e.message || e)}`,
+        where: files.join(', ') || QUEUE_REL,
+        why: `the engine could not complete the merge: ${failed}`,
       },
     ];
   }
@@ -1122,6 +1287,7 @@ function mergeTrunk(repo, trailers = []) {
     ok: false,
     problem: `${TRUNK} does not merge into auto/integration: ${files.join(', ') || merge.err.split('\n')[0]}`,
     conflict: { files, queue },
+    ...(failed ? { failed } : {}),
   };
 }
 
@@ -2107,15 +2273,23 @@ function cmdRunStart(o) {
   }
   const waiting =
     launchFile && existsSync(launchFile) ? readFileSync(launchFile, 'utf8').trim() : '';
-  if (!token || !launchFile || waiting !== token) {
-    throw Object.assign(
+  const stale = () =>
+    Object.assign(
       new Error(
         `stale-launch: ${token ? 'this launch was already used, or a later preflight replaced it' : 'the script was launched without a preflight'}; the preflight (/silkie:run) prepares each launch`,
       ),
       { staleLaunch: true },
     );
+  if (!token || !launchFile || waiting !== token) throw stale();
+  // Taken in one step, so of two starts at once one goes on and the other is told it is
+  // stale; and kept, under another name, until the marker stands, so a catch-up finds a launch
+  // prepared or a run going, never neither (launch.mjs).
+  const taken = `${launchFile}${LAUNCH_TAKEN}`;
+  try {
+    renameSync(launchFile, taken);
+  } catch {
+    throw stale();
   }
-  rmSync(launchFile);
   const marked = Date.parse(found.markedAt);
   const mine = marked && Date.now() - marked < MARK_IS_THIS_LAUNCH_MS;
   // The run's own name for itself, which only this answer gives out: two launches of one
@@ -2129,8 +2303,21 @@ function cmdRunStart(o) {
     // Whether wrap-up may fast-forward the trunk, which plan's catch-up mid-run follows.
     merge: Boolean(o.merge),
   });
+  // And past the marker, for the session that plans after the run: however a no-merge run
+  // ends (wrap-up, a run-end with no wrap-up, a marker deleted by hand), catch-up leaves the
+  // trunk where it is until the owner's next launch has moved it (launch.mjs).
+  const held = join(dirname(file), NO_MERGE_FILE);
+  if (o.merge) rmSync(held, { force: true });
+  else writeFileSync(held, '');
+  rmSync(taken, { force: true });
   return { ok: true, probe: RUN_PROBE, file, run: runNonce };
 }
+
+// Beside RUN while the last run launched there was told no-merge (cmdRunStart).
+export const NO_MERGE_FILE = 'NO-MERGE';
+// What run-start renames the launch token to while it writes the marker.
+export const LAUNCH_TAKEN = '.taken';
+
 // For a run that ends before wrap-up (Setup failed, plan edits uncommitted): `finish` never runs.
 // A run removes only its own marker, known by the name run-start gave that run alone
 // (--run-nonce). A marker with no launch's token is only a session's `mark`, made for a launch
@@ -2149,6 +2336,9 @@ function removeOwnMarker(file, { nonce, token } = {}) {
         : // A run whose name was lost on the way back (the relay dropped it) still has its token.
           Boolean(token) && marker.launch === token;
   if (!mine) return { removed: false, kept: "another run's marker" };
+  // Said again as it goes: a preflight over this run while it only read as dead (asleep with
+  // the machine) took the trunk and, with it, what run-start left to say so.
+  if (marker.merge === false) writeFileSync(join(dirname(file), NO_MERGE_FILE), '');
   rmSync(file);
   return { removed: true };
 }
@@ -2212,7 +2402,11 @@ function cmdFinish(o, trailers) {
         mergedTrunk = true;
       } else {
         ffPossible = false;
-        ffProblem = `${TRUNK}'s plan edits conflict with auto/integration: ${merge.conflict.files.join(', ')}`;
+        // A conflict; or no conflict at all, and something else stopped the merge.
+        ffProblem =
+          merge.conflict.files.length && !merge.failed
+            ? `${TRUNK}'s plan edits conflict with auto/integration: ${merge.conflict.files.join(', ')}`
+            : `${merge.problem}${merge.failed ? ` (the engine could not complete the merge: ${merge.failed})` : ''}`;
         trunkConflict = merge.conflict;
       }
     }

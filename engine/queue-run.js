@@ -3092,6 +3092,14 @@ const mergeSteps = !finish
           ...(finish.mergeProblem
             ? [`mergeToTrunk did not merge: ${finish.mergeProblem}`]
             : []),
+          // The step above is how to do it by hand, which no one has to, unless the next
+          // preflight would stop where this wrap-up did: on a conflict, or a guard of the config's.
+          ...(finish.trunkConflict ||
+          /^(?:redactPaths|preMergeCheck)\b/.test(finish.mergeProblem || '')
+            ? []
+            : [
+                `or leave it: the next launch's preflight (/silk, /silkie:run) brings ${TRUNK} up by itself, merging the two first where each has moved`,
+              ]),
           ...finish.postMerge,
         ];
 
@@ -3154,6 +3162,13 @@ if (conflict) {
   );
 }
 
+// The launching session reads this in the run's completion notice, which is cut at about 8 KB.
+// In 17 of 38 runs the outcomes, listed second, pushed `merged`, `mergeSteps` and
+// `trunkConflict` out of it (measured 2026-12-08). So what a session acts on comes first, with
+// the outcomes counted by result, and the long list last, where a cut costs only its tail.
+const outcomeCounts = {};
+for (const o of outcomes) outcomeCounts[o.result] = (outcomeCounts[o.result] || 0) + 1;
+
 return {
   stoppedBecause,
   ...(markerLeft ? { markerLeft: RUN_FILE } : {}),
@@ -3161,7 +3176,11 @@ return {
   // pick): either way the owner asked for no more, and /silk starts no run after this one.
   stopRequested:
     /^stop requested/.test(stoppedBecause) || Boolean(finish && finish.stopRemoved),
-  outcomes,
+  merged: finish ? finish.merged : false,
+  mergeSteps,
+  // The launching session asks the owner about each entry, settles it on the trunk, and relaunches.
+  trunkConflict: conflict,
+  outcomeCounts,
   queueCounts: finish ? finish.counts : null,
   slots: SLOTS.map((s) => s.id),
   uncommittedPlanFiles: [...uncommittedSeen],
@@ -3169,13 +3188,10 @@ return {
   dirtySlots: Object.fromEntries(dirtySlots),
   review: `git log --oneline ${TRUNK}..auto/integration (in ${PROJECT})`,
   forOwnerRemoved: wrapUp ? wrapUp.removed : null,
-  merged: finish ? finish.merged : false,
-  mergeSteps,
   runnerChanged: finish ? finish.runnerChanged : null,
   staleWip: finish ? finish.staleWip : null,
   deletedWip: finish ? finish.deletedWip : null,
   mergedTrunk,
   planSlotProblems: [...planSlotProblems],
-  // The launching session asks the owner about each entry, settles it on the trunk, and relaunches.
-  trunkConflict: conflict,
+  outcomes,
 };

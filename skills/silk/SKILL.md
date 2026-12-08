@@ -41,17 +41,21 @@ Run run § 1's preflight with the arguments above, then:
   isn't connected to Remote Control (`ListAgents` says "Remote Control is off" when it isn't),
   end the start note with the line to paste, `/rc silk q <MM/DD>` with today's date.
 - **`nothing-ready`** or **`run-in-progress`**: launch nothing, say so in one line (the
-  `counts`, or the live run and its items in progress), and go on to § 2. Don't ask about
+  `counts`, or the live run and its items in progress), with what `moved` lists (a plan
+  commit, a merge), and go on to § 2. Don't ask about
   `--force` here: a run that is going is what plan watches; if the owner says it died, run's
   `run-in-progress` handling applies. A run that ended or died needs none of this: the preflight
   resumes its items by itself (`resumedDeadRun`).
-- **`uncommitted-plans`**: as run says (ask, and on yes run the preflight again with
-  `--commit-plans`). On no, go on to § 2 without launching.
+- **`queue-problems`**: as run says (nothing was committed; say each problem), launch nothing,
+  and go on to § 2, where the edit can be finished.
 - **`arguments`**, **`fetch-failed`**, **`pre-merge-check`**: report as run says, launch nothing,
-  and go on to § 2; the trunk is where it was.
-- **Any other stop** (`not-on-trunk`, `trunk-diverged`, `merge-failed`, `plan-commit-failed`,
-  `config`, `no-queue`, `not-a-repo`): report as run says and stop here. Planning commits on the
-  trunk, which is not in a state to take them.
+  and go on to § 2; `moved` says what the preflight had done by then (the plan commit, a merge
+  into `auto/integration`).
+- **`merge-failed`**: settle it with the owner as run says, then run the preflight again. If
+  the merge is theirs to make by hand, stop here.
+- **Any other stop** (`not-on-trunk`, `trunk-diverged`, `plan-commit-failed`, `config`,
+  `no-queue`, `not-a-repo`): report as run says and stop here. Planning commits on the trunk,
+  which is not in a state to take them.
 
 ## 2. Plan beside it
 
@@ -103,8 +107,9 @@ launch the next run only if all of this holds; otherwise write `auto-launch: off
   since the `/silk`, the notice or the progress job that began it;
 - the result has no `error`, `stopRequested` is false, there is no `trunkConflict`, and
   `stoppedBecause` is `no unblocked work left`;
-- its `outcomes` hold an item that ended `done`, `done-partial` or `planned` (a run that moved
-  nothing would move nothing again).
+- its `outcomeCounts` name an item that ended `done`, `done-partial` or `planned` (a run that
+  moved nothing would move nothing again). The notice shows only the start of a long result:
+  everything named here comes before `outcomes`, which is last and may be cut short.
 
 Only that notice. The watch's `run-ended` line alone launches nothing, for this session's run as for any other: wait for the notice, and say nothing about ready items until it has come. A notice with another task id (an older run of
 this session ending late) is relayed as run's wrap-up says and changes nothing here: not the
@@ -112,7 +117,8 @@ file, not the newer run's watch or progress job.
 
 A notice with `error` `args-with-launch-copy`, `args-as-string` or `stale-launch` is this session's own slip at a launch, and is judged first, with the switch as it stood before the notice. If the launch that slipped was the typed `/silk`'s own, or the switch was on, and nothing has been typed since, follow run § 2's remedy once, as a launch like any other (`mark`, the new `task:`); if not, launch nothing, write `auto-launch: off`, and say the line below. A result with `markerLeft` names a marker file that is still there: tell the owner in the run's own words (delete it if no other run is going), and that it holds the next launch meanwhile.
 
-**The launch.** Run run § 1's preflight with the file's arguments, then:
+**The launch.** Run run § 1's preflight with the file's arguments and without
+`--commit-plans` (a notice began this turn), then:
 
 - **`ok: true`**: stop the watch of the run that ended (its Monitor task), then run § 2 and
   § 3 as § 1 here does (the `Workflow` call with the `scriptPath` alone, `mark`, the start
@@ -128,5 +134,5 @@ ended, a notice the switch was off for, a found run's `run-ended`, a `run-died`,
 close), start nothing and say, in place of plan § 6's line: "N items are ready: type `/silk
 <the file's arguments>` to start a run" (after `run-died`: "…to resume what that run left").
 Say it when the first item becomes ready, and once more at the close with the count as it
-then stands, not at every approval. With plan edits still uncommitted, add that the run's
-preflight will ask about committing them.
+then stands, not at every approval. With plan edits still uncommitted, add that their `/silk`
+commits them.

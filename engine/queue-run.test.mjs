@@ -97,6 +97,28 @@ describe('scheduling', () => {
     assert.equal(result.stoppedBecause, 'no unblocked work left');
   });
 
+  // The completion notice shows a session about the first 8 KB of this. With the outcomes
+  // listed second, a long run's notice ended before `merged`, `mergeSteps` and `trunkConflict`.
+  it('puts what the launching session acts on ahead of the outcomes, which it counts by result', async () => {
+    const world = makeWorld();
+    const { result } = await runWith(world, { maxItems: 2 });
+    const keys = Object.keys(result);
+    assert.equal(keys.at(-1), 'outcomes', keys.join(', '));
+    assert.deepEqual(keys.slice(0, 6), [
+      'stoppedBecause',
+      'stopRequested',
+      'merged',
+      'mergeSteps',
+      'trunkConflict',
+      'outcomeCounts',
+    ]);
+    assert.deepEqual(result.outcomeCounts, { done: 2 });
+    assert.equal(result.outcomes.length, 2);
+    // Every other field together stays far inside what the notice shows.
+    const { outcomes, ...rest } = result;
+    assert.ok(JSON.stringify(rest).length < 4000, JSON.stringify(rest).length);
+  });
+
   it('starts a dependent item in the same run as soon as its dependency lands', async () => {
     const world = makeWorld({ durations: { A01: 5, A02: 80 } });
     await runWith(world, { lanes: ['app'] });
@@ -1194,6 +1216,12 @@ describe('the plan slot', () => {
         .sort(),
       ['A04:planned', 'P01:planned'],
     );
+    // Counted by result, builds and plans apart: what /silk reads to see the run moved something.
+    const counted = {};
+    for (const o of result.outcomes) counted[o.result] = (counted[o.result] || 0) + 1;
+    assert.deepEqual(result.outcomeCounts, counted);
+    assert.equal(result.outcomeCounts.planned, 2);
+    assert.ok(result.outcomeCounts.done >= 1, JSON.stringify(result.outcomeCounts));
   });
 
   it('starts no build from an item already planned: Nick has not read it', async () => {
@@ -2244,6 +2272,26 @@ describe('the trunk', () => {
       mergeToTrunk: true,
     });
     assert.equal(merged.result.mergeSteps[0], 'dev fast-forwarded aaaaaaa..bbbbbbb');
+    // By hand is one way; the next launch does it unasked, and the steps say so.
+    const left =
+      /^or leave it: the next launch's preflight \(\/silk, \/silkie:run\) brings dev up by itself/;
+    assert.ok(
+      result.mergeSteps.some((step) => left.test(step)),
+      result.mergeSteps.join('\n'),
+    );
+    assert.ok(!merged.result.mergeSteps.some((step) => left.test(step)));
+    // Not where the next preflight would stop as this wrap-up did: a conflict, or a guard.
+    for (const finishExtra of [
+      { ffPossible: false, trunkConflict: { files: ['plan/QUEUE.md'], queue: [] } },
+      { mergeProblem: 'preMergeCheck "npm run leaks" failed (1): leak' },
+      { mergeProblem: 'redactPaths: what dev would take names the home folder' },
+    ]) {
+      const held = await runWith(makeWorld({ finishExtra }), ONE);
+      assert.ok(
+        !held.result.mergeSteps.some((step) => left.test(step)),
+        JSON.stringify(finishExtra),
+      );
+    }
 
     const diverged = await runWith(
       makeWorld({ finishExtra: { ffPossible: false, ffProblem: 'dev has commits' } }),
@@ -2566,6 +2614,10 @@ describe("a launch's own copy of the script", () => {
       const world = makeWorld(options);
       const { result, logs } = await launch(world, undefined);
       assert.equal(result.markerLeft, `${P2P_PROJECT.worktreeRoot}/RUN`);
+      // Ahead of the outcomes, where the notice's cut can't take it.
+      const keys = Object.keys(result);
+      assert.ok(keys.indexOf('markerLeft') < keys.indexOf('outcomes'), keys.join(', '));
+      assert.equal(keys.at(-1), 'outcomes');
       assert.ok(logs.some((l) => /marker .* is still there/.test(l)));
       // It may be another run's: the owner is not told to delete it outright.
       assert.ok(logs.some((l) => /If no other run is going, delete that file/.test(l)));

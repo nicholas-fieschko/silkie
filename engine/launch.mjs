@@ -5,6 +5,7 @@
 //   node launch.mjs mark --repo . --run <run id> --dir <transcript dir>
 //   node launch.mjs stop --repo .
 //   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
+//   node launch.mjs catch-up --repo . [--trailer '<line>']...
 //
 // `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
 // /start-queue did by hand, refusing first while a run is live (its RUN marker stands and its
@@ -12,10 +13,12 @@
 // ended or died are resumed without asking (`resumedDeadRun`); the owner overrides a refusal
 // with --force once they know the run ended. Then: commit uncommitted plan edits when asked
 // (before anything moves the trunk, since git won't fast-forward over them), fast-forward it to
-// auto/integration (a merge, after that commit), merge in what its upstream holds, then the
-// config's `alsoMerge` refs; then it counts the startable items. It never pushes, stashes, resets
-// or resolves anything; a merge that doesn't complete is aborted only when one is in progress,
-// and the launch stops with git's words. On success it writes this launch's own copy of the
+// auto/integration (first merging the trunk into auto/integration, in the integration worktree,
+// when each has commits the other lacks: `mergeIntoIntegration`), merge in what its upstream
+// holds, then the config's `alsoMerge` refs; then it counts the startable items. It never pushes,
+// stashes or resets anything, and resolves only what a pick resolves (queue-tool mergeTrunk: the
+// queue item by item, lines both sides added to a plan file); a merge that doesn't complete is
+// aborted, and the launch stops with what conflicted. On success it writes this launch's own copy of the
 // runner, with its arguments in it (`project`, the resolved config, and `commitTrailer`, the
 // attribution lines it was given), and prints that copy's path as the Workflow's `scriptPath`:
 // the session passes no `args`, so no model copies them. `--stdin` takes the arguments and those lines on stdin (`args: …`, `trailer: …`), so
@@ -49,10 +52,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { keepTrailers, loadConfig } from './config.mjs';
 import {
+  affectsVerify,
   configure,
   countStatuses,
+  LAUNCH_TAKEN,
   lintQueue,
   loadHooks,
+  mergeTrunk,
+  NO_MERGE_FILE,
   parseQueue,
   readRunMarker,
   run as runTool,
@@ -506,6 +513,99 @@ function queueSummary(project, args, notes, resuming = []) {
   };
 }
 
+// A trunk and an auto/integration that have each moved (plan commits made on the trunk while it
+// was behind: a session planning after its run ended, or the preflight's own plan commit) come
+// together on the run's side, as at every pick: the trunk is merged into auto/integration in the
+// integration worktree (queue-tool mergeTrunk), so the trunk still only ever fast-forwards.
+// Four hand merges in five days of use were this (2026-12-03 to 12-07), each one mergeTrunk
+// resolves by itself.
+//
+// Only with no run working in that worktree. Catch-up calls this with no marker at all; the
+// preflight also over a run that reads dead or that --force says has ended, which is the
+// judgment it launches a whole new run on, seconds later, in the same worktree.
+const MERGE_LOCK_STALE_MS = 2 * 60_000;
+function mergeIntoIntegration(project, trailers) {
+  const dir = join(project.worktreeRoot, 'integration');
+  const env = project.gitEnv;
+  const cant = (why) => ({
+    ok: false,
+    problem: `${project.trunk} and ${INTEGRATION_BRANCH} have each moved, and ${why}`,
+  });
+  // One session at a time: a second merge in the same worktree would abort the first's.
+  mkdirSync(project.worktreeRoot, { recursive: true });
+  const lock = join(project.worktreeRoot, 'MERGING');
+  try {
+    mkdirSync(lock);
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    let age = Infinity;
+    try {
+      age = clock.now() - statSync(lock).mtimeMs;
+    } catch {
+      // gone as it was looked at: taken below
+    }
+    if (age < MERGE_LOCK_STALE_MS) {
+      return cant('another session is merging them at this moment: try again');
+    }
+    // Left by a merge that was killed: nothing else removes it.
+    rmSync(lock, { recursive: true, force: true });
+    mkdirSync(lock);
+  }
+  try {
+    // A run's Setup makes this worktree; one that was removed is made again as Setup would.
+    if (!existsSync(dir)) {
+      git(project.root, ['worktree', 'prune'], env);
+      const added = git(
+        project.root,
+        ['worktree', 'add', '-q', dir, INTEGRATION_BRANCH],
+        env,
+      );
+      if (!added.ok) {
+        return cant(
+          `no integration worktree could be made at ${dir} to merge them in: ${added.err}`,
+        );
+      }
+    }
+    const on = git(dir, ['symbolic-ref', '--short', 'HEAD'], env);
+    if (!on.ok || on.out !== INTEGRATION_BRANCH) {
+      return cant(
+        `${dir} is on ${on.ok ? on.out : 'a detached HEAD'}, not ${INTEGRATION_BRANCH}`,
+      );
+    }
+    const dirty = git(dir, ['status', '--porcelain'], env)
+      .raw.split('\n')
+      .filter(Boolean)
+      .map((l) => l.slice(3));
+    if (dirty.length) {
+      return cant(
+        `the integration worktree has uncommitted changes (${dirty.slice(0, 5).join(', ')})`,
+      );
+    }
+    let merged;
+    try {
+      merged = mergeTrunk(dir, trailers);
+    } catch (e) {
+      return cant(`the merge failed: ${String(e.message || e).trim()}`);
+    }
+    if (merged.ok) return merged;
+    // Three ways not to merge, and each says its own: something stopped a merge the engine had
+    // resolved; files conflict in a way it does not resolve; or git refused with none in
+    // conflict, for the reason its own words (the problem) give.
+    const why = merged.failed
+      ? `the engine could not complete the merge (${merged.failed})`
+      : merged.conflict.files.length
+        ? "a conflict the engine does not resolve, which is the owner's to settle"
+        : '';
+    return {
+      ok: false,
+      problem: why ? `${merged.problem}: ${why}` : merged.problem,
+      conflict: merged.conflict,
+    };
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 export async function preflight(
   repo,
   {
@@ -544,6 +644,8 @@ export async function preflight(
   const clearLaunch = () => {
     if (dryRun) return;
     rmSync(launchFile(project), { force: true });
+    // One a run-start left when it died between taking the token and writing its marker.
+    rmSync(`${launchFile(project)}${LAUNCH_TAKEN}`, { force: true });
     try {
       rmSync(launchScriptPath(repo, project.gitEnv), { force: true });
     } catch {
@@ -645,15 +747,31 @@ export async function preflight(
     ? g(['rev-list', '--count', `${project.trunk}..${INTEGRATION_BRANCH}`]).out
     : '0';
   const ahead = Number(integrationAhead) || 0;
-  // The trunk could fast-forward to the run's work before this preflight committed anything.
-  const couldFastForward = ahead > 0 && isAncestor(project.trunk, INTEGRATION_BRANCH);
-  let committedPlans = false;
   if (planFiles.length) {
     if (!commitPlans) {
       return stop('uncommitted-plans', {
         ...queueSummary(project, args, notes, resuming),
         files: planFiles,
       });
+    }
+    // A typed launch commits these without asking, so not a queue the edits have broken: a
+    // problem its committed copy doesn't have (two items sharing an id, a status not
+    // understood) is an edit half made, here or by another session in this checkout.
+    // Asked of the queue file itself, not of the list above: git prints a folder not yet
+    // tracked as the folder, and quotes a path with a space in it.
+    {
+      const head = g(['show', `HEAD:${project.queue}`]);
+      const had = head.ok ? lintQueue(head.raw) : [];
+      const fresh = lintQueue(
+        readFileSync(join(project.root, project.queue), 'utf8'),
+      ).filter((p) => !had.includes(p));
+      if (fresh.length) {
+        return stop('queue-problems', {
+          files: planFiles,
+          problems: fresh,
+          problem: `the uncommitted edits to ${project.queue} leave it with problems it didn't have, so nothing was committed: ${fresh.join('; ')}`,
+        });
+      }
     }
     if (dryRun) notes.push(`would commit ${planFiles.length} plan files`);
     else {
@@ -671,7 +789,6 @@ export async function preflight(
           ])
         : add;
       if (!commit.ok) return stop('plan-commit-failed', { problem: commit.err });
-      committedPlans = true;
       moved.push(`committed ${planFiles.length} plan files on ${project.trunk}`);
     }
   }
@@ -705,9 +822,36 @@ export async function preflight(
   }
 
   // 4. The run's own work next, so auto/integration can still fast-forward onto the trunk: a
-  // merge commit on the trunk before it would leave the two diverged. After this preflight's own
-  // plan commit the trunk can't fast-forward, so it merges instead.
+  // merge commit on the trunk before it would leave the two diverged. Where the trunk has
+  // commits of its own (this preflight's plan commit, or a session's after its run ended), they
+  // are merged into auto/integration first, so what follows is still a fast-forward.
+  // This launch takes the last run's work, whatever that run was told about merging: once it
+  // has, what a no-merge run left to say so (NO-MERGE) goes. A stop before that keeps it.
+  const taken = () => {
+    if (!dryRun) rmSync(join(project.worktreeRoot, NO_MERGE_FILE), { force: true });
+  };
+  if (!ahead) taken();
   if (ahead) {
+    const count = (range) => Number(g(['rev-list', '--count', range]).out) || 0;
+    const trunkOnly = count(`${INTEGRATION_BRANCH}..${project.trunk}`);
+    if (trunkOnly || (dryRun && planFiles.length)) {
+      if (dryRun) {
+        notes.push(
+          `would merge ${project.trunk} into ${INTEGRATION_BRANCH}, which have each moved, before the fast-forward`,
+        );
+      } else {
+        const merged = mergeIntoIntegration(project, attribution);
+        if (!merged.ok) {
+          return stop(merged.conflict ? 'merge-failed' : 'trunk-diverged', {
+            problem: merged.problem,
+            ...(merged.conflict ? { conflict: merged.conflict } : {}),
+          });
+        }
+        moved.push(
+          `merged ${project.trunk} into ${INTEGRATION_BRANCH} (${trunkOnly} commits${merged.resolved.length ? `; ${merged.resolved.join('; ')}` : ''})`,
+        );
+      }
+    }
     // What the config asks of anything reaching the trunk (redactPaths, preMergeCheck).
     const guard = dryRun
       ? ''
@@ -718,27 +862,13 @@ export async function preflight(
     const unverified = unverifiedSince(repo, project.trunk, INTEGRATION_BRANCH).files;
     if (unverified.length) {
       notes.push(
-        `${project.trunk} ${dryRun ? 'would take' : 'took'} changes no verify has run on, merged at a pick (${unverified.slice(0, 5).join(', ')}): run verify before relying on it`,
+        `${project.trunk} ${dryRun ? 'would take' : 'took'} changes no verify has run on, merged into ${INTEGRATION_BRANCH} at a pick or by this preflight (${unverified.slice(0, 5).join(', ')}): run verify before relying on it`,
       );
     }
-    const merging = couldFastForward && (committedPlans || (dryRun && planFiles.length));
     if (dryRun) {
-      notes.push(
-        merging
-          ? `would merge ${INTEGRATION_BRANCH} into ${project.trunk} (${ahead} commits)`
-          : `would fast-forward ${project.trunk} by ${ahead} commits`,
-      );
-    } else if (merging) {
-      const merge = g(['merge', '--no-edit', INTEGRATION_BRANCH]);
-      if (!merge.ok) {
-        const inProgress = g(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).ok;
-        if (inProgress) g(['merge', '--abort']);
-        return stop('merge-failed', {
-          problem: `merging ${INTEGRATION_BRANCH} into ${project.trunk} after the plan commit did not complete${inProgress ? ' (aborted)' : ''}: ${merge.err}`,
-        });
-      }
-      moved.push(`merged ${INTEGRATION_BRANCH} into ${project.trunk} (${ahead} commits)`);
+      notes.push(`would fast-forward ${project.trunk} by ${ahead} commits`);
     } else {
+      const taking = count(`${project.trunk}..${INTEGRATION_BRANCH}`);
       const ff = g(['merge', '--ff-only', INTEGRATION_BRANCH]);
       if (!ff.ok) {
         return stop('trunk-diverged', {
@@ -746,8 +876,9 @@ export async function preflight(
         });
       }
       moved.push(
-        `fast-forwarded ${project.trunk} to ${INTEGRATION_BRANCH} (${ahead} commits)`,
+        `fast-forwarded ${project.trunk} to ${INTEGRATION_BRANCH} (${taking} commits)`,
       );
+      taken();
     }
   }
 
@@ -874,11 +1005,26 @@ export async function stopRun(repo) {
 // the run's own wrap-up would move it (finish): the run was launched with mergeToTrunk, no
 // verify-relevant change is unverified, and the config's guards pass. Otherwise it says why, and
 // the trunk waits for wrap-up or the next launch.
-export async function catchUp(repo) {
+//
+// With no run going and the trunk behind (wrap-up's fast-forward was refused over uncommitted
+// plan edits, or the session committed after the run ended), it does what that wrap-up would
+// have: merges the trunk's plan commits into auto/integration, then fast-forwards, under the
+// same three conditions. So the questions a run parked can be answered before the next launch.
+export async function catchUp(repo, { trailers = [] } = {}) {
   const project = await projectConfig(repo);
   const g = (argv) => git(repo, argv, project.gitEnv);
   const { trunk } = project;
-  const refuse = (stop, problem) => ({ ok: false, stop, problem, moved: [] });
+  const refuse = (stop, problem, more = {}) => ({
+    ok: false,
+    stop,
+    problem,
+    moved: [],
+    ...more,
+  });
+  const count = (range) => {
+    const n = g(['rev-list', '--count', range]);
+    return n.ok ? Number(n.out) || 0 : 0;
+  };
   const branch = g(['symbolic-ref', '--short', 'HEAD']);
   if (!branch.ok || branch.out !== trunk) {
     return refuse(
@@ -886,23 +1032,130 @@ export async function catchUp(repo) {
       `the checkout is on ${branch.ok ? branch.out : 'a detached HEAD'}, not ${trunk}`,
     );
   }
-  const run = runLiveness(project);
-  if (run.state === 'none' || run.state === 'dead') {
-    // Nothing moves the trunk now but the next launch's preflight; an edit to an item the last
-    // run changed conflicts there, so a trunk behind says so like any other refusal.
-    const behind = g(['rev-list', '--count', `${trunk}..${INTEGRATION_BRANCH}`]);
-    if (behind.ok && Number(behind.out) > 0) {
+  // The trunk moves to one commit, checked: nothing verify can see is unverified in it, and the
+  // config's guards pass, run in a worktree of their own at that commit (a live run goes on
+  // changing the branch and its worktree; a preMergeCheck may take minutes).
+  const moveTo = (sha, run, moved = []) => {
+    const ahead = count(`${trunk}..${sha}`);
+    const unverified = unverifiedSince(repo, trunk, sha).files;
+    if (unverified.length) {
       return refuse(
-        'no-run',
-        `${run.state === 'dead' ? `run ${run.runId || 'unknown'} reads as dead (${run.why})` : 'no run is going'}, and ${trunk} is ${behind.out} commits behind ${INTEGRATION_BRANCH}: the next launch's preflight brings it up`,
+        'unverified',
+        `${INTEGRATION_BRANCH} has changes no verify has run on (${unverified.slice(0, 5).join(', ')}): ${trunk} waits for the next landing`,
+        { moved },
       );
+    }
+    let checkDir;
+    if (project.preMergeCheck) {
+      // One a catch-up killed mid-check left (a Bash call timing out): nothing else removes it.
+      if (existsSync(project.worktreeRoot)) {
+        for (const f of readdirSync(project.worktreeRoot)) {
+          if (f.startsWith('catch-up-')) {
+            g(['worktree', 'remove', '--force', join(project.worktreeRoot, f)]);
+            rmSync(join(project.worktreeRoot, f), { recursive: true, force: true });
+          }
+        }
+        g(['worktree', 'prune']);
+      }
+      checkDir = join(project.worktreeRoot, `catch-up-${randomBytes(4).toString('hex')}`);
+      const added = g(['worktree', 'add', '-q', '--detach', checkDir, sha]);
+      if (!added.ok)
+        return refuse(
+          'pre-merge-check',
+          `no worktree to check ${sha.slice(0, 7)} in: ${added.err}`,
+          { moved },
+        );
+    }
+    let guard;
+    try {
+      guard = trunkGuards(repo, trunk, checkDir, sha);
+    } finally {
+      if (checkDir) g(['worktree', 'remove', '--force', checkDir]);
+    }
+    if (guard) return refuse('pre-merge-check', guard, { moved });
+    const ff = g(['merge', '--ff-only', sha]);
+    if (!ff.ok) {
+      return refuse('trunk-diverged', `${trunk} can't fast-forward: ${ff.err}`, {
+        moved,
+      });
     }
     return {
       ok: true,
-      moved: [],
+      moved: [
+        ...moved,
+        `fast-forwarded ${trunk} to ${INTEGRATION_BRANCH} at ${sha.slice(0, 7)} (${ahead} commits)`,
+      ],
       run,
-      why: `no run is going and ${trunk} is up to date`,
     };
+  };
+  const tip = () => g(['rev-parse', '-q', '--verify', `${INTEGRATION_BRANCH}^{commit}`]);
+
+  const run = runLiveness(project);
+  if (run.state === 'none' || run.state === 'dead') {
+    const behind = count(`${trunk}..${INTEGRATION_BRANCH}`);
+    if (!behind) {
+      return {
+        ok: true,
+        moved: [],
+        run,
+        why: `no run is going and ${trunk} is up to date`,
+      };
+    }
+    const lag = `${trunk} is ${behind} commits behind ${INTEGRATION_BRANCH}`;
+    // Dead is a judgment from silence: a run that only slept may still write that worktree.
+    if (run.state === 'dead') {
+      return refuse(
+        'no-run',
+        `run ${run.runId || 'unknown'} reads as dead (${run.why}), and ${lag}: the next launch's preflight brings it up`,
+      );
+    }
+    // A launch a preflight prepared: its run may be starting, with no marker yet (the token
+    // waiting, or just taken by a run-start that has not written its marker).
+    if (
+      existsSync(launchFile(project)) ||
+      existsSync(`${launchFile(project)}${LAUNCH_TAKEN}`)
+    ) {
+      return refuse(
+        'no-run',
+        `a launch is prepared and its run may be starting, and ${lag}: catch up again once it is going`,
+      );
+    }
+    if (existsSync(join(project.worktreeRoot, NO_MERGE_FILE))) {
+      return refuse(
+        'no-merge',
+        `the last run was launched with no-merge, and ${lag}: ${trunk} takes its work at the next launch, not now`,
+      );
+    }
+    const moved = [];
+    const trunkOnly = count(`${INTEGRATION_BRANCH}..${trunk}`);
+    if (trunkOnly) {
+      // Wrap-up merges the trunk's commits only when verify can't see them (finish).
+      const base = g(['merge-base', trunk, INTEGRATION_BRANCH]).out;
+      const seen = affectsVerify(
+        g(['diff', '--name-only', base, trunk, '--']).out.split('\n').filter(Boolean),
+      );
+      if (seen.length) {
+        return refuse(
+          'unverified',
+          `${trunk} has commits ${INTEGRATION_BRANCH} lacks that verify can see (${seen.slice(0, 5).join(', ')}), and ${lag}: the next launch's preflight merges them`,
+        );
+      }
+      const merged = mergeIntoIntegration(
+        project,
+        keepTrailers(trailers, project.commitTrailers),
+      );
+      if (!merged.ok) {
+        return refuse(
+          merged.conflict ? 'merge-failed' : 'trunk-diverged',
+          merged.problem,
+          merged.conflict ? { conflict: merged.conflict } : {},
+        );
+      }
+      moved.push(
+        `merged ${trunk} into ${INTEGRATION_BRANCH} (${trunkOnly} commits${merged.resolved.length ? `; ${merged.resolved.join('; ')}` : ''})`,
+      );
+    }
+    return moveTo(tip().out, run, moved);
   }
   const marker = readRunMarker(runFile(project)) || {};
   if (marker.merge !== true) {
@@ -915,62 +1168,19 @@ export async function catchUp(repo) {
   }
   // The run goes on committing while this checks (a preMergeCheck may take minutes): every
   // check is of this one commit, and the trunk moves to it, not to wherever the branch is by then.
-  const at = g(['rev-parse', '-q', '--verify', `${INTEGRATION_BRANCH}^{commit}`]);
+  const at = tip();
   if (!at.ok) return { ok: true, moved: [], run, why: `no ${INTEGRATION_BRANCH} yet` };
   const sha = at.out;
-  const ahead = Number(g(['rev-list', '--count', `${trunk}..${sha}`]).out) || 0;
-  if (!ahead) return { ok: true, moved: [], run, why: `${trunk} is up to date` };
+  if (!count(`${trunk}..${sha}`)) {
+    return { ok: true, moved: [], run, why: `${trunk} is up to date` };
+  }
   if (!g(['merge-base', '--is-ancestor', trunk, sha]).ok) {
     return refuse(
       'trunk-diverged',
       `${trunk} has commits ${INTEGRATION_BRANCH} lacks (this session's own, if it just committed): the run's next pick or status write merges them, then catch up again`,
     );
   }
-  const unverified = unverifiedSince(repo, trunk, sha).files;
-  if (unverified.length) {
-    return refuse(
-      'unverified',
-      `${INTEGRATION_BRANCH} has changes no verify has run on (${unverified.slice(0, 5).join(', ')}): ${trunk} waits for the next landing`,
-    );
-  }
-  // The guards check this commit, not the branch or the run's worktree, both of which the run
-  // goes on changing: preMergeCheck runs in a worktree of its own at the commit, removed after.
-  let checkDir;
-  if (project.preMergeCheck) {
-    // One a catch-up killed mid-check left (a Bash call timing out): nothing else removes it.
-    if (existsSync(project.worktreeRoot)) {
-      for (const f of readdirSync(project.worktreeRoot)) {
-        if (f.startsWith('catch-up-')) {
-          g(['worktree', 'remove', '--force', join(project.worktreeRoot, f)]);
-          rmSync(join(project.worktreeRoot, f), { recursive: true, force: true });
-        }
-      }
-      g(['worktree', 'prune']);
-    }
-    checkDir = join(project.worktreeRoot, `catch-up-${randomBytes(4).toString('hex')}`);
-    const added = g(['worktree', 'add', '-q', '--detach', checkDir, sha]);
-    if (!added.ok)
-      return refuse(
-        'pre-merge-check',
-        `no worktree to check ${sha.slice(0, 7)} in: ${added.err}`,
-      );
-  }
-  let guard;
-  try {
-    guard = trunkGuards(repo, trunk, checkDir, sha);
-  } finally {
-    if (checkDir) g(['worktree', 'remove', '--force', checkDir]);
-  }
-  if (guard) return refuse('pre-merge-check', guard);
-  const ff = g(['merge', '--ff-only', sha]);
-  if (!ff.ok) return refuse('trunk-diverged', `${trunk} can't fast-forward: ${ff.err}`);
-  return {
-    ok: true,
-    moved: [
-      `fast-forwarded ${trunk} to ${INTEGRATION_BRANCH} at ${sha.slice(0, 7)} (${ahead} commits)`,
-    ],
-    run,
-  };
+  return moveTo(sha, run);
 }
 
 // The skill's input on stdin, one per line, so no quoting can break it: `args: <the arguments>`
@@ -1050,7 +1260,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (command === 'preflight') result = await preflight(o.repo, o);
     else if (command === 'stop') result = await stopRun(o.repo);
     else if (command === 'mark') result = await mark(o.repo, o);
-    else if (command === 'catch-up') result = await catchUp(o.repo);
+    else if (command === 'catch-up') result = await catchUp(o.repo, o);
     else if (command === 'questions') {
       result = await questions(o.repo, o);
       if (result === null) process.exit(0);
