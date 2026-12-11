@@ -2444,9 +2444,6 @@ function cmdResumePoint(o) {
   const used = usedCheckpointFile(o.auto, o.id);
   const file = existsSync(live) ? live : existsSync(used) ? used : null;
   if (!file) return { ok: true, found: false };
-  // A retired checkpoint, read without --again: a resume from it began and ended before the next
-  // checkpoint. Its report still holds for the same start, never its step.
-  const resumedOnce = file === used && !o.again;
   let body;
   try {
     body = JSON.parse(readFileSync(file, 'utf8'));
@@ -2458,7 +2455,18 @@ function cmdResumePoint(o) {
       problem: `the checkpoint ${file} does not parse (${String(e.message || e).split('\n')[0]}); kept as ${used}`,
     };
   }
-  if (file === live) renameSync(live, used);
+  // Retiring it records the run that did (--run-nonce), so that run can read it again when a
+  // relay garbled the first answer. Any other run finds a resume from it that began and ended
+  // before its next checkpoint: its report still holds for the same start, never its step.
+  if (file === live) {
+    body = { ...body, retiredBy: o['run-nonce'] || null };
+    const partial = `${used}.partial`;
+    writeFileSync(partial, `${JSON.stringify(body, null, 2)}\n`);
+    renameSync(partial, used);
+    rmSync(live);
+  }
+  const resumedOnce =
+    file === used && (!o['run-nonce'] || body.retiredBy !== o['run-nonce']);
   const text = readQueueFile(o.repo);
   const stale = [];
   if (body.id !== o.id) stale.push(`it is ${body.id}'s`);

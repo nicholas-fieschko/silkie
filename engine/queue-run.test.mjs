@@ -590,6 +590,7 @@ describe('a fast stop', () => {
     assert.equal(queue.A01.statusText, 'in-progress (app)');
     assert.ok(!world.events.includes('implement:A01:r2'), world.events.join(' '));
     assert.equal(result.outcomes[0].at, 'implement');
+    assert.match(result.outcomes[0].checkpoint, /checkpoints\/A01\.json$/);
     assert.equal(world.checkpoints.A01.at, 'implement');
 
     const again = await nextRun(world, { implement: {} });
@@ -626,6 +627,7 @@ describe('a fast stop', () => {
       'review',
       { impl: { ...reported, decisionsMade: 'kept it' } },
     ],
+    ['a report that is a list', 'review', { impl: [] }],
     [
       'a fix round out of range',
       'fix',
@@ -725,6 +727,50 @@ describe('a fast stop', () => {
       world.calls.map((c) => c.label).filter((l) => l.startsWith('checkpoint:A01')),
       ['checkpoint:A01:review'],
       'once the drain is known, no more checkpoints are tried',
+    );
+  });
+
+  it('goes on when a pick wrongly relays a fast stop, and keeps picking', async () => {
+    const slip = { ok: true, stop: true, stopNow: true, assignments: [], assigned: 0 };
+    const world = makeWorld({
+      durations: { A01: 5, A02: 60 },
+      pickResults: [undefined, slip],
+    });
+    const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 2 } });
+    assert.ok(
+      world.calls.some((c) => c.label === 'checkpoint:A02:review'),
+      'it tried',
+    );
+    for (const id of ['A01', 'A02', 'A03', 'A04']) {
+      assert.equal(queue[id].status, 'done', `${id}: ${world.events.join(' ')}`);
+    }
+    assert.equal(result.stopRequested, false);
+  });
+
+  it('tells a continuation why an implement-round checkpoint is out of date', async () => {
+    const world = makeWorld();
+    inProgress(world);
+    world.checkpoints.A01 = {
+      at: 'implement',
+      current: false,
+      why: "the item's entry in QUEUE.md changed since",
+      record: { impl: reported },
+    };
+    await runWith(world, ONE_APP);
+    assert.match(
+      world.prompts['implement:A01'],
+      /between implement rounds\. It can't go on from there \(the item's entry in QUEUE\.md changed since\)/,
+    );
+  });
+
+  it('names no checkpoint file to read when no read reached the tool', async () => {
+    const world = makeWorld({ resumePoints: { A01: [null, null] } });
+    inProgress(world);
+    const { logs } = await runWith(world, ONE_APP);
+    assert.doesNotMatch(world.prompts['implement:A01'], /could not be read back here/);
+    assert.match(
+      logs.join('\n'),
+      /its checkpoint could not be read; continuing the implementer/,
     );
   });
 

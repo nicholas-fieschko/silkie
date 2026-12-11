@@ -647,7 +647,7 @@ normal path but these, all fixed:
   none, on writing and on reading.
 - _A stop-check relay that wrongly said `now`_ would have stopped every item and the run, in
   runs nobody stopped. The checkpoint tool now reads STOP itself and refuses unless it asks for
-  a fast stop; the runner takes the stop as real only once a checkpoint is written.
+  a fast stop; an item stops only once its checkpoint is written.
 - _The report could still be lost_: a record never relayed intact (the implementer is now told
   the retired file's path to read), a resumed run that died before its next checkpoint (a
   retired record still comes back as the earlier report of the same start), and rounds after
@@ -662,3 +662,18 @@ normal path but these, all fixed:
   plan); no check before an item's first implement round (a pick never starts one after a stop
   it has seen); retired checkpoints stay under `checkpoints/` (small, and they serve the case
   above); the preflight names a checkpoint's step even when it has gone out of date.
+
+**A third review, of those fixes** (one fresh agent, given the first findings and the fix diff),
+found these, fixed too:
+
+- _A second read of a retired checkpoint_ (`--again`, sent when a relay garbles the first) took
+  it for one just retired, so a run that met a resume begun and ended by another could resume
+  at its step twice. A checkpoint now records the run that retired it (`retiredBy`, the run's
+  nonce), and only that run reads it as current.
+- _A pick's relay slip, or a STOP removed after the run saw it_, still ended the run as "stop
+  requested" with items carrying on. A refused checkpoint with no STOP now clears the stop, and
+  picks start items again.
+- An out-of-date implement-round report now tells the continuation why, and to check the work
+  against the entry. When neither read reached the tool, no checkpoint file is named to read.
+- Not tested: the lock around `checkpoint` and `resume-point` (the harness runs no agent between
+  a pick's queue write and its commit); neither is ever called with the lock held.

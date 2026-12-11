@@ -267,6 +267,12 @@ export function createHarness({ project, queue, run = script }) {
           return { ok: true, file: `/auto/checkpoints/${spec.id}.json`, at: spec.at };
         }
         case 'resume-point': {
+          // The tool tells the run that retired a checkpoint from any later one by this.
+          assert.match(
+            prompt,
+            /--run-nonce '[^']+'/,
+            'resume-point is told which run reads',
+          );
           const scripted = world.resumePoints[id];
           if (scripted && scripted.length) return scripted.shift();
           const cp = world.checkpoints[id];

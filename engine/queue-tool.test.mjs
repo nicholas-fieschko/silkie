@@ -1131,7 +1131,13 @@ describe('fast stop', () => {
   const checkpoint = (r, spec, slot = 'app') =>
     tool(r, 'checkpoint', { auto: r.auto, slot, 'stop-file': stopFile(r) }, spec);
   const resumePoint = (r, flags = {}) =>
-    tool(r, 'resume-point', { auto: r.auto, slot: 'app', id: 'A02', ...flags });
+    tool(r, 'resume-point', {
+      auto: r.auto,
+      slot: 'app',
+      id: 'A02',
+      'run-nonce': 'run-1',
+      ...flags,
+    });
 
   it('stop-check tells a fast stop from a drain, and no stop from either', () => {
     const r = makeRepo();
@@ -1169,13 +1175,13 @@ describe('fast stop', () => {
     assert.deepEqual(point.record, record);
     assert.equal(point.recordHash, specHash(canonicalJson(record)));
     assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false, 'read once, retired');
-    // A relay that garbled the first answer reads the retired one again, as it was.
-    const again = resumePoint(r, { again: true });
+    // The run that retired it reads it again as it was, as when a relay garbled the first answer.
+    const again = resumePoint(r);
     assert.equal(again.current, true, again.why);
     assert.deepEqual(again.record, record);
-    // Read later without --again (the resume ended before its next checkpoint): its report
-    // still comes back, never its step.
-    const later = resumePoint(r);
+    // The next run (the resume ended before its next checkpoint): its report still comes back,
+    // never its step.
+    const later = resumePoint(r, { 'run-nonce': 'run-2' });
     assert.equal(later.found, true);
     assert.equal(later.current, false);
     assert.match(later.why, /resumed from it already/);
@@ -1194,7 +1200,10 @@ describe('fast stop', () => {
       'reset',
     );
     r.commit(r.integration, QUEUE_REL, text, 'queue: A02 in progress (app)');
-    assert.deepEqual(resumePoint(r), { ok: true, found: false });
+    assert.deepEqual(resumePoint(r, { 'run-nonce': 'run-2' }), {
+      ok: true,
+      found: false,
+    });
   });
 
   it('writes no checkpoint unless STOP asks for a fast stop, whatever the runner was told', () => {

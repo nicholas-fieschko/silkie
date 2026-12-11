@@ -1364,7 +1364,9 @@ async function stopAt(slot, item, at, record, n = 1) {
   if (written && written.noFastStop) {
     if (stopNow) {
       stopNow = false;
-      if (written.drain && stopReason === FAST_STOP) stopReason = DRAIN_STOP;
+      // A drain in its place, or no stop at all (a pick's relay slip, a STOP removed): with none,
+      // picks start items again.
+      if (stopReason === FAST_STOP) stopReason = written.drain ? DRAIN_STOP : null;
       log(
         written.drain
           ? 'Stop requested (drain) in place of the fast stop: items in flight not yet stopped finish'
@@ -1421,6 +1423,7 @@ const isList = (v) => Array.isArray(v);
 const usableImpl = (impl) =>
   Boolean(impl) &&
   typeof impl === 'object' &&
+  !Array.isArray(impl) &&
   IMPL_LISTS.every((k) => impl[k] === undefined || isList(impl[k]));
 const usableReview = (review) =>
   Boolean(review) &&
@@ -1456,7 +1459,7 @@ async function resumePoint(slot, item) {
       auto: AUTO,
       slot: slot.id,
       id: item.id,
-      again,
+      'run-nonce': runNonce,
     });
     return again
       ? agent(RUN_TOOL(command), {
@@ -1477,11 +1480,21 @@ async function resumePoint(slot, item) {
     if (point.problem) log(`[${slot.id}] ${item.id}: ${point.problem}`);
     return null;
   }
+  // Whether the tool ran at all: only then is the checkpoint retired where the implementer is sent.
+  let reached = Boolean(point);
   if (!intact(point)) {
     log(
       `[${slot.id}] ${item.id}: its checkpoint ${point ? 'came back changed in copying' : 'could not be read'}; reading it once more`,
     );
     point = await readLocked(true);
+    reached = reached || Boolean(point);
+  }
+  if (point && point.ok && !point.found) return null;
+  if (!intact(point) && !reached) {
+    log(
+      `[${slot.id}] ${item.id}: its checkpoint could not be read; continuing the implementer from its worktree`,
+    );
+    return null;
   }
   if (!intact(point)) {
     log(
@@ -1540,10 +1553,11 @@ const earlierReport = (earlier) => {
     questions: impl.questions,
     commitMessage: impl.commitMessage,
   };
+  const stale = `It can't go on from there (${earlier.why || 'its record is out of date'}), so check the work in WORKTREE against the entry as it stands now.`;
   const how =
     earlier.at === 'implement'
-      ? 'An earlier run stopped this item between implement rounds.'
-      : `An earlier run stopped this item after its implementer finished, before ${STOP_STEPS[earlier.at] || earlier.at}. It can't go on from there (${earlier.why || 'its record is out of date'}), so check the work in WORKTREE against the entry as it stands now.`;
+      ? `An earlier run stopped this item between implement rounds.${earlier.current ? '' : ` ${stale}`}`
+      : `An earlier run stopped this item after its implementer finished, before ${STOP_STEPS[earlier.at] || earlier.at}. ${stale}`;
   return `\n${how} That implementer reported the JSON below: carry over each decision, follow-up and note that still holds, since nothing else records them.\n${JSON.stringify(report)}\n`;
 };
 
