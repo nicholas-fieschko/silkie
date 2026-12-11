@@ -1005,6 +1005,10 @@ describe('preflight', () => {
     const r = await preflight(dir);
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.equal(r.resumedDeadRun.items[0].stoppedAt, 'review');
+    assert.equal(
+      r.resumedDeadRun.why,
+      'stopped by /silkie:stop; each resumes where it stopped',
+    );
     assert.match(
       r.notes.join('\n'),
       /resumed-dead-run: W01 \([^)]*, stopped by \/silkie:stop before review\)/,

@@ -1168,6 +1168,7 @@ describe('fast stop', () => {
     const written = checkpoint(r, { id: 'A02', at: 'review', record });
     assert.equal(written.ok, true, written.problem);
     assert.equal(written.file, checkpointFile(r.auto, 'A02'));
+    assert.equal(written.recordHash, specHash(canonicalJson(record)));
     const point = resumePoint(r);
     assert.equal(point.found, true);
     assert.equal(point.at, 'review');

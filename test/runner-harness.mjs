@@ -264,7 +264,13 @@ export function createHarness({ project, queue, run = script }) {
           }
           world.checkpoints[spec.id] = { ...spec, slot: flag(prompt, 'slot') };
           world.events.push(`checkpoint:${spec.id}:${spec.at}`);
-          return { ok: true, file: `/auto/checkpoints/${spec.id}.json`, at: spec.at };
+          return {
+            ok: true,
+            file: `/auto/checkpoints/${spec.id}.json`,
+            at: spec.at,
+            recordHash: specHash(canonicalJson(spec.record)),
+            ...world.checkpointRelay,
+          };
         }
         case 'resume-point': {
           // The tool tells the run that retired a checkpoint from any later one by this.

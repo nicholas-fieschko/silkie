@@ -728,10 +728,13 @@ export async function preflight(
     // died (a marker gone quiet). The new run resumes them, as --force always did.
     resumedDeadRun = {
       runId: liveness.runId || null,
+      // A run a fast stop ended wraps up like any other, and leaves each item a checkpoint.
       why:
         liveness.state === 'dead'
           ? liveness.why
-          : 'no run marker: that run ended without finishing',
+          : live.every((i) => i.stoppedAt)
+            ? 'stopped by /silkie:stop; each resumes where it stopped'
+            : 'no run marker: that run ended without finishing',
       ...(liveness.state === 'dead' ? { quietMinutes: liveness.quietMinutes } : {}),
       items: live,
     };

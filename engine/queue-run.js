@@ -1323,6 +1323,7 @@ const CHECKPOINT_SCHEMA = {
     at: { type: 'string' },
     noFastStop: { type: 'boolean' },
     drain: { type: 'boolean' },
+    recordHash: { type: 'string' },
     problem: { type: 'string' },
   },
   required: ['ok'],
@@ -1348,6 +1349,7 @@ const withLists = (impl) => ({
 // this runner took for fast was a relay's slip, or the owner has since asked for a drain.
 async function stopAt(slot, item, at, record, n = 1) {
   if (!(await fastStopSeen(item, at, n))) return null;
+  const sent = { ...record, impl: withLists(record.impl) };
   // Under the lock: the tool hashes the item's entry, which a pick or a landing may be writing.
   const written = await locked(() =>
     runTool(
@@ -1356,7 +1358,7 @@ async function stopAt(slot, item, at, record, n = 1) {
       toolCommand(
         'checkpoint',
         { repo: INTEGRATION, auto: AUTO, slot: slot.id, 'stop-file': STOP_FILE },
-        { id: item.id, at, record: { ...record, impl: withLists(record.impl) } },
+        { id: item.id, at, record: sent },
       ),
       CHECKPOINT_SCHEMA,
     ),
@@ -1375,9 +1377,16 @@ async function stopAt(slot, item, at, record, n = 1) {
     }
     return null;
   }
-  if (!written || !written.ok) {
+  const why = !written
+    ? 'the checkpoint agent did not run'
+    : !written.ok
+      ? written.problem
+      : written.recordHash !== specHash(canonicalJson(sent))
+        ? 'the tool did not confirm the record it wrote'
+        : null;
+  if (why) {
     log(
-      `[${slot.id}] ${item.id}: the stop could not record its progress (${written ? written.problem : 'the checkpoint agent did not run'}); it goes on instead`,
+      `[${slot.id}] ${item.id}: the stop could not record its progress (${why}); it goes on instead`,
     );
     return null;
   }

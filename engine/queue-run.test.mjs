@@ -589,6 +589,7 @@ describe('a fast stop', () => {
     const { queue, result } = await runWith(world, ONE_APP);
     assert.equal(queue.A01.statusText, 'in-progress (app)');
     assert.ok(!world.events.includes('implement:A01:r2'), world.events.join(' '));
+    assert.equal(result.outcomes[0].result, 'stopped');
     assert.equal(result.outcomes[0].at, 'implement');
     assert.match(result.outcomes[0].checkpoint, /checkpoints\/A01\.json$/);
     assert.equal(world.checkpoints.A01.at, 'implement');
@@ -628,6 +629,26 @@ describe('a fast stop', () => {
       { impl: { ...reported, decisionsMade: 'kept it' } },
     ],
     ['a report that is a list', 'review', { impl: [] }],
+    [
+      'a fix round past the last',
+      'fix',
+      { impl: reported, review: { confirmed: withVerdict, unverified: [] }, round: 3 },
+    ],
+    [
+      'a fix round that is not a number',
+      'fix',
+      { impl: reported, review: { confirmed: withVerdict, unverified: [] }, round: '1' },
+    ],
+    [
+      'a fix round with nothing to fix',
+      'fix',
+      { impl: reported, review: { confirmed: [], unverified: [] }, round: 1 },
+    ],
+    [
+      'a review with no unverified list',
+      'land',
+      { impl: reported, review: { confirmed: [] } },
+    ],
     [
       'a fix round out of range',
       'fix',
@@ -805,6 +826,16 @@ describe('a fast stop', () => {
     assert.match(logs.join('\n'), /Stop requested \(drain\)/, 'the drain came first');
     assert.equal(world.checkpoints.A02.at, 'review');
     assert.match(result.stoppedBecause, FAST);
+  });
+
+  it('goes on when the relay says a checkpoint was written that the tool did not confirm', async () => {
+    const world = makeWorld({
+      stopAfter: { 'implement:A01': true },
+      checkpointRelay: { recordHash: 'not-what-was-sent' },
+    });
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.status, 'done', 'nothing lost to the stop');
+    assert.match(logs.join('\n'), /did not confirm the record it wrote\); it goes on/);
   });
 
   it('goes on when its checkpoint cannot be written', async () => {

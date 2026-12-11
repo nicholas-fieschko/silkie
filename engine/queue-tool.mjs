@@ -2429,7 +2429,9 @@ function cmdCheckpoint(o, trailers, readStdin) {
   const partial = `${file}.partial`;
   writeFileSync(partial, `${JSON.stringify(body, null, 2)}\n`);
   renameSync(partial, file);
-  return { ok: true, file, at };
+  // The runner checks this against the record it sent: a relay's `ok` alone would let an item
+  // stop with nothing on disk.
+  return { ok: true, file, at, recordHash: specHash(canonicalJson(record)) };
 }
 
 // A resumed item's checkpoint, if a fast stop left one. `current` says whether it still

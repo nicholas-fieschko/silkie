@@ -656,8 +656,8 @@ normal path but these, all fixed:
 - _A drain after a fast stop_ did nothing once the runner had seen the fast one; it now lets the
   items not yet stopped finish, as the skill says.
 - `checkpoint` and `resume-point` run under the lock, since both hash the item's entry.
-- `usableRecord` and `unverified` had no test that could fail; now each guard has one (22 more
-  mutations, each caught).
+- `usableRecord` and `unverified` had no test that could fail; most guards got one then (a
+  fourth review found four more without, since covered).
 - Not changed: the three to five small agents per item (the owner chose this cost with the
   plan); no check before an item's first implement round (a pick never starts one after a stop
   it has seen); retired checkpoints stay under `checkpoints/` (small, and they serve the case
@@ -677,3 +677,13 @@ found these, fixed too:
   against the entry. When neither read reached the tool, no checkpoint file is named to read.
 - Not tested: the lock around `checkpoint` and `resume-point` (the harness runs no agent between
   a pick's queue write and its commit); neither is ever called with the lock held.
+
+**A fourth review, of the whole change** (one fresh agent, given the requirements), found:
+
+- _Four `usableRecord` guards had no test_ (a fix round past the last would have landed an item
+  with a confirmed must-fix unfixed). Each has one now.
+- _The checkpoint's relayed `ok` was trusted_: a relay that said ok for a refused write would
+  have stopped an item with nothing on disk. The tool returns the record's sum, and the item
+  stops only when it matches the record sent.
+- _A cleanly stopped run read as one that "ended without finishing"_ at the next launch; the
+  note now says the items were stopped by `/silkie:stop`.
