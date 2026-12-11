@@ -623,3 +623,18 @@ diff) closed most and found these, fixed too:
   did not (no input found that reaches it now that both diff by histogram); a git older than
   2.44, whose `merge-file` takes no `--diff-algorithm`, fails every both-added merge safely,
   as "the engine could not complete the merge".
+
+## 2026-12-11: a fast stop that loses nothing
+
+PLAN.md § "A fast stop that loses nothing" has the decisions.
+
+- launch: `stop` writes `now` into `STOP`, or nothing with `--drain`, and says which as `mode`.
+  The preflight's `resumed-dead-run` note names the step a fast stop left an item at
+  (`stoppedAt`), read from its checkpoint.
+- queue-tool: `stop-check`, `checkpoint`, `resume-point`; a pick that meets a stop says whether
+  it is a fast one (`stopNow`).
+- run: the boundaries, the resume at review, at a fix round or at landing (a resolved conflict
+  carried over), the earlier report for a continuation, and `stopped` outcomes. A retry only
+  resumes from a landing checkpoint.
+- Every new test was checked by mutation: 22 mutations of the new code, each caught.
+- Cost: about three to five small tool agents more per item, stopped or not.

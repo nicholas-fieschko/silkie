@@ -536,6 +536,7 @@ const PICK_SCHEMA = {
     ok: { type: 'boolean' },
     problem: { type: 'string' },
     stop: { type: 'boolean' },
+    stopNow: { type: 'boolean' },
     assigned: { type: 'number', description: 'The count the tool printed.' },
     assignments: {
       type: 'array',
@@ -1008,6 +1009,12 @@ function landingVerify(fn) {
 let itemsStarted = 0;
 let completions = 0;
 let stopReason = null;
+// A fast stop (/silkie:stop): besides starting nothing new, each item in flight stops at its
+// next step boundary. Without it, a stop request is a drain (/silkie:stop drain).
+let stopNow = false;
+const FAST_STOP =
+  'stop requested (/silkie:stop): items in flight stopped at their next step, to resume there next run';
+const DRAIN_STOP = 'stop requested (/silkie:stop drain)';
 const outcomes = [];
 const busy = new Map(); // slot id → its item's outcome promise
 // Item ids started this run. A finished item is never picked again in the same run, whatever
@@ -1250,6 +1257,206 @@ async function reviewAndVerify(slot, item, impl, setup) {
   };
 }
 
+// ============ FAST STOP ============
+//
+// The runner can't read STOP itself, nor cut an agent short, so a fast stop takes effect at step
+// boundaries: between implement rounds, before review, before each fix round and before each
+// landing attempt. There a small tool agent reads STOP (once a fast stop is seen, no more do),
+// and an item that stops writes what it has so far, which lives nowhere but here, to a checkpoint
+// beside the slots (queue-tool checkpoint). The item stays in progress over its slot's work, the
+// next pick gives it back to the same slot, and runItem reads the checkpoint (resume-point) to go
+// on from that step. A step already under way finishes: a landing verify that passes still lands.
+
+function noteFastStop() {
+  if (stopNow) return;
+  stopNow = true;
+  if (!stopReason || stopReason === DRAIN_STOP) stopReason = FAST_STOP;
+  log(
+    `Stop requested: starting nothing new; ${busy.size} item(s) in flight stop at their next step, to resume there next run`,
+  );
+}
+
+const STOP_CHECK_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    stop: { type: 'boolean' },
+    now: { type: 'boolean' },
+    problem: { type: 'string' },
+  },
+  required: ['ok'],
+};
+// Whether a fast stop is in effect. A check that didn't run reads as no stop: the item goes on,
+// as it would have before fast stops existed, and the next boundary checks again.
+async function fastStopSeen(item, at, n = 1) {
+  if (stopNow) return true;
+  const r = await runTool(
+    `stop-check:${item.id}:${at}${n > 1 ? `:r${n}` : ''}`,
+    'Queue',
+    toolCommand('stop-check', { repo: INTEGRATION, 'stop-file': STOP_FILE }),
+    STOP_CHECK_SCHEMA,
+  );
+  if (r && r.ok && r.now) noteFastStop();
+  return stopNow;
+}
+
+const STOP_STEPS = {
+  implement: 'its next implement round',
+  review: 'review',
+  fix: 'a fix round',
+  land: 'landing',
+};
+const stoppedOutcome = (slot, item, at, extra = {}) => ({
+  id: item.id,
+  slot: slot.id,
+  result: 'stopped',
+  at,
+  reason: `stopped before ${STOP_STEPS[at]}; still in progress in ${slot.id}, and the next run resumes it there`,
+  ...extra,
+});
+
+const CHECKPOINT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    file: { type: 'string' },
+    at: { type: 'string' },
+    problem: { type: 'string' },
+  },
+  required: ['ok'],
+};
+// At a step boundary: the item's outcome if a fast stop ends it here, else null. A checkpoint
+// that can't be written ends nothing: the item goes on, so no work is lost to the stop.
+async function stopAt(slot, item, at, record, n = 1) {
+  if (!(await fastStopSeen(item, at, n))) return null;
+  const written = await runTool(
+    `checkpoint:${item.id}:${at}${n > 1 ? `:r${n}` : ''}`,
+    'Queue',
+    toolCommand(
+      'checkpoint',
+      { repo: INTEGRATION, auto: AUTO, slot: slot.id },
+      { id: item.id, at, record },
+    ),
+    CHECKPOINT_SCHEMA,
+  );
+  if (!written || !written.ok) {
+    log(
+      `[${slot.id}] ${item.id}: the stop could not record its progress (${written ? written.problem : 'the checkpoint agent did not run'}); it goes on instead`,
+    );
+    return null;
+  }
+  log(
+    `[${slot.id}] ${item.id}: stopped before ${STOP_STEPS[at]}; recorded in ${written.file}`,
+  );
+  return stoppedOutcome(slot, item, at, { checkpoint: written.file });
+}
+
+// queue-tool's canonicalJson: the record's sum, whatever order a relay wrote its keys in.
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .filter((k) => value[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const RESUME_POINT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    found: { type: 'boolean' },
+    at: { type: 'string' },
+    current: { type: 'boolean' },
+    why: { type: 'string' },
+    record: {
+      type: 'object',
+      description: 'Copied whole and unchanged: every key, every value.',
+    },
+    recordHash: { type: 'string' },
+    problem: { type: 'string' },
+  },
+  required: ['ok'],
+};
+const isList = (v) => Array.isArray(v);
+const usableImpl = (impl) =>
+  Boolean(impl) &&
+  ['questions', 'decisionsMade', 'forOwner', 'unmetCriteria', 'followUps'].every((k) =>
+    isList(impl[k]),
+  );
+const usableReview = (review) =>
+  Boolean(review) &&
+  isList(review.unverified) &&
+  (review.confirmed === undefined ||
+    (isList(review.confirmed) && review.confirmed.every((v) => v && v.finding)));
+// What a record must hold to resume at its step; anything less continues the implementer.
+function usableRecord(at, record) {
+  if (!record || !usableImpl(record.impl)) return false;
+  if (at === 'review') return true;
+  if (!usableReview(record.review)) return false;
+  if (at === 'fix') {
+    return (
+      isList(record.review.confirmed) &&
+      record.review.confirmed.length > 0 &&
+      record.review.confirmed.every((v) => v.verdict) &&
+      Number.isInteger(record.round) &&
+      record.round >= 1 &&
+      record.round <= FIX_ROUNDS
+    );
+  }
+  return at === 'land';
+}
+
+// A resumed item's checkpoint, read back through a relay: its sum must match what the tool read,
+// or it is read once more on the steps model. Null when there is none to use.
+async function resumePoint(slot, item) {
+  const read = (again) => {
+    const label = `resume-point:${item.id}${again ? ':again' : ''}`;
+    const command = toolCommand('resume-point', {
+      repo: INTEGRATION,
+      auto: AUTO,
+      slot: slot.id,
+      id: item.id,
+      again,
+    });
+    return again
+      ? agent(RUN_TOOL(command), {
+          label,
+          phase: 'Queue',
+          schema: RESUME_POINT_SCHEMA,
+          effort: 'low',
+          ...onModel('steps'),
+        })
+      : runTool(label, 'Queue', command, RESUME_POINT_SCHEMA);
+  };
+  const intact = (p) =>
+    p && p.ok && p.found && specHash(canonicalJson(p.record || {})) === p.recordHash;
+  let point = await read(false);
+  if (point && point.ok && !point.found) {
+    if (point.problem) log(`[${slot.id}] ${item.id}: ${point.problem}`);
+    return null;
+  }
+  if (!intact(point)) {
+    log(
+      `[${slot.id}] ${item.id}: its checkpoint ${point ? 'came back changed in copying' : 'could not be read'}; reading it once more`,
+    );
+    point = await read(true);
+  }
+  if (!intact(point)) {
+    log(
+      `[${slot.id}] ${item.id}: its checkpoint could not be read back intact; resuming the implementer from its worktree instead`,
+    );
+    return null;
+  }
+  if (point.current && !usableRecord(point.at, point.record)) {
+    return { ...point, current: false, why: `its record is incomplete for ${point.at}` };
+  }
+  return point;
+}
+
 // ============ ONE ITEM ============
 
 // Setup's repairs name the item they touched: a reset commit, or work found on a wip branch a
@@ -1270,9 +1477,30 @@ const LANDING_VERIFY = /^(root )?`?(npm run )?verify`? (is )?green\.?$/i;
 const withoutLandingVerify = (unmet) =>
   (unmet || []).filter((c) => !LANDING_VERIFY.test(c.criterion.trim()));
 
-async function implement(slot, item, setup) {
+// A checkpoint the next run couldn't resume from (the entry changed since, or the item was started
+// again) still holds what the earlier implementer reported, which its continuation carries over.
+const earlierReport = (earlier) => {
+  const impl = earlier && earlier.record && earlier.record.impl;
+  if (!impl) return '';
+  const report = {
+    summary: impl.summary,
+    decisionsMade: impl.decisionsMade,
+    unmetCriteria: impl.unmetCriteria,
+    forOwner: impl.forOwner,
+    followUps: impl.followUps,
+    questions: impl.questions,
+    commitMessage: impl.commitMessage,
+  };
+  return `\nAn earlier run stopped this item after its implementer finished, before ${STOP_STEPS[earlier.at] || earlier.at}. It can't go on from there (${earlier.why || 'its record is out of date'}), so check the work in WORKTREE against the entry as it stands now. That implementer reported the JSON below: carry over each decision, follow-up and note that still holds, since nothing else records them.\n${JSON.stringify(report)}\n`;
+};
+
+async function implement(slot, item, setup, earlier = null) {
   let impl = null;
   for (let round = 1; round <= IMPLEMENT_ROUNDS; round++) {
+    // Between rounds the work is in WORKTREE and PROGRESS.md, as a resumed item expects.
+    if (round > 1 && (await fastStopSeen(item, 'implement', round))) {
+      return { ...impl, status: 'stopped' };
+    }
     impl = await agent(
       `Implement one item from the work queue, unattended. ${OWNER} is not available to answer
 questions during this run.
@@ -1283,7 +1511,7 @@ QUEUE ITEM: ${item.id} · ${item.title}
 Read its full entry in ${QUEUE}: Plan, Scope, Done when, and any Answer ${OWNER} wrote. The runner
 owns QUEUE.md: it has already marked this item in progress, and records the outcome itself.
 Don't edit QUEUE.md in WORKTREE. ${ARCHIVED}
-${round > 1 || item.resumed ? `\nThis is a CONTINUATION (round ${round}${item.resumed ? ', resumed from an earlier run' : ''}). WORKTREE may hold uncommitted work for this item: read the item's PROGRESS.md and continue from there. Do not start over.\n` : ''}${setupNotesFor(setup, item)}
+${round > 1 || item.resumed ? `\nThis is a CONTINUATION (round ${round}${item.resumed ? ', resumed from an earlier run' : ''}). WORKTREE may hold uncommitted work for this item: read the item's PROGRESS.md and continue from there. Do not start over.\n` : ''}${round === 1 ? earlierReport(earlier) : ''}${setupNotesFor(setup, item)}
 Step 0, first round only, if WORKTREE has no uncommitted changes:
 \`git -C ${slot.dir} merge --ff-only auto/integration\`, then install dependencies if the
 lockfile changed. Run no baseline verify: the full one runs once, at landing.
@@ -1723,8 +1951,17 @@ const retryFailedQuestion = (item, why) => ({
   proposal: `hand it off with \`/silkie:plan ${item.id}\` to read its Partial work and fix what broke, then set it to land-retry`,
 });
 
-async function landItem(slot, item, impl, review, setup, parkWith) {
-  let resolved = null; // one resolution per item: a second conflict is the owner's
+async function landItem(
+  slot,
+  item,
+  impl,
+  review,
+  setup,
+  parkWith,
+  resolvedBefore = null,
+) {
+  // One resolution per item: a second conflict is the owner's. A checkpoint carries it over.
+  let resolved = resolvedBefore;
   const retried = Boolean(item.landRetry || item.fixRetry);
   // Once an item has had its retry, any landing that fails asks the owner, with the evidence on
   // its Partial work branch.
@@ -1750,6 +1987,19 @@ async function landItem(slot, item, impl, review, setup, parkWith) {
   let verifySeconds = 0;
   for (let attempt = 1; attempt <= LAND_ATTEMPTS; attempt++) {
     const suffix = attempt > 1 ? `:r${attempt}` : '';
+    // A resumed landing starts its attempts afresh: each prepares and verifies again anyway.
+    const stopped = await stopAt(
+      slot,
+      item,
+      'land',
+      {
+        impl,
+        review: { unverified: review.unverified, confirmed: review.confirmed },
+        ...(resolved ? { resolved } : {}),
+      },
+      attempt,
+    );
+    if (stopped) return stopped;
     const prep = await landingVerify(() =>
       agent(prepareLandPrompt(slot, item, impl, setup, attempt), {
         label: `prepare-land:${item.id}${suffix}`,
@@ -1924,6 +2174,40 @@ async function runItem(slot, item, setup) {
         };
   };
 
+  // A fast stop's checkpoint: go on from the step it names, with what it recorded.
+  let resumeAt = null;
+  let earlier = null;
+  if (item.resumed) {
+    let point = await resumePoint(slot, item);
+    // A retry only ever stops at landing (fixAgain and the land retry check nowhere else), and
+    // its own path rebuilds everything else: any other record is not its own, and goes unused.
+    if (point && (item.landRetry || item.fixRetry) && point.at !== 'land') point = null;
+    if (point && point.current) {
+      resumeAt = point;
+      log(
+        `[${slot.id}] ${item.id}: resuming at ${STOP_STEPS[point.at]}, where a stop left it`,
+      );
+    } else if (point) {
+      earlier = point;
+      log(
+        `[${slot.id}] ${item.id}: its checkpoint (before ${STOP_STEPS[point.at] || point.at}) is out of date (${point.why}); continuing the implementer instead`,
+      );
+    }
+  }
+  if (resumeAt && resumeAt.at === 'land') {
+    const { record } = resumeAt;
+    impl = record.impl;
+    return landItem(
+      slot,
+      item,
+      impl,
+      record.review,
+      setup,
+      parkWith,
+      record.resolved || null,
+    );
+  }
+
   if (item.landRetry) {
     impl = {
       commitMessage: '',
@@ -1937,7 +2221,11 @@ async function runItem(slot, item, setup) {
   }
   if (item.fixRetry) return fixAgain(slot, item, setup, parkWith);
 
-  impl = await implement(slot, item, setup);
+  if (resumeAt) {
+    impl = resumeAt.record.impl;
+    return reviewFixLand(slot, item, impl, setup, parkWith, resumeAt);
+  }
+  impl = await implement(slot, item, setup, earlier);
   if (!impl) {
     return parkWith(
       'needs-review: implementer died; see the run transcript',
@@ -1953,24 +2241,51 @@ async function runItem(slot, item, setup) {
       },
     );
   }
+  if (impl.status === 'stopped') return stoppedOutcome(slot, item, 'implement');
   if (impl.status === 'failed' || !impl.verifyPassed) {
     return parkWith(`needs-review: ${firstLine(impl.summary)}`, impl.summary);
   }
   impl = { ...impl, unmetCriteria: withoutLandingVerify(impl.unmetCriteria) };
+  return reviewFixLand(slot, item, impl, setup, parkWith, null);
+}
 
-  // Review → verify → fix → gate, up to FIX_ROUNDS.
+// Review → verify → fix → gate, up to FIX_ROUNDS, then landing. A checkpoint (resumeAt) enters
+// at review or at a fix round, with the review it recorded.
+async function reviewFixLand(slot, item, impl, setup, parkWith, resumeAt) {
   const parkUnreviewed = (failures) =>
     parkWith(
       `needs-review: review incomplete (${failures.join('; ').slice(0, 160)})`,
       failures.join('; '),
     );
-  let review = await reviewAndVerify(slot, item, impl, setup);
-  if (review.failures.length) return parkUnreviewed(review.failures);
-  log(
-    `[${slot.id}] ${item.id}: ${review.confirmed.length} confirmed, ${review.refutedCount} refuted (${review.confidences.join(', ')})`,
-  );
+  let review;
+  let firstRound = 1;
+  if (resumeAt && resumeAt.at === 'fix') {
+    review = resumeAt.record.review;
+    firstRound = resumeAt.record.round;
+  } else {
+    const stopped = await stopAt(slot, item, 'review', { impl });
+    if (stopped) return stopped;
+    review = await reviewAndVerify(slot, item, impl, setup);
+    if (review.failures.length) return parkUnreviewed(review.failures);
+    log(
+      `[${slot.id}] ${item.id}: ${review.confirmed.length} confirmed, ${review.refutedCount} refuted (${review.confidences.join(', ')})`,
+    );
+  }
   let gateMustFix = [];
-  for (let round = 1; round <= FIX_ROUNDS && review.confirmed.length; round++) {
+  for (let round = firstRound; round <= FIX_ROUNDS && review.confirmed.length; round++) {
+    // What a fix round needs from the review: what it confirmed, and what nobody could check.
+    const stopped = await stopAt(
+      slot,
+      item,
+      'fix',
+      {
+        impl,
+        review: { confirmed: review.confirmed, unverified: review.unverified },
+        round,
+      },
+      round,
+    );
+    if (stopped) return stopped;
     const describe = review.confirmed
       .map(
         (v, n) =>
@@ -2551,10 +2866,13 @@ async function pickRound(setup) {
     return;
   }
   if (result.stop) {
-    stopReason = 'stop requested (/silkie:stop)';
-    log(
-      `Stop requested: starting nothing new; ${busy.size} item(s) in flight will finish`,
-    );
+    if (result.stopNow) noteFastStop();
+    else if (!stopNow) {
+      stopReason = stopReason || DRAIN_STOP;
+      log(
+        `Stop requested (drain): starting nothing new; ${busy.size} item(s) in flight will finish`,
+      );
+    }
     return;
   }
   if (DEPLOY_CHECK && typeof result.deployReady === 'boolean') {

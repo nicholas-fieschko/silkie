@@ -13,9 +13,11 @@ import {
   applySpec,
   assignSlots,
   blockHash,
+  canonicalJson,
   countStatuses,
   parseQueue,
   setField,
+  specHash,
 } from '../engine/queue-tool.mjs';
 
 const SOURCE = fileURLToPath(new URL('../engine/queue-run.js', import.meta.url));
@@ -118,6 +120,12 @@ export function createHarness({ project, queue, run = script }) {
       gates: {}, // gate label → a scripted gate answer
       fixes: {}, // fix label → a scripted fixer report
       prepAttempts: {},
+      // A fast stop: when stopNow, picks say so and every stop-check reads it. stopAfter
+      // (label → true) turns it on once that agent has answered, mid-run.
+      stopNow: false,
+      stopAfter: {},
+      checkpoints: {}, // id → the checkpoint the tool would hold (as queue-tool writes it)
+      resumePoints: {}, // id → scripted resume-point answers, in turn
       ...options,
     };
     world.calls = [];
@@ -131,7 +139,15 @@ export function createHarness({ project, queue, run = script }) {
     async function pick(prompt) {
       const scripted = world.pickResults.shift();
       if (scripted !== undefined) return scripted;
-      if (world.stop) return { ok: true, stop: true, assignments: [], assigned: 0 };
+      if (world.stop || world.stopNow) {
+        return {
+          ok: true,
+          stop: true,
+          ...(world.stopNow ? { stopNow: true } : {}),
+          assignments: [],
+          assigned: 0,
+        };
+      }
       const max = flag(prompt, 'max');
       const planLanes = flag(prompt, 'plan-lanes');
       const plan = assignSlots(parseQueue(world.text), {
@@ -183,6 +199,11 @@ export function createHarness({ project, queue, run = script }) {
 
     world.agent = async (prompt, opts = {}) => {
       const label = opts.label || '';
+      const answer = await answerFor(prompt, opts, label);
+      if (world.stopAfter[label]) world.stopNow = true;
+      return answer;
+    };
+    const answerFor = async (prompt, opts, label) => {
       const [kind, id] = label.split(':');
       record(label, prompt, opts);
       await delay(world.labelDelay[label] ?? 1);
@@ -226,6 +247,31 @@ export function createHarness({ project, queue, run = script }) {
           };
         case 'pick':
           return pick(prompt);
+        case 'stop-check':
+          return { ok: true, stop: world.stopNow || world.stop, now: world.stopNow };
+        case 'checkpoint': {
+          const spec = specIn(prompt);
+          if (world.checkpointFails) return { ok: false, problem: world.checkpointFails };
+          world.checkpoints[spec.id] = { ...spec, slot: flag(prompt, 'slot') };
+          world.events.push(`checkpoint:${spec.id}:${spec.at}`);
+          return { ok: true, file: `/auto/checkpoints/${spec.id}.json`, at: spec.at };
+        }
+        case 'resume-point': {
+          const scripted = world.resumePoints[id];
+          if (scripted && scripted.length) return scripted.shift();
+          const cp = world.checkpoints[id];
+          if (!cp) return { ok: true, found: false };
+          delete world.checkpoints[id];
+          return {
+            ok: true,
+            found: true,
+            at: cp.at,
+            current: cp.current ?? true,
+            ...(cp.why ? { why: cp.why } : {}),
+            record: cp.record,
+            recordHash: specHash(canonicalJson(cp.record)),
+          };
+        }
         case 'implement': {
           world.active++;
           world.maxActive = Math.max(world.maxActive, world.active);

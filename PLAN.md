@@ -589,3 +589,38 @@ session does hold (an item being talked through). Whether the run should approve
 drafts waits on a second independent review inside the run. A no-merge run that ended under
 the engine before this change left nothing to say so, so the first catch-up after such a run
 would move the trunk.
+
+## A fast stop that loses nothing (owner, 2026-12-11)
+
+**Built** (2026-12-11, PROGRESS.md). `/silkie:stop` took hours to take effect: it only kept new
+items from starting, and each item in flight ran implement, review, up to two fix rounds and
+its landing to the end. The owner asked for a stop that ends as soon as it can without losing
+work, recording what the next run needs to go on where this one stopped.
+
+**What a kill loses today.** Code is never lost: it is in the slot's worktree and PROGRESS.md,
+and a resumed item continues there. What lives only in the runner is: the implementer's report
+(decisions, unmet criteria, follow-ups, questions, commit message) between implement and
+landing, the confirmed findings and the fix round, and a conflict a resolver settled before the
+next landing attempt. A workflow script can't cut an agent short (`agent()` takes no signal or
+timeout) nor read a file itself, so the earliest lossless stop is each item's next step boundary.
+
+**Decided (owner, 2026-12-11), each the recommended option:**
+
+1. **The fast stop is the default.** `/silkie:stop` writes `STOP` holding `now`;
+   `/silkie:stop drain` writes it empty, today's behaviour. Either rewrites the other.
+2. **Plan slots finish** what they are drafting: they write nothing until the end.
+3. **A landing verify that passes after the stop still lands.**
+4. **No hard kill** for now; add one only if a long implement round proves to be the wait.
+
+**How.** A small tool agent reads `STOP` at each boundary (`stop-check`): between implement
+rounds, before review, before each fix round and before each landing attempt; once a fast stop
+is seen, no more do. An item that stops there writes a checkpoint (`checkpoint`) to
+`<worktreeRoot>/checkpoints/<id>.json`, with the step, the record, the item's "in progress"
+commit and its entry's hash, and stays `in-progress` over its slot's work: no park, no wip
+branch, and its retry and fix rounds untouched. The next pick gives it back to that slot as a
+resumed item; the runner reads the checkpoint (`resume-point`, which retires it as
+`<id>.used.json`), checks the relayed record's sum against the tool's, and goes on from that
+step. A checkpoint whose entry changed since (an Answer, a rescope), whose item was started
+again, or that was written in another slot is not resumed from: the implementer continues from
+the worktree, given the earlier report to carry over. A checkpoint that can't be written ends
+nothing: the item goes on. Between implement rounds nothing is recorded; the worktree holds it.

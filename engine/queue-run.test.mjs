@@ -20,7 +20,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
 import { P2P } from '../test/p2p-config.mjs';
-import { blockHash, parseArgs, specHash, TRUNK } from './queue-tool.mjs';
+import {
+  blockHash,
+  canonicalJson as canonicalJsonOf,
+  parseArgs,
+  specHash,
+  TRUNK,
+} from './queue-tool.mjs';
 
 import {
   at,
@@ -443,6 +449,235 @@ describe('scheduling', () => {
   );
 });
 
+describe('a fast stop', () => {
+  const ONE_APP = { lanes: ['app'], slots: { app: 1 }, maxItems: 1 };
+  const FAST = /^stop requested \(\/silkie:stop\): items in flight stopped/;
+  const finding = {
+    severity: 'must-fix',
+    file: 'a.ts',
+    line: '3',
+    description: 'off by one',
+    suggestion: 'use <=',
+    evidence: 'saw it',
+    ownerDecides: false,
+  };
+  const reviewed = { issues: [finding], summary: '', confidence: 'needs-work' };
+  const gateWith = (issues) => ({
+    issues,
+    summary: '',
+    confidence: issues.length ? 'needs-work' : 'ship-it',
+    verifyPassed: true,
+  });
+  const reported = {
+    ...doneImpl('A01'),
+    decisionsMade: ['kept the old route'],
+    followUps: [{ title: 'Tidy the router', why: 'out of scope', lane: 'app' }],
+  };
+  const inProgress = (world) =>
+    (world.text = world.text.replace(
+      /(### A01 · One\n- Status: )ready/,
+      '$1in-progress (app)',
+    ));
+  const nextRun = async (world, changes = {}) => {
+    Object.assign(world, {
+      events: [],
+      prompts: {},
+      stopNow: false,
+      stopAfter: {},
+      ...changes,
+    });
+    return runWith(world, ONE_APP);
+  };
+  const ran = (world, re) => world.events.some((e) => re.test(e));
+
+  it('stops an implemented item before review, recording its report, and resumes at review', async () => {
+    const world = makeWorld({
+      implement: { A01: reported },
+      stopAfter: { 'implement:A01': true },
+    });
+    const { result, queue, logs } = await runWith(world, ONE_APP);
+    assert.match(result.stoppedBecause, FAST);
+    assert.equal(result.stopRequested, true);
+    assert.equal(queue.A01.statusText, 'in-progress (app)', "still its slot's");
+    assert.ok(!ran(world, /^review:/), world.events.join(' '));
+    assert.ok(world.events.includes('wrap-up'), 'wrap-up still runs');
+    const out = result.outcomes.find((o) => o.id === 'A01');
+    assert.equal(out.result, 'stopped');
+    assert.equal(out.at, 'review');
+    assert.equal(result.outcomeCounts.stopped, 1);
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'review');
+    assert.equal(cp.slot, 'app');
+    assert.deepEqual(cp.record.impl.decisionsMade, ['kept the old route']);
+    assert.match(logs.join('\n'), /A01: stopped before review; recorded in/);
+
+    const again = await nextRun(world);
+    assert.ok(
+      !ran(world, /^start:A01/),
+      `not implemented again: ${world.events.join(' ')}`,
+    );
+    assert.ok(ran(world, /^review:A01/), 'reviewed');
+    assert.equal(again.queue.A01.status, 'done');
+    assert.match(
+      readItem(world, 'A01'),
+      /kept the old route/,
+      'its decisions land with it',
+    );
+    assert.match(world.text, /Tidy the router/, 'and its follow-up');
+    assert.match(again.logs.join('\n'), /A01: resuming at review, where a stop left it/);
+  });
+
+  it("stops between fix rounds with the gate's findings, and resumes at that round", async () => {
+    const world = makeWorld({
+      review: { A01: reviewed },
+      gates: { 'gate:A01:r1': gateWith([{ ...finding, description: 'still off' }]) },
+      stopAfter: { 'verify:A01:gate:a.ts': true },
+    });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.statusText, 'in-progress (app)');
+    assert.ok(world.events.includes('fix:A01:r1'));
+    assert.ok(!world.events.includes('fix:A01:r2'), world.events.join(' '));
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'fix');
+    assert.equal(cp.record.round, 2);
+    assert.deepEqual(
+      cp.record.review.confirmed.map((v) => v.finding.description),
+      ['still off'],
+    );
+
+    const again = await nextRun(world, { gates: {} });
+    assert.ok(!ran(world, /^(start|review):A01/), world.events.join(' '));
+    assert.ok(world.events.includes('fix:A01:r2'), 'the second round, not the first');
+    assert.ok(!world.events.includes('fix:A01:r1'));
+    assert.match(world.prompts['fix:A01:r2'], /still off/);
+    assert.equal(again.queue.A01.status, 'done');
+  });
+
+  it('lands an item whose landing verify passes after the stop', async () => {
+    const world = makeWorld({ stopAfter: { 'prepare-land:A01': true } });
+    const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 1 } });
+    assert.equal(queue.A01.status, 'done');
+    assert.ok(!world.checkpoints.A01);
+    assert.match(result.stoppedBecause, FAST, 'the next pick met it');
+    assert.ok(!ran(world, /^start:A0[2-4]/), world.events.join(' '));
+  });
+
+  it('stops before another landing attempt, and resumes with the conflict it resolved', async () => {
+    const world = makeWorld({
+      prep: { A01: [{ ready: false, conflictFiles: ['a.ts'] }] },
+      stopAfter: { 'gate:A01:conflict': true },
+    });
+    await runWith(world, ONE_APP);
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'land', world.events.join(' '));
+    assert.deepEqual(cp.record.resolved.files, ['a.ts']);
+    assert.equal(world.prepAttempts.A01, 1);
+
+    const again = await nextRun(world, { prep: {} });
+    assert.ok(!ran(world, /^(start|review|resolve):A01/), world.events.join(' '));
+    assert.equal(again.queue.A01.status, 'done');
+    assert.match(readItem(world, 'A01'), /resolved a rebase conflict .* in a\.ts/);
+  });
+
+  it('stops between implement rounds with nothing to record: the worktree holds the work', async () => {
+    const world = makeWorld({
+      implement: { A01: { ...doneImpl('A01'), status: 'continue', verifyPassed: false } },
+      stopAfter: { 'implement:A01': true },
+    });
+    const { queue, result } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.statusText, 'in-progress (app)');
+    assert.ok(!world.events.includes('implement:A01:r2'), world.events.join(' '));
+    assert.equal(result.outcomes[0].at, 'implement');
+    assert.ok(!world.checkpoints.A01);
+  });
+
+  it('turns a drain into a fast stop when /silkie:stop follows it', async () => {
+    // A01 lands while A02 builds, and the pick after it meets the drain; then the fast stop.
+    const world = makeWorld({
+      durations: { A01: 5, A02: 80 },
+      onStart: (id, w) => {
+        if (id === 'A01') w.stop = true;
+      },
+      stopAfter: { 'implement:A02': true },
+    });
+    const { result, logs } = await runWith(world, { lanes: ['app'], slots: { app: 2 } });
+    assert.match(logs.join('\n'), /Stop requested \(drain\)/, 'the drain came first');
+    assert.equal(world.checkpoints.A02.at, 'review');
+    assert.match(result.stoppedBecause, FAST);
+  });
+
+  it('goes on when its checkpoint cannot be written', async () => {
+    const world = makeWorld({
+      stopAfter: { 'implement:A01': true },
+      checkpointFails: 'disk full',
+    });
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.status, 'done', 'nothing lost to the stop');
+    assert.match(
+      logs.join('\n'),
+      /could not record its progress \(disk full\); it goes on/,
+    );
+  });
+
+  it('continues the implementer, with the earlier report, from a checkpoint out of date', async () => {
+    const world = makeWorld();
+    inProgress(world);
+    world.checkpoints.A01 = {
+      at: 'fix',
+      current: false,
+      why: "the item's entry in QUEUE.md changed since",
+      record: { impl: reported, review: { confirmed: [], unverified: [] }, round: 1 },
+    };
+    const { queue, logs } = await runWith(world, ONE_APP);
+    const prompt = world.prompts['implement:A01'];
+    assert.match(
+      prompt,
+      /An earlier run stopped this item after its implementer finished, before a fix round/,
+    );
+    assert.match(prompt, /entry in QUEUE\.md changed since/);
+    assert.match(prompt, /kept the old route/);
+    assert.match(logs.join('\n'), /checkpoint \(before a fix round\) is out of date/);
+    assert.equal(queue.A01.status, 'done');
+  });
+
+  it('reads a checkpoint again when the relay changes it, and continues the implementer if it never comes back intact', async () => {
+    const good = {
+      ok: true,
+      found: true,
+      at: 'review',
+      current: true,
+      record: { impl: reported },
+    };
+    const sum = (p) => ({ ...p, recordHash: specHash(canonicalJsonOf(p.record)) });
+    const garbled = { ...sum(good), record: { impl: { ...reported, followUps: [] } } };
+
+    const healed = makeWorld({ resumePoints: { A01: [garbled, sum(good)] } });
+    inProgress(healed);
+    await runWith(healed, ONE_APP);
+    assert.ok(healed.events.includes('resume-point:A01:again'));
+    assert.ok(!ran(healed, /^start:A01/), 'resumed at review');
+
+    const lost = makeWorld({ resumePoints: { A01: [garbled, garbled] } });
+    inProgress(lost);
+    const { logs } = await runWith(lost, ONE_APP);
+    assert.ok(ran(lost, /^start:A01/), 'the implementer goes on from the worktree');
+    assert.match(logs.join('\n'), /could not be read back intact/);
+  });
+
+  it('does not resume a retry anywhere but at its landing', async () => {
+    const world = makeWorld();
+    world.text = world.text.replace(
+      /(### A01 · One\n- Status: )ready/,
+      '$1in-progress (app) landing again\n- Land as: done',
+    );
+    world.checkpoints.A01 = { at: 'review', record: { impl: reported } };
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.ok(!ran(world, /^(start|review):A01/), world.events.join(' '));
+    assert.doesNotMatch(logs.join('\n'), /resuming at|out of date/);
+    assert.equal(queue.A01.status, 'done');
+  });
+});
+
 describe('the pick race', () => {
   it('picks for a slot that frees while another pick waits on the lock', async () => {
     const text = `${QUEUE}\n### P02 · Platform two, after one\n- Status: ready\n- Lane: platform\n- Depends on: P01\n`;
@@ -470,8 +705,12 @@ describe('stopping', () => {
     assert.equal(queue.A01.status, 'done');
     assert.equal(queue.A02.status, 'done');
     assert.ok(!world.events.includes('start:A03') && !world.events.includes('start:A04'));
-    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop)');
+    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop drain)');
     assert.ok(world.events.includes('wrap-up'), 'wrap-up still runs');
+    assert.ok(
+      !world.events.some((e) => e.startsWith('checkpoint:')),
+      'a drain records no checkpoint',
+    );
   });
 
   it('stops starting work when a status write fails, so nothing builds on a wrong queue', async () => {

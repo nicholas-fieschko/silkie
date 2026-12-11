@@ -172,10 +172,11 @@ Do not poll the run; its completion notice arrives on its own.
 After the call returns, two or three lines: how many items were ready per lane (`ready`), what
 was passed (`passed`: item limit, lanes, planners, merge at wrap-up, deploys), what the preflight did to
 the trunk (`moved`: the plan files it committed, a merge of the trunk into `auto/integration` and how
-it went, the fast-forward; the owner pushes it, if it has a remote), and that `/silkie:stop` winds the
-run down cleanly. With `resumedDeadRun` in the JSON, one more line: this run resumes its `items`,
-left in progress by run `runId` (or "an earlier run"), and `why` (the `resumed-dead-run` note
-has the sentence). Then one line naming the `notPlanned` items, the `needs-plan` items this run's
+it went, the fast-forward; the owner pushes it, if it has a remote), and that `/silkie:stop` stops the
+run cleanly, each item in flight at its next step (`/silkie:stop drain` lets them land first).
+With `resumedDeadRun` in the JSON, one more line: this run resumes its `items`, left in progress
+by run `runId` (or "an earlier run"), and `why` (the `resumed-dead-run` note has the sentence);
+an item with `stoppedAt` was stopped by `/silkie:stop` and resumes at that step. Then one line naming the `notPlanned` items, the `needs-plan` items this run's
 planners won't take and what holds each, ending "`/silkie:plan` takes them". None, no line.
 
 ## Updates for the owner

@@ -33,6 +33,7 @@ import {
   mark,
   NEVER_STARTED_MS,
   notPlanned,
+  parseCli,
   parseWake,
   parseRunArgs,
   parseStdinInput,
@@ -989,6 +990,25 @@ describe('preflight', () => {
     assert.equal(r.resumedDeadRun.quietMinutes, undefined);
     assert.match(r.resumedDeadRun.why, /no run marker/);
     assert.match(r.notes.join('\n'), /resumed-dead-run: W01 /);
+    assert.doesNotMatch(r.notes.join('\n'), /stopped by/);
+  });
+
+  it('says which step a fast stop left an item at', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const cfg = await projectConfig(dir);
+    mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      join(cfg.worktreeRoot, 'checkpoints', 'W01.json'),
+      JSON.stringify({ id: 'W01', at: 'review', record: {} }),
+    );
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun.items[0].stoppedAt, 'review');
+    assert.match(
+      r.notes.join('\n'),
+      /resumed-dead-run: W01 \([^)]*, stopped by \/silkie:stop before review\)/,
+    );
   });
 
   it('asks, as before, about a marker that names no transcript folder', async () => {
@@ -1994,7 +2014,25 @@ describe('stop', () => {
     const r = await stopRun(dir);
     assert.equal(r.file, join(cfg.worktreeRoot, 'STOP'));
     assert.equal(r.written, true);
-    assert.ok(existsSync(r.file));
+    assert.equal(r.mode, 'now');
+    assert.equal(readFileSync(r.file, 'utf8').trim(), 'now', 'a fast stop');
+  });
+
+  it('writes an empty STOP for a drain, and either rewrites the other', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: MINUTE });
+    const drain = await stopRun(dir, { drain: true });
+    assert.equal(drain.mode, 'drain');
+    assert.equal(readFileSync(drain.file, 'utf8'), '');
+    await stopRun(dir);
+    assert.equal(readFileSync(drain.file, 'utf8').trim(), 'now');
+    await stopRun(dir, { drain: true });
+    assert.equal(readFileSync(drain.file, 'utf8'), '');
+  });
+
+  it('takes --drain on the command line', () => {
+    assert.equal(parseCli(['stop', '--repo', '.', '--drain']).o.drain, true);
+    assert.equal(parseCli(['stop', '--repo', '.']).o.drain, undefined);
   });
 
   it('writes it for a run whose marker names no folder: it may well be going', async () => {

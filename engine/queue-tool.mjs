@@ -1504,6 +1504,8 @@ function cmdPick(o, trailers) {
   return {
     ok: true,
     stop,
+    // A fast stop (/silkie:stop), not a drain: items in flight stop at their next step too.
+    ...(stop ? { stopNow: stopNow(o['stop-file']) } : {}),
     assignments,
     ...(deployReady === undefined ? {} : { deployReady }),
     // The agent relaying this answer runs on a small model: the script checks the list it
@@ -2342,6 +2344,127 @@ function removeOwnMarker(file, { nonce, token } = {}) {
   rmSync(file);
   return { removed: true };
 }
+
+// ============ FAST STOP ============
+//
+// `/silkie:stop` writes STOP holding `now`; `/silkie:stop drain` writes it empty. A drain
+// starts nothing new and lets items in flight finish. A fast stop also ends each item in flight
+// at its next step boundary: the runner records how far the item got (the implementer's report,
+// the confirmed findings, the fix round, a resolved conflict) in a checkpoint beside the slots,
+// and leaves the item in progress over its slot's worktree. The next run's pick resumes the item
+// in that slot, and the runner reads the checkpoint back to go on from that step.
+export const STOP_NOW = 'now';
+export const stopNow = (file) =>
+  Boolean(file && existsSync(file) && readFileSync(file, 'utf8').trim() === STOP_NOW);
+
+const CHECKPOINT_STEPS = new Set(['review', 'fix', 'land']);
+export const checkpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.json`);
+// Once read, a checkpoint is kept under this name for the owner, and for a relay that has to be
+// sent again (--again), but never resumed from a second time: work after the step it names
+// (a fixer's edits, a rebase) would be replayed over.
+const usedCheckpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.used.json`);
+
+// JSON with every object's keys sorted, so the runner can sum the record it was relayed and
+// compare it with the sum of the record on disk, whatever order the relay wrote the keys in.
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .filter((k) => value[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function cmdStopCheck(o) {
+  const file = o['stop-file'];
+  if (!file) throw new Error('--stop-file is required');
+  return { ok: true, stop: existsSync(file), now: stopNow(file) };
+}
+
+// The item must be in progress in this slot on auto/integration: the record is only good for the
+// work in that slot's worktree.
+function cmdCheckpoint(o, trailers, readStdin) {
+  const spec = readSpec(readStdin, o);
+  if (!o.auto || !o.slot) throw new Error('--auto and --slot are required');
+  const { id, at, record } = spec;
+  if (!id || !CHECKPOINT_STEPS.has(at) || !record || typeof record !== 'object') {
+    throw new Error(
+      `a checkpoint needs an id, a step (${[...CHECKPOINT_STEPS].join(', ')}) and a record`,
+    );
+  }
+  const text = readQueueFile(o.repo);
+  const item = parseQueue(text).find((i) => i.id === id);
+  if (!item || item.status !== 'in-progress' || item.slot !== o.slot) {
+    throw new Error(
+      `${id} is not in progress in ${o.slot} on auto/integration (${item ? item.statusText : 'no such item'}); no checkpoint written`,
+    );
+  }
+  const file = checkpointFile(o.auto, id);
+  mkdirSync(dirname(file), { recursive: true });
+  const body = {
+    id,
+    slot: o.slot,
+    at,
+    anchor: inProgressAnchor(o.repo, id),
+    blockHash: blockHash(text, id),
+    written: new Date().toISOString(),
+    record,
+  };
+  const partial = `${file}.partial`;
+  writeFileSync(partial, `${JSON.stringify(body, null, 2)}\n`);
+  renameSync(partial, file);
+  return { ok: true, file, at };
+}
+
+// A resumed item's checkpoint, if a fast stop left one. `current` says whether it still
+// describes the item: the same slot, the same start (its "in progress" commit) and the same
+// entry. An entry the owner changed since (an Answer, a rescope) makes the step it names
+// unsafe to resume at, so the runner continues the implementer instead, telling it what the
+// earlier run reported. Reading it retires it (see usedCheckpointFile).
+function cmdResumePoint(o) {
+  if (!o.auto || !o.slot || !o.id)
+    throw new Error('--auto, --slot and --id are required');
+  const live = checkpointFile(o.auto, o.id);
+  const used = usedCheckpointFile(o.auto, o.id);
+  const file = existsSync(live) ? live : o.again && existsSync(used) ? used : null;
+  if (!file) return { ok: true, found: false };
+  let body;
+  try {
+    body = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    renameSync(file, used);
+    return {
+      ok: true,
+      found: false,
+      problem: `the checkpoint ${file} does not parse (${String(e.message || e).split('\n')[0]}); kept as ${used}`,
+    };
+  }
+  if (file === live) renameSync(live, used);
+  const text = readQueueFile(o.repo);
+  const stale = [];
+  if (body.id !== o.id) stale.push(`it is ${body.id}'s`);
+  if (body.slot !== o.slot) stale.push(`it was written in ${body.slot}`);
+  if (body.anchor !== inProgressAnchor(o.repo, o.id)) {
+    stale.push('the item was started again since');
+  }
+  if (body.blockHash !== blockHash(text, o.id)) {
+    stale.push(`the item's entry in ${QUEUE_REL} changed since`);
+  }
+  const record = body.record || {};
+  return {
+    ok: true,
+    found: true,
+    at: body.at,
+    current: !stale.length,
+    ...(stale.length ? { why: stale.join('; ') } : {}),
+    record,
+    recordHash: specHash(canonicalJson(record)),
+  };
+}
+
 function cmdRunEnd(o) {
   const file = o['run-file'];
   if (!file) throw new Error('--run-file is required');
@@ -2695,6 +2818,9 @@ const COMMANDS = {
   finish: cmdFinish,
   'run-start': cmdRunStart,
   'run-end': cmdRunEnd,
+  'stop-check': cmdStopCheck,
+  checkpoint: cmdCheckpoint,
+  'resume-point': cmdResumePoint,
   'next-id': cmdNextId,
   refresh: cmdRefresh,
 };

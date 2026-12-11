@@ -3,7 +3,7 @@
 //   node launch.mjs preflight --repo . [--stdin] [--args '<the skill's arguments>']
 //                             [--trailer '<line>']... [--commit-plans] [--force] [--dry-run]
 //   node launch.mjs mark --repo . --run <run id> --dir <transcript dir>
-//   node launch.mjs stop --repo .
+//   node launch.mjs stop --repo . [--drain]
 //   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
 //   node launch.mjs catch-up --repo . [--trailer '<line>']...
 //
@@ -27,8 +27,11 @@
 // `mark` records the launched run's id and transcript folder in its RUN marker, right after the
 // Workflow call that gave them: the runner's script can't know either.
 //
-// `stop` writes STOP under the config's worktree root, which the running run reads at its next
-// pick; with no live run it writes nothing.
+// `stop` writes STOP under the config's worktree root, holding `now`: a fast stop. The run
+// starts nothing new, and each item in flight stops at its next step boundary, its progress
+// recorded for the next run to resume from (queue-tool's checkpoint). With `--drain` STOP is
+// empty: items in flight finish, land or park. A STOP already there is rewritten, so either
+// can follow the other. With no live run it writes nothing.
 //
 // `questions` lists the items waiting on the owner's answer (`blocked: <owner> (see Question)`,
 // or the implementer's `blocked: question for <owner> …`) on auto/integration, where a run writes
@@ -53,6 +56,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { keepTrailers, loadConfig } from './config.mjs';
 import {
   affectsVerify,
+  checkpointFile,
   configure,
   countStatuses,
   LAUNCH_TAKEN,
@@ -62,6 +66,7 @@ import {
   NO_MERGE_FILE,
   parseQueue,
   readRunMarker,
+  STOP_NOW,
   run as runTool,
   writeRunMarker,
   trunkGuards,
@@ -396,6 +401,18 @@ export async function mark(repo, { run, dir } = {}) {
   return { ok: true, written: true, file, runId: run, dir };
 }
 
+// The step a fast stop (/silkie:stop) recorded for an item, if it left a checkpoint.
+function stoppedAt(project, id) {
+  try {
+    const { at } = JSON.parse(
+      readFileSync(checkpointFile(project.worktreeRoot, id), 'utf8'),
+    );
+    return at ? { stoppedAt: at } : {};
+  } catch {
+    return {};
+  }
+}
+
 // Items a run is working on: `in-progress` on auto/integration (where a run records it) or on the
 // trunk. A run that ended or died leaves them too, and the next run resumes them; whether a run
 // is live is the marker's to say (runLiveness), not theirs.
@@ -405,7 +422,7 @@ export function inProgressItems(repo, project) {
     if (!text) return;
     for (const i of parseQueue(text)) {
       if (i.status === 'in-progress' && !found.has(i.id)) {
-        found.set(i.id, { id: i.id, slot: i.slot, where });
+        found.set(i.id, { id: i.id, slot: i.slot, where, ...stoppedAt(project, i.id) });
       }
     }
   };
@@ -679,7 +696,12 @@ export async function preflight(
     });
   }
   const live = inProgressItems(repo, project);
-  const list = live.map((i) => `${i.id} (${i.slot}, on ${i.where})`).join(', ');
+  const list = live
+    .map(
+      (i) =>
+        `${i.id} (${i.slot}, on ${i.where}${i.stoppedAt ? `, stopped by /silkie:stop before ${i.stoppedAt}` : ''})`,
+    )
+    .join(', ');
   const liveness = runLiveness(project);
   const resuming = live.map((i) => i.id);
   const runName = liveness.runId ? `run ${liveness.runId}` : 'a run';
@@ -980,7 +1002,7 @@ export async function preflight(
 }
 
 // A stop request with no live run to read it would wait for the next run and stop that one.
-export async function stopRun(repo) {
+export async function stopRun(repo, { drain = false } = {}) {
   const project = await projectConfig(repo);
   const file = join(project.worktreeRoot, 'STOP');
   const run = runLiveness(project);
@@ -996,8 +1018,8 @@ export async function stopRun(repo) {
           : `run ${run.runId || 'unknown'} died (${run.why})`,
     };
   }
-  writeFileSync(file, '');
-  return { ok: true, written: true, file, run };
+  writeFileSync(file, drain ? '' : `${STOP_NOW}\n`);
+  return { ok: true, written: true, file, mode: drain ? 'drain' : 'now', run };
 }
 
 // Planning beside a run (plan § 1b): the trunk takes the run's work before an edit, so an answer
@@ -1200,7 +1222,7 @@ export function parseStdinInput(text) {
   return { argsText: o.argsText.join(' '), trailers: o.trailers };
 }
 
-function parseCli(argv) {
+export function parseCli(argv) {
   const [command, ...rest] = argv;
   const o = {
     trailers: [],
@@ -1218,6 +1240,7 @@ function parseCli(argv) {
     else if (flag === '--dry-run') o.dryRun = true;
     else if (flag === '--force') o.force = true;
     else if (flag === '--stdin') o.stdin = true;
+    else if (flag === '--drain') o.drain = true;
     else if (
       ['--repo', '--args', '--trailer', '--watch', '--seen', '--run', '--dir'].includes(
         flag,
@@ -1258,7 +1281,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       o.trailers.push(...input.trailers);
     }
     if (command === 'preflight') result = await preflight(o.repo, o);
-    else if (command === 'stop') result = await stopRun(o.repo);
+    else if (command === 'stop') result = await stopRun(o.repo, o);
     else if (command === 'mark') result = await mark(o.repo, o);
     else if (command === 'catch-up') result = await catchUp(o.repo, o);
     else if (command === 'questions') {

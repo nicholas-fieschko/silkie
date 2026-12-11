@@ -26,6 +26,8 @@ import {
   nextId,
   assignSlots,
   blockHash,
+  canonicalJson,
+  checkpointFile,
   configure,
   itemBlock,
   lintQueue,
@@ -1101,6 +1103,144 @@ describe("the run's marker", () => {
       assert.match(out.problem, /--run-file is required/);
     });
   }
+});
+
+describe('fast stop', () => {
+  const stopFile = (r) => join(r.auto, 'STOP');
+  const record = {
+    impl: {
+      summary: 'did A02',
+      questions: [],
+      decisionsMade: ['kept the old route'],
+      forOwner: [],
+      unmetCriteria: [],
+      followUps: [{ title: 'later', why: 'out of scope' }],
+      commitMessage: 'Do A02',
+    },
+  };
+  // A02 in progress in app, as a pick leaves it.
+  const started = () => {
+    const r = makeRepo();
+    const out = pick(r);
+    assert.equal(out.ok, true, out.problem);
+    assert.equal(r.queueAt(r.integration).A02.statusText, 'in-progress (app)');
+    return r;
+  };
+  const checkpoint = (r, spec, slot = 'app') =>
+    tool(r, 'checkpoint', { auto: r.auto, slot }, spec);
+  const resumePoint = (r, flags = {}) =>
+    tool(r, 'resume-point', { auto: r.auto, slot: 'app', id: 'A02', ...flags });
+
+  it('stop-check tells a fast stop from a drain, and no stop from either', () => {
+    const r = makeRepo();
+    const check = () => tool(r, 'stop-check', { 'stop-file': stopFile(r) });
+    assert.deepEqual(check(), { ok: true, stop: false, now: false });
+    writeFileSync(stopFile(r), '');
+    assert.deepEqual(check(), { ok: true, stop: true, now: false });
+    writeFileSync(stopFile(r), 'now\n');
+    assert.deepEqual(check(), { ok: true, stop: true, now: true });
+  });
+
+  it('a pick says which stop it met, and starts nothing under either', () => {
+    const r = makeRepo();
+    writeFileSync(stopFile(r), 'now\n');
+    const fast = pick(r);
+    assert.equal(fast.stop, true);
+    assert.equal(fast.stopNow, true);
+    assert.deepEqual(fast.assignments, []);
+    writeFileSync(stopFile(r), '');
+    const drain = pick(r);
+    assert.equal(drain.stop, true);
+    assert.equal(drain.stopNow, false);
+    assert.deepEqual(drain.assignments, []);
+  });
+
+  it('records an item in progress in its slot, and resumes it there once', () => {
+    const r = started();
+    const written = checkpoint(r, { id: 'A02', at: 'review', record });
+    assert.equal(written.ok, true, written.problem);
+    assert.equal(written.file, checkpointFile(r.auto, 'A02'));
+    const point = resumePoint(r);
+    assert.equal(point.found, true);
+    assert.equal(point.at, 'review');
+    assert.equal(point.current, true, point.why);
+    assert.deepEqual(point.record, record);
+    assert.equal(point.recordHash, specHash(canonicalJson(record)));
+    assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false, 'read once, retired');
+    assert.deepEqual(resumePoint(r), { ok: true, found: false });
+    // A relay that garbled the first answer reads the retired one again.
+    const again = resumePoint(r, { again: true });
+    assert.equal(again.found, true);
+    assert.deepEqual(again.record, record);
+  });
+
+  it('writes nothing for an item that is not in progress in that slot', () => {
+    const r = started();
+    for (const [spec, slot] of [
+      [{ id: 'A02', at: 'review', record }, 'app-2'], // in progress, in app
+      [{ id: 'A01', at: 'review', record }, 'app'], // done
+    ]) {
+      const out = checkpoint(r, spec, slot);
+      assert.equal(out.ok, false);
+      assert.match(out.problem, new RegExp(`${spec.id} is not in progress in ${slot}`));
+      assert.equal(existsSync(checkpointFile(r.auto, spec.id)), false);
+    }
+    const noStep = checkpoint(r, { id: 'A02', at: 'implement', record });
+    assert.equal(noStep.ok, false);
+    assert.match(noStep.problem, /a step \(review, fix, land\)/);
+  });
+
+  it("is out of date once the item's entry changes", () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'fix', record: { ...record, round: 1 } });
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      readFileSync(join(r.integration, QUEUE_REL), 'utf8').replace(
+        '### A02 · Second item\n',
+        '### A02 · Second item\n- Answer: use the new route.\n',
+      ),
+      'Nick answers A02',
+    );
+    const point = resumePoint(r);
+    assert.equal(point.found, true);
+    assert.equal(point.current, false);
+    assert.match(point.why, /entry in .*QUEUE\.md changed since/);
+    assert.deepEqual(point.record.impl, record.impl, 'the report still comes back');
+  });
+
+  it('is out of date once the item was started again, even with the same entry', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    // Set back to ready and started again: the entry reads as it did, the start is new.
+    const text = readFileSync(join(r.integration, QUEUE_REL), 'utf8');
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      text.replace('in-progress (app)', 'ready'),
+      'reset',
+    );
+    r.commit(r.integration, QUEUE_REL, text, 'queue: A02 in progress (app)');
+    const point = resumePoint(r);
+    assert.equal(point.current, false);
+    assert.match(point.why, /started again since/);
+  });
+
+  it('is out of date when read for another slot', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    const point = resumePoint(r, { slot: 'app-2' });
+    assert.equal(point.current, false);
+    assert.match(point.why, /written in app/);
+  });
+
+  it('sums a record the same whatever order its keys come in', () => {
+    assert.equal(
+      canonicalJson({ b: [1, { y: 2, x: 'a' }], a: null, c: undefined }),
+      canonicalJson({ a: null, b: [1, { x: 'a', y: 2 }] }),
+    );
+    assert.notEqual(canonicalJson({ a: [1, 2] }), canonicalJson({ a: [2, 1] }));
+  });
 });
 
 describe('pick', () => {
