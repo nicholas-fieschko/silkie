@@ -29,7 +29,9 @@ On `"written": true`, tell the owner in two or three lines what happens next:
   as usual, then wrap-up runs and removes the file.
 
 Either can follow the other while the run goes on: `/silkie:stop` after a drain turns it into a
-fast stop. To take the stop back before the run sees it: `rm <file>`.
+fast stop, and `/silkie:stop drain` after a fast stop lets the items not yet stopped finish
+(those already stopped stay stopped, and resume next run). To take the stop back before the run
+sees it: `rm <file>`.
 
 On `"written": false`, nothing was written, because there is no run to stop: say so in `why`'s
 words (no run is going, or the last one died). A stop request left for nobody would stop the

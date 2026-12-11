@@ -699,7 +699,7 @@ export async function preflight(
   const list = live
     .map(
       (i) =>
-        `${i.id} (${i.slot}, on ${i.where}${i.stoppedAt ? `, stopped by /silkie:stop before ${i.stoppedAt}` : ''})`,
+        `${i.id} (${i.slot}, on ${i.where}${i.stoppedAt ? `, stopped by /silkie:stop before ${i.stoppedAt === 'implement' ? 'its next implement round' : i.stoppedAt}` : ''})`,
     )
     .join(', ');
   const liveness = runLiveness(project);

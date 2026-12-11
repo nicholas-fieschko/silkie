@@ -579,16 +579,171 @@ describe('a fast stop', () => {
     assert.match(readItem(world, 'A01'), /resolved a rebase conflict .* in a\.ts/);
   });
 
-  it('stops between implement rounds with nothing to record: the worktree holds the work', async () => {
+  it("stops between implement rounds, and continues next run with the last round's report", async () => {
     const world = makeWorld({
-      implement: { A01: { ...doneImpl('A01'), status: 'continue', verifyPassed: false } },
+      implement: {
+        A01: { ...reported, status: 'continue', verifyPassed: false },
+      },
       stopAfter: { 'implement:A01': true },
     });
     const { queue, result } = await runWith(world, ONE_APP);
     assert.equal(queue.A01.statusText, 'in-progress (app)');
     assert.ok(!world.events.includes('implement:A01:r2'), world.events.join(' '));
     assert.equal(result.outcomes[0].at, 'implement');
-    assert.ok(!world.checkpoints.A01);
+    assert.equal(world.checkpoints.A01.at, 'implement');
+
+    const again = await nextRun(world, { implement: {} });
+    const prompt = world.prompts['implement:A01'];
+    assert.match(prompt, /An earlier run stopped this item between implement rounds/);
+    assert.match(prompt, /kept the old route/);
+    assert.match(
+      again.logs.join('\n'),
+      /continuing its implementer, given the report a stop left/,
+    );
+    assert.equal(again.queue.A01.status, 'done');
+  });
+
+  it('resumes a checkpoint whose implementer left out followUps, which is none', async () => {
+    const { followUps, ...noFollowUps } = reported;
+    const world = makeWorld({
+      implement: { A01: noFollowUps },
+      stopAfter: { 'implement:A01': true },
+    });
+    await runWith(world, ONE_APP);
+    assert.deepEqual(world.checkpoints.A01.record.impl.followUps, []);
+    // As a hand-made or older checkpoint might hold it: lists left out are none.
+    delete world.checkpoints.A01.record.impl.followUps;
+    delete world.checkpoints.A01.record.impl.decisionsMade;
+    const again = await nextRun(world);
+    assert.ok(!ran(world, /^start:A01/), world.events.join(' '));
+    assert.equal(again.queue.A01.status, 'done');
+  });
+
+  const withVerdict = [{ finding, verdict: { real: true, fixIsSound: true } }];
+  for (const [what, at, record] of [
+    [
+      'a report that is not one',
+      'review',
+      { impl: { ...reported, decisionsMade: 'kept it' } },
+    ],
+    [
+      'a fix round out of range',
+      'fix',
+      { impl: reported, review: { confirmed: withVerdict, unverified: [] }, round: 0 },
+    ],
+    [
+      'a finding with no verdict',
+      'fix',
+      { impl: reported, review: { confirmed: [{ finding }], unverified: [] }, round: 1 },
+    ],
+    ['a fix round with no review', 'fix', { impl: reported, round: 1 }],
+  ]) {
+    it(`continues the implementer from a checkpoint with ${what}`, async () => {
+      const world = makeWorld();
+      inProgress(world);
+      world.checkpoints.A01 = { at, record };
+      const { logs } = await runWith(world, ONE_APP);
+      assert.ok(ran(world, /^start:A01/), world.events.join(' '));
+      assert.match(
+        logs.join('\n'),
+        new RegExp(`out of date \\(its record is incomplete for ${at}\\)`),
+      );
+    });
+  }
+
+  it('keeps what nobody could verify across a resume at a fix round and at landing', async () => {
+    for (const at of ['fix', 'land']) {
+      const world = makeWorld();
+      inProgress(world);
+      world.checkpoints.A01 = {
+        at,
+        record: {
+          impl: reported,
+          review: {
+            confirmed:
+              at === 'fix'
+                ? [{ finding, verdict: { real: true, fixIsSound: true } }]
+                : [],
+            unverified: ['the iOS build on a device'],
+          },
+          ...(at === 'fix' ? { round: 1 } : {}),
+        },
+      };
+      const { queue } = await runWith(world, ONE_APP);
+      assert.equal(queue.A01.status, 'done', at);
+      assert.match(readItem(world, 'A01'), /the iOS build on a device/, at);
+    }
+  });
+
+  it("records the fix round's unverified notes in the checkpoint", async () => {
+    const world = makeWorld({
+      review: { A01: { ...reviewed, unverified: ['the iOS build on a device'] } },
+    });
+    world.agent = ((inner) => async (prompt, opts) => {
+      const answer = await inner(prompt, opts);
+      if (opts.label.startsWith('verify:A01:')) world.stopNow = true;
+      return answer;
+    })(world.agent);
+    await runWith(world, ONE_APP);
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'fix', world.events.join(' '));
+    assert.deepEqual(cp.record.review.unverified, ['the iOS build on a device']);
+  });
+
+  it('does not stop on a stop-check relay that says so wrongly', async () => {
+    const world = makeWorld({ stopCheckSays: { ok: true, stop: true, now: true } });
+    const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 1 } });
+    assert.equal(queue.A01.status, 'done');
+    assert.equal(queue.A02.status, 'done', 'the run goes on');
+    assert.equal(result.stopRequested, false);
+    assert.ok(!Object.keys(world.checkpoints).length);
+  });
+
+  it('lets a drain take back a fast stop for items not yet stopped', async () => {
+    // The pick that starts A02 meets the fast stop; A01's next boundary then meets the drain.
+    const world = makeWorld({
+      durations: { A01: 60, A02: 5 },
+      stopAfter: { 'implement:A02': true },
+    });
+    world.agent = ((inner) => async (prompt, opts) => {
+      const answer = await inner(prompt, opts);
+      if (opts.label === 'checkpoint:A02:review') {
+        world.stopNow = false;
+        world.stop = true; // the owner's /silkie:stop drain
+      }
+      return answer;
+    })(world.agent);
+    const { queue, result, logs } = await runWith(world, {
+      lanes: ['app'],
+      slots: { app: 2 },
+    });
+    assert.equal(world.checkpoints.A02.at, 'review');
+    assert.equal(queue.A01.status, 'done', `A01 finishes: ${world.events.join(' ')}`);
+    assert.match(logs.join('\n'), /Stop requested \(drain\) in place of the fast stop/);
+    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop drain)');
+    assert.deepEqual(
+      world.calls.map((c) => c.label).filter((l) => l.startsWith('checkpoint:A01')),
+      ['checkpoint:A01:review'],
+      'once the drain is known, no more checkpoints are tried',
+    );
+  });
+
+  it('tells the implementer where a checkpoint is that never came back intact', async () => {
+    const garbled = {
+      ok: true,
+      found: true,
+      at: 'review',
+      current: true,
+      record: { impl: reported },
+      recordHash: 'nope',
+    };
+    const world = makeWorld({ resumePoints: { A01: [garbled, garbled] } });
+    inProgress(world);
+    await runWith(world, ONE_APP);
+    assert.match(
+      world.prompts['implement:A01'],
+      /recorded its progress in \/[^ ]*\/checkpoints\/A01\.used\.json, which could not be read back here/,
+    );
   });
 
   it('turns a drain into a fast stop when /silkie:stop follows it', async () => {
@@ -628,7 +783,13 @@ describe('a fast stop', () => {
       why: "the item's entry in QUEUE.md changed since",
       record: { impl: reported, review: { confirmed: [], unverified: [] }, round: 1 },
     };
+    // Its first round goes on to a second: that one has the earlier report too.
+    world.implement.A01 = { ...doneImpl('A01'), status: 'continue', verifyPassed: false };
+    world.onStart = (id, w) => {
+      if (w.events.includes('implement:A01:r2')) w.implement.A01 = doneImpl('A01');
+    };
     const { queue, logs } = await runWith(world, ONE_APP);
+    assert.match(world.prompts['implement:A01:r2'], /kept the old route/);
     const prompt = world.prompts['implement:A01'];
     assert.match(
       prompt,
@@ -661,7 +822,10 @@ describe('a fast stop', () => {
     inProgress(lost);
     const { logs } = await runWith(lost, ONE_APP);
     assert.ok(ran(lost, /^start:A01/), 'the implementer goes on from the worktree');
-    assert.match(logs.join('\n'), /could not be read back intact/);
+    assert.match(
+      logs.join('\n'),
+      /could not be read back intact; continuing the implementer, told to read it/,
+    );
   });
 
   it('does not resume a retry anywhere but at its landing', async () => {

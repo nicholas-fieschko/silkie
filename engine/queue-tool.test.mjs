@@ -1119,15 +1119,17 @@ describe('fast stop', () => {
     },
   };
   // A02 in progress in app, as a pick leaves it.
+  // A02 in progress in app, as a pick leaves it, and then a fast stop.
   const started = () => {
     const r = makeRepo();
     const out = pick(r);
     assert.equal(out.ok, true, out.problem);
     assert.equal(r.queueAt(r.integration).A02.statusText, 'in-progress (app)');
+    writeFileSync(stopFile(r), 'now\n');
     return r;
   };
   const checkpoint = (r, spec, slot = 'app') =>
-    tool(r, 'checkpoint', { auto: r.auto, slot }, spec);
+    tool(r, 'checkpoint', { auto: r.auto, slot, 'stop-file': stopFile(r) }, spec);
   const resumePoint = (r, flags = {}) =>
     tool(r, 'resume-point', { auto: r.auto, slot: 'app', id: 'A02', ...flags });
 
@@ -1167,11 +1169,62 @@ describe('fast stop', () => {
     assert.deepEqual(point.record, record);
     assert.equal(point.recordHash, specHash(canonicalJson(record)));
     assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false, 'read once, retired');
-    assert.deepEqual(resumePoint(r), { ok: true, found: false });
-    // A relay that garbled the first answer reads the retired one again.
+    // A relay that garbled the first answer reads the retired one again, as it was.
     const again = resumePoint(r, { again: true });
-    assert.equal(again.found, true);
+    assert.equal(again.current, true, again.why);
     assert.deepEqual(again.record, record);
+    // Read later without --again (the resume ended before its next checkpoint): its report
+    // still comes back, never its step.
+    const later = resumePoint(r);
+    assert.equal(later.found, true);
+    assert.equal(later.current, false);
+    assert.match(later.why, /resumed from it already/);
+    assert.deepEqual(later.record, record);
+  });
+
+  it('forgets a retired report once the item was started again', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    resumePoint(r);
+    const text = readFileSync(join(r.integration, QUEUE_REL), 'utf8');
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      text.replace('in-progress (app)', 'ready'),
+      'reset',
+    );
+    r.commit(r.integration, QUEUE_REL, text, 'queue: A02 in progress (app)');
+    assert.deepEqual(resumePoint(r), { ok: true, found: false });
+  });
+
+  it('writes no checkpoint unless STOP asks for a fast stop, whatever the runner was told', () => {
+    const r = started();
+    writeFileSync(stopFile(r), '');
+    const drain = checkpoint(r, { id: 'A02', at: 'review', record });
+    assert.equal(drain.ok, false);
+    assert.equal(drain.noFastStop, true);
+    assert.equal(drain.drain, true);
+    rmSync(stopFile(r));
+    const none = checkpoint(r, { id: 'A02', at: 'review', record });
+    assert.equal(none.noFastStop, true);
+    assert.equal(none.drain, false);
+    assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false);
+  });
+
+  it("reads another item's checkpoint, or one that does not parse, as none to resume", () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    const file = checkpointFile(r.auto, 'A02');
+    const body = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...body, id: 'A04' }));
+    const other = resumePoint(r);
+    assert.equal(other.current, false);
+    assert.match(other.why, /it is A04's/);
+    writeFileSync(file, '{ torn');
+    const torn = resumePoint(r);
+    assert.equal(torn.found, false);
+    assert.match(torn.problem, /does not parse/);
+    assert.equal(existsSync(file), false, 'kept aside, not read again as a live one');
   });
 
   it('writes nothing for an item that is not in progress in that slot', () => {
@@ -1185,9 +1238,9 @@ describe('fast stop', () => {
       assert.match(out.problem, new RegExp(`${spec.id} is not in progress in ${slot}`));
       assert.equal(existsSync(checkpointFile(r.auto, spec.id)), false);
     }
-    const noStep = checkpoint(r, { id: 'A02', at: 'implement', record });
+    const noStep = checkpoint(r, { id: 'A02', at: 'plan', record });
     assert.equal(noStep.ok, false);
-    assert.match(noStep.problem, /a step \(review, fix, land\)/);
+    assert.match(noStep.problem, /a step \(implement, review, fix, land\)/);
   });
 
   it("is out of date once the item's entry changes", () => {

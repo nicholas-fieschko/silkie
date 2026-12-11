@@ -2357,11 +2357,12 @@ export const STOP_NOW = 'now';
 export const stopNow = (file) =>
   Boolean(file && existsSync(file) && readFileSync(file, 'utf8').trim() === STOP_NOW);
 
-const CHECKPOINT_STEPS = new Set(['review', 'fix', 'land']);
+const CHECKPOINT_STEPS = new Set(['implement', 'review', 'fix', 'land']);
 export const checkpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.json`);
-// Once read, a checkpoint is kept under this name for the owner, and for a relay that has to be
-// sent again (--again), but never resumed from a second time: work after the step it names
-// (a fixer's edits, a rebase) would be replayed over.
+// Once read, a checkpoint is kept under this name: for a relay that has to be read again
+// (--again), and, should that resume end before its next checkpoint (a run that dies), as the
+// earlier report of the same start. It is never resumed from a second time: work after the step
+// it names (a fixer's edits, a rebase) would be replayed over.
 const usedCheckpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.used.json`);
 
 // JSON with every object's keys sorted, so the runner can sum the record it was relayed and
@@ -2385,10 +2386,22 @@ function cmdStopCheck(o) {
 }
 
 // The item must be in progress in this slot on auto/integration: the record is only good for the
-// work in that slot's worktree.
+// work in that slot's worktree. And STOP must ask for a fast stop: the runner learnt of it
+// through a relay, and a relay's slip must not stop an item (or, through it, the run).
 function cmdCheckpoint(o, trailers, readStdin) {
   const spec = readSpec(readStdin, o);
-  if (!o.auto || !o.slot) throw new Error('--auto and --slot are required');
+  if (!o.auto || !o.slot || !o['stop-file']) {
+    throw new Error('--auto, --slot and --stop-file are required');
+  }
+  if (!stopNow(o['stop-file'])) {
+    const drain = existsSync(o['stop-file']);
+    return {
+      ok: false,
+      noFastStop: true,
+      drain,
+      problem: `${o['stop-file']} ${drain ? 'asks for a drain' : 'is not there'}, not a fast stop; no checkpoint written`,
+    };
+  }
   const { id, at, record } = spec;
   if (!id || !CHECKPOINT_STEPS.has(at) || !record || typeof record !== 'object') {
     throw new Error(
@@ -2429,8 +2442,11 @@ function cmdResumePoint(o) {
     throw new Error('--auto, --slot and --id are required');
   const live = checkpointFile(o.auto, o.id);
   const used = usedCheckpointFile(o.auto, o.id);
-  const file = existsSync(live) ? live : o.again && existsSync(used) ? used : null;
+  const file = existsSync(live) ? live : existsSync(used) ? used : null;
   if (!file) return { ok: true, found: false };
+  // A retired checkpoint, read without --again: a resume from it began and ended before the next
+  // checkpoint. Its report still holds for the same start, never its step.
+  const resumedOnce = file === used && !o.again;
   let body;
   try {
     body = JSON.parse(readFileSync(file, 'utf8'));
@@ -2447,11 +2463,15 @@ function cmdResumePoint(o) {
   const stale = [];
   if (body.id !== o.id) stale.push(`it is ${body.id}'s`);
   if (body.slot !== o.slot) stale.push(`it was written in ${body.slot}`);
-  if (body.anchor !== inProgressAnchor(o.repo, o.id)) {
-    stale.push('the item was started again since');
-  }
+  const restarted = body.anchor !== inProgressAnchor(o.repo, o.id);
+  if (restarted) stale.push('the item was started again since');
   if (body.blockHash !== blockHash(text, o.id)) {
     stale.push(`the item's entry in ${QUEUE_REL} changed since`);
+  }
+  // A retired report of an attempt since superseded is no one's to carry over.
+  if (resumedOnce) {
+    if (restarted) return { ok: true, found: false };
+    stale.push('a run resumed from it already, and ended before it could record more');
   }
   const record = body.record || {};
   return {

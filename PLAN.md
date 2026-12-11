@@ -623,4 +623,7 @@ resumed item; the runner reads the checkpoint (`resume-point`, which retires it 
 step. A checkpoint whose entry changed since (an Answer, a rescope), whose item was started
 again, or that was written in another slot is not resumed from: the implementer continues from
 the worktree, given the earlier report to carry over. A checkpoint that can't be written ends
-nothing: the item goes on. Between implement rounds nothing is recorded; the worktree holds it.
+nothing: the item goes on, and the tool writes one only while STOP asks for a fast stop, so a
+relay's slip stops nothing. A stop between implement rounds records that round's report, which
+the continuation is given. A drain written after a fast stop lets the items not yet stopped
+finish.

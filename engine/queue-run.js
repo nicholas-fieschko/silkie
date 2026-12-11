@@ -1286,8 +1286,9 @@ const STOP_CHECK_SCHEMA = {
   },
   required: ['ok'],
 };
-// Whether a fast stop is in effect. A check that didn't run reads as no stop: the item goes on,
-// as it would have before fast stops existed, and the next boundary checks again.
+// Whether a fast stop may be in effect. A check that didn't run reads as no stop: the item goes
+// on, as it would have before fast stops existed, and the next boundary checks again. A relay
+// that says yes wrongly costs one refused checkpoint: the tool reads STOP itself before writing.
 async function fastStopSeen(item, at, n = 1) {
   if (stopNow) return true;
   const r = await runTool(
@@ -1296,8 +1297,7 @@ async function fastStopSeen(item, at, n = 1) {
     toolCommand('stop-check', { repo: INTEGRATION, 'stop-file': STOP_FILE }),
     STOP_CHECK_SCHEMA,
   );
-  if (r && r.ok && r.now) noteFastStop();
-  return stopNow;
+  return Boolean(r && r.ok && r.now);
 }
 
 const STOP_STEPS = {
@@ -1321,30 +1321,65 @@ const CHECKPOINT_SCHEMA = {
     ok: { type: 'boolean' },
     file: { type: 'string' },
     at: { type: 'string' },
+    noFastStop: { type: 'boolean' },
+    drain: { type: 'boolean' },
     problem: { type: 'string' },
   },
   required: ['ok'],
 };
+
+// The implementer's lists, as the runner reads them elsewhere: one left out (followUps is not
+// required) is none.
+const IMPL_LISTS = [
+  'questions',
+  'decisionsMade',
+  'forOwner',
+  'unmetCriteria',
+  'followUps',
+];
+const withLists = (impl) => ({
+  ...impl,
+  ...Object.fromEntries(IMPL_LISTS.map((k) => [k, (impl && impl[k]) || []])),
+});
+
 // At a step boundary: the item's outcome if a fast stop ends it here, else null. A checkpoint
-// that can't be written ends nothing: the item goes on, so no work is lost to the stop.
+// that can't be written ends nothing: the item goes on, so no work is lost to the stop. The tool
+// writes one only while STOP asks for a fast stop; one it refuses for that reason means the stop
+// this runner took for fast was a relay's slip, or the owner has since asked for a drain.
 async function stopAt(slot, item, at, record, n = 1) {
   if (!(await fastStopSeen(item, at, n))) return null;
-  const written = await runTool(
-    `checkpoint:${item.id}:${at}${n > 1 ? `:r${n}` : ''}`,
-    'Queue',
-    toolCommand(
-      'checkpoint',
-      { repo: INTEGRATION, auto: AUTO, slot: slot.id },
-      { id: item.id, at, record },
+  // Under the lock: the tool hashes the item's entry, which a pick or a landing may be writing.
+  const written = await locked(() =>
+    runTool(
+      `checkpoint:${item.id}:${at}${n > 1 ? `:r${n}` : ''}`,
+      'Queue',
+      toolCommand(
+        'checkpoint',
+        { repo: INTEGRATION, auto: AUTO, slot: slot.id, 'stop-file': STOP_FILE },
+        { id: item.id, at, record: { ...record, impl: withLists(record.impl) } },
+      ),
+      CHECKPOINT_SCHEMA,
     ),
-    CHECKPOINT_SCHEMA,
   );
+  if (written && written.noFastStop) {
+    if (stopNow) {
+      stopNow = false;
+      if (written.drain && stopReason === FAST_STOP) stopReason = DRAIN_STOP;
+      log(
+        written.drain
+          ? 'Stop requested (drain) in place of the fast stop: items in flight not yet stopped finish'
+          : `${STOP_FILE} no longer asks for a fast stop; items in flight go on`,
+      );
+    }
+    return null;
+  }
   if (!written || !written.ok) {
     log(
       `[${slot.id}] ${item.id}: the stop could not record its progress (${written ? written.problem : 'the checkpoint agent did not run'}); it goes on instead`,
     );
     return null;
   }
+  noteFastStop();
   log(
     `[${slot.id}] ${item.id}: stopped before ${STOP_STEPS[at]}; recorded in ${written.file}`,
   );
@@ -1382,11 +1417,11 @@ const RESUME_POINT_SCHEMA = {
   required: ['ok'],
 };
 const isList = (v) => Array.isArray(v);
+// A list the implementer left out is none (withLists); one that is something else is not a report.
 const usableImpl = (impl) =>
   Boolean(impl) &&
-  ['questions', 'decisionsMade', 'forOwner', 'unmetCriteria', 'followUps'].every((k) =>
-    isList(impl[k]),
-  );
+  typeof impl === 'object' &&
+  IMPL_LISTS.every((k) => impl[k] === undefined || isList(impl[k]));
 const usableReview = (review) =>
   Boolean(review) &&
   isList(review.unverified) &&
@@ -1395,7 +1430,7 @@ const usableReview = (review) =>
 // What a record must hold to resume at its step; anything less continues the implementer.
 function usableRecord(at, record) {
   if (!record || !usableImpl(record.impl)) return false;
-  if (at === 'review') return true;
+  if (at === 'implement' || at === 'review') return true;
   if (!usableReview(record.review)) return false;
   if (at === 'fix') {
     return (
@@ -1411,7 +1446,8 @@ function usableRecord(at, record) {
 }
 
 // A resumed item's checkpoint, read back through a relay: its sum must match what the tool read,
-// or it is read once more on the steps model. Null when there is none to use.
+// or it is read once more on the steps model. Null when there is none. One that never comes back
+// intact is still on disk, retired: the implementer is told where, to read the report itself.
 async function resumePoint(slot, item) {
   const read = (again) => {
     const label = `resume-point:${item.id}${again ? ':again' : ''}`;
@@ -1432,9 +1468,11 @@ async function resumePoint(slot, item) {
         })
       : runTool(label, 'Queue', command, RESUME_POINT_SCHEMA);
   };
+  // Under the lock: the tool hashes the item's entry, which a pick or a landing may be writing.
+  const readLocked = (again) => locked(() => read(again));
   const intact = (p) =>
     p && p.ok && p.found && specHash(canonicalJson(p.record || {})) === p.recordHash;
-  let point = await read(false);
+  let point = await readLocked(false);
   if (point && point.ok && !point.found) {
     if (point.problem) log(`[${slot.id}] ${item.id}: ${point.problem}`);
     return null;
@@ -1443,18 +1481,25 @@ async function resumePoint(slot, item) {
     log(
       `[${slot.id}] ${item.id}: its checkpoint ${point ? 'came back changed in copying' : 'could not be read'}; reading it once more`,
     );
-    point = await read(true);
+    point = await readLocked(true);
   }
   if (!intact(point)) {
     log(
-      `[${slot.id}] ${item.id}: its checkpoint could not be read back intact; resuming the implementer from its worktree instead`,
+      `[${slot.id}] ${item.id}: its checkpoint could not be read back intact; continuing the implementer, told to read it from ${AUTO}/checkpoints/${item.id}.used.json`,
     );
-    return null;
+    return {
+      unreadable: true,
+      current: false,
+      file: `${AUTO}/checkpoints/${item.id}.used.json`,
+      why: 'its record could not be relayed here intact',
+    };
   }
   if (point.current && !usableRecord(point.at, point.record)) {
     return { ...point, current: false, why: `its record is incomplete for ${point.at}` };
   }
-  return point;
+  return usableImpl(point.record.impl)
+    ? { ...point, record: { ...point.record, impl: withLists(point.record.impl) } }
+    : point;
 }
 
 // ============ ONE ITEM ============
@@ -1480,7 +1525,11 @@ const withoutLandingVerify = (unmet) =>
 // A checkpoint the next run couldn't resume from (the entry changed since, or the item was started
 // again) still holds what the earlier implementer reported, which its continuation carries over.
 const earlierReport = (earlier) => {
-  const impl = earlier && earlier.record && earlier.record.impl;
+  if (!earlier) return '';
+  if (earlier.unreadable) {
+    return `\nAn earlier run stopped this item and recorded its progress in ${earlier.file}, which could not be read back here. Read that file: its record.impl is what that run's implementer reported. Check the work in WORKTREE against the entry as it stands now, and carry over each decision, follow-up and note that still holds, since nothing else records them.\n`;
+  }
+  const impl = earlier.record && earlier.record.impl;
   if (!impl) return '';
   const report = {
     summary: impl.summary,
@@ -1491,15 +1540,20 @@ const earlierReport = (earlier) => {
     questions: impl.questions,
     commitMessage: impl.commitMessage,
   };
-  return `\nAn earlier run stopped this item after its implementer finished, before ${STOP_STEPS[earlier.at] || earlier.at}. It can't go on from there (${earlier.why || 'its record is out of date'}), so check the work in WORKTREE against the entry as it stands now. That implementer reported the JSON below: carry over each decision, follow-up and note that still holds, since nothing else records them.\n${JSON.stringify(report)}\n`;
+  const how =
+    earlier.at === 'implement'
+      ? 'An earlier run stopped this item between implement rounds.'
+      : `An earlier run stopped this item after its implementer finished, before ${STOP_STEPS[earlier.at] || earlier.at}. It can't go on from there (${earlier.why || 'its record is out of date'}), so check the work in WORKTREE against the entry as it stands now.`;
+  return `\n${how} That implementer reported the JSON below: carry over each decision, follow-up and note that still holds, since nothing else records them.\n${JSON.stringify(report)}\n`;
 };
 
 async function implement(slot, item, setup, earlier = null) {
   let impl = null;
   for (let round = 1; round <= IMPLEMENT_ROUNDS; round++) {
     // Between rounds the work is in WORKTREE and PROGRESS.md, as a resumed item expects.
-    if (round > 1 && (await fastStopSeen(item, 'implement', round))) {
-      return { ...impl, status: 'stopped' };
+    if (round > 1) {
+      const stopped = await stopAt(slot, item, 'implement', { impl }, round);
+      if (stopped) return { ...impl, status: 'stopped', stopped };
     }
     impl = await agent(
       `Implement one item from the work queue, unattended. ${OWNER} is not available to answer
@@ -1511,7 +1565,7 @@ QUEUE ITEM: ${item.id} · ${item.title}
 Read its full entry in ${QUEUE}: Plan, Scope, Done when, and any Answer ${OWNER} wrote. The runner
 owns QUEUE.md: it has already marked this item in progress, and records the outcome itself.
 Don't edit QUEUE.md in WORKTREE. ${ARCHIVED}
-${round > 1 || item.resumed ? `\nThis is a CONTINUATION (round ${round}${item.resumed ? ', resumed from an earlier run' : ''}). WORKTREE may hold uncommitted work for this item: read the item's PROGRESS.md and continue from there. Do not start over.\n` : ''}${round === 1 ? earlierReport(earlier) : ''}${setupNotesFor(setup, item)}
+${round > 1 || item.resumed ? `\nThis is a CONTINUATION (round ${round}${item.resumed ? ', resumed from an earlier run' : ''}). WORKTREE may hold uncommitted work for this item: read the item's PROGRESS.md and continue from there. Do not start over.\n` : ''}${earlierReport(earlier)}${setupNotesFor(setup, item)}
 Step 0, first round only, if WORKTREE has no uncommitted changes:
 \`git -C ${slot.dir} merge --ff-only auto/integration\`, then install dependencies if the
 lockfile changed. Run no baseline verify: the full one runs once, at landing.
@@ -2182,16 +2236,22 @@ async function runItem(slot, item, setup) {
     // A retry only ever stops at landing (fixAgain and the land retry check nowhere else), and
     // its own path rebuilds everything else: any other record is not its own, and goes unused.
     if (point && (item.landRetry || item.fixRetry) && point.at !== 'land') point = null;
-    if (point && point.current) {
+    if (point && point.current && point.at !== 'implement') {
       resumeAt = point;
       log(
         `[${slot.id}] ${item.id}: resuming at ${STOP_STEPS[point.at]}, where a stop left it`,
       );
     } else if (point) {
       earlier = point;
-      log(
-        `[${slot.id}] ${item.id}: its checkpoint (before ${STOP_STEPS[point.at] || point.at}) is out of date (${point.why}); continuing the implementer instead`,
-      );
+      if (point.current) {
+        log(
+          `[${slot.id}] ${item.id}: continuing its implementer, given the report a stop left`,
+        );
+      } else if (!point.unreadable) {
+        log(
+          `[${slot.id}] ${item.id}: its checkpoint (before ${STOP_STEPS[point.at] || point.at}) is out of date (${point.why}); continuing the implementer instead`,
+        );
+      }
     }
   }
   if (resumeAt && resumeAt.at === 'land') {
@@ -2241,7 +2301,7 @@ async function runItem(slot, item, setup) {
       },
     );
   }
-  if (impl.status === 'stopped') return stoppedOutcome(slot, item, 'implement');
+  if (impl.status === 'stopped') return impl.stopped;
   if (impl.status === 'failed' || !impl.verifyPassed) {
     return parkWith(`needs-review: ${firstLine(impl.summary)}`, impl.summary);
   }

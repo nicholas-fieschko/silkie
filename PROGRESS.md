@@ -638,3 +638,27 @@ PLAN.md § "A fast stop that loses nothing" has the decisions.
   resumes from a landing checkpoint.
 - Every new test was checked by mutation: 22 mutations of the new code, each caught.
 - Cost: about three to five small tool agents more per item, stopped or not.
+
+**Two reviews** (fresh agents, given the commit and the requirements) found no data loss in the
+normal path but these, all fixed:
+
+- _A checkpoint whose implementer left out `followUps`_ (not required by its schema, so most
+  items) read as incomplete, and the next run threw the stop's work away. Lists left out are
+  none, on writing and on reading.
+- _A stop-check relay that wrongly said `now`_ would have stopped every item and the run, in
+  runs nobody stopped. The checkpoint tool now reads STOP itself and refuses unless it asks for
+  a fast stop; the runner takes the stop as real only once a checkpoint is written.
+- _The report could still be lost_: a record never relayed intact (the implementer is now told
+  the retired file's path to read), a resumed run that died before its next checkpoint (a
+  retired record still comes back as the earlier report of the same start), and rounds after
+  the first (every round now gets it). A stop between implement rounds records that round's
+  report too.
+- _A drain after a fast stop_ did nothing once the runner had seen the fast one; it now lets the
+  items not yet stopped finish, as the skill says.
+- `checkpoint` and `resume-point` run under the lock, since both hash the item's entry.
+- `usableRecord` and `unverified` had no test that could fail; now each guard has one (22 more
+  mutations, each caught).
+- Not changed: the three to five small agents per item (the owner chose this cost with the
+  plan); no check before an item's first implement round (a pick never starts one after a stop
+  it has seen); retired checkpoints stay under `checkpoints/` (small, and they serve the case
+  above); the preflight names a checkpoint's step even when it has gone out of date.

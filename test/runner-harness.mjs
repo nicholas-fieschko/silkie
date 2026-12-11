@@ -248,10 +248,20 @@ export function createHarness({ project, queue, run = script }) {
         case 'pick':
           return pick(prompt);
         case 'stop-check':
+          if (world.stopCheckSays) return world.stopCheckSays;
           return { ok: true, stop: world.stopNow || world.stop, now: world.stopNow };
         case 'checkpoint': {
           const spec = specIn(prompt);
           if (world.checkpointFails) return { ok: false, problem: world.checkpointFails };
+          // The tool reads STOP itself, whatever the stop-check's relay said.
+          if (!world.stopNow) {
+            return {
+              ok: false,
+              noFastStop: true,
+              drain: world.stop,
+              problem: 'not a fast stop',
+            };
+          }
           world.checkpoints[spec.id] = { ...spec, slot: flag(prompt, 'slot') };
           world.events.push(`checkpoint:${spec.id}:${spec.at}`);
           return { ok: true, file: `/auto/checkpoints/${spec.id}.json`, at: spec.at };
