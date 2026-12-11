@@ -1297,6 +1297,39 @@ describe('fast stop', () => {
     assert.match(point.why, /written in app/);
   });
 
+  it('retires the checkpoint of an item a pick starts afresh', () => {
+    const r = makeRepo();
+    // A04, ready, with a checkpoint left from an earlier start in app-2.
+    mkdirSync(join(r.auto, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      checkpointFile(r.auto, 'A04'),
+      JSON.stringify({ id: 'A04', slot: 'app-2', at: 'fix', record }),
+    );
+    const out = pick(r);
+    assert.ok(out.assignments.some((a) => a.id === 'A04' && !a.resumed));
+    assert.equal(existsSync(checkpointFile(r.auto, 'A04')), false);
+    const used = JSON.parse(
+      readFileSync(join(r.auto, 'checkpoints', 'A04.used.json'), 'utf8'),
+    );
+    assert.equal(used.retiredBy, 'started again');
+  });
+
+  it('retire-checkpoint moves one aside for the run that could not confirm it', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    const out = tool(r, 'retire-checkpoint', {
+      auto: r.auto,
+      id: 'A02',
+      'run-nonce': 'run-1',
+    });
+    assert.deepEqual(out, { ok: true, retired: true });
+    assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false);
+    // The next run gets its report, never its step.
+    const next = resumePoint(r, { 'run-nonce': 'run-2' });
+    assert.equal(next.current, false);
+    assert.match(next.why, /resumed from it already/);
+  });
+
   it('sums a record the same whatever order its keys come in', () => {
     assert.equal(
       canonicalJson({ b: [1, { y: 2, x: 'a' }], a: null, c: undefined }),
@@ -4254,6 +4287,24 @@ describe('identity keys', () => {
       assert.equal(pick(r, { slots: 'app', max: 1 }).ok, true);
     });
     assert.match(r.g(r.integration, 'log', '-1', '--format=%ai'), /\+1400$/);
+  });
+
+  it('redactPaths leaves a checkpoint as sent, so its sum matches the record the runner sent', () => {
+    const r = makeRepo();
+    withConfig(r, { redactPaths: true }, () => {
+      pick(r, { slots: 'app', max: 1 });
+      const stop = join(r.auto, 'STOP');
+      writeFileSync(stop, 'now\n');
+      const record = { impl: { summary: `edited ${r.auto}/app/x.js in ${homedir()}` } };
+      const out = tool(
+        r,
+        'checkpoint',
+        { auto: r.auto, slot: 'app', 'stop-file': stop },
+        { id: 'A02', at: 'review', record },
+      );
+      assert.equal(out.ok, true, out.problem);
+      assert.equal(out.recordHash, specHash(canonicalJson(record)));
+    });
   });
 
   it('redactPaths takes local paths out of what agents write into the queue', () => {

@@ -1475,6 +1475,11 @@ function cmdPick(o, trailers) {
   }
   assignments = assignments.filter((a) => !a.dropped);
   for (const a of assignments) delete a.partialWork;
+  // An item started afresh (set back to ready, a retry) is no longer where a fast stop left it:
+  // its checkpoint goes, so neither a resume nor a release takes it for a stopped item.
+  for (const a of assignments.filter((x) => !x.resumed && !x.plan)) {
+    retireCheckpoint(o.auto, a.id, 'started again');
+  }
   for (const a of assignments.filter((x) => !x.resumed && !x.plan)) {
     writeQueueFile(
       repo,
@@ -1583,7 +1588,7 @@ export function specHash(text) {
   return h.toString(16).padStart(8, '0');
 }
 
-function readSpec(readStdin, o = {}) {
+function readSpec(readStdin, o = {}, { redacted = true } = {}) {
   const raw = readStdin();
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
   // An agent retyped the spec into the command. One that differs from what the runner sent is
@@ -1604,8 +1609,11 @@ function readSpec(readStdin, o = {}) {
     );
   }
   // Everything an agent writes into the queue comes through a spec: summaries, problems,
-  // Unmet, For <owner>, Decisions, planner drafts, park reasons.
-  return redact(JSON.parse(raw));
+  // Unmet, For <owner>, Decisions, planner drafts, park reasons. A checkpoint is not the queue
+  // (redacted={false}): the runner checks its sum against the record it sent, and what reaches
+  // the queue from it later comes through a land or park spec, redacted there.
+  const spec = JSON.parse(raw);
+  return redacted ? redact(spec) : spec;
 }
 
 const parseVars = (pairs) =>
@@ -2367,6 +2375,25 @@ const usedCheckpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.used.j
 
 // JSON with every object's keys sorted, so the runner can sum the record it was relayed and
 // compare it with the sum of the record on disk, whatever order the relay wrote the keys in.
+// Moves a live checkpoint aside, naming who retired it: a run's nonce (resume-point, or the
+// runner discarding one it could not confirm), or why (a pick starting the item afresh).
+export function retireCheckpoint(auto, id, retiredBy) {
+  const live = auto && checkpointFile(auto, id);
+  if (!live || !existsSync(live)) return false;
+  let body;
+  try {
+    body = JSON.parse(readFileSync(live, 'utf8'));
+  } catch {
+    body = { id, unreadable: true };
+  }
+  const used = usedCheckpointFile(auto, id);
+  const partial = `${used}.partial`;
+  writeFileSync(partial, `${JSON.stringify({ ...body, retiredBy }, null, 2)}\n`);
+  renameSync(partial, used);
+  rmSync(live);
+  return true;
+}
+
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -2389,7 +2416,7 @@ function cmdStopCheck(o) {
 // work in that slot's worktree. And STOP must ask for a fast stop: the runner learnt of it
 // through a relay, and a relay's slip must not stop an item (or, through it, the run).
 function cmdCheckpoint(o, trailers, readStdin) {
-  const spec = readSpec(readStdin, o);
+  const spec = readSpec(readStdin, o, { redacted: false });
   if (!o.auto || !o.slot || !o['stop-file']) {
     throw new Error('--auto, --slot and --stop-file are required');
   }
@@ -2461,11 +2488,8 @@ function cmdResumePoint(o) {
   // relay garbled the first answer. Any other run finds a resume from it that began and ended
   // before its next checkpoint: its report still holds for the same start, never its step.
   if (file === live) {
+    retireCheckpoint(o.auto, o.id, o['run-nonce'] || null);
     body = { ...body, retiredBy: o['run-nonce'] || null };
-    const partial = `${used}.partial`;
-    writeFileSync(partial, `${JSON.stringify(body, null, 2)}\n`);
-    renameSync(partial, used);
-    rmSync(live);
   }
   const resumedOnce =
     file === used && (!o['run-nonce'] || body.retiredBy !== o['run-nonce']);
@@ -2493,6 +2517,16 @@ function cmdResumePoint(o) {
     record,
     recordHash: specHash(canonicalJson(record)),
   };
+}
+
+// A checkpoint the runner could not confirm (its agent died, or its sum came back wrong) may be
+// on disk all the same, for an item that went on: retired by this run, no later run resumes at
+// its step, nor does a release or preflight take the item for a stopped one.
+function cmdRetireCheckpoint(o) {
+  if (!o.auto || !o.id || !o['run-nonce']) {
+    throw new Error('--auto, --id and --run-nonce are required');
+  }
+  return { ok: true, retired: retireCheckpoint(o.auto, o.id, o['run-nonce']) };
 }
 
 function cmdRunEnd(o) {
@@ -2851,6 +2885,7 @@ const COMMANDS = {
   'stop-check': cmdStopCheck,
   checkpoint: cmdCheckpoint,
   'resume-point': cmdResumePoint,
+  'retire-checkpoint': cmdRetireCheckpoint,
   'next-id': cmdNextId,
   refresh: cmdRefresh,
 };

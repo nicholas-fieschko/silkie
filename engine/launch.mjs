@@ -401,13 +401,14 @@ export async function mark(repo, { run, dir } = {}) {
   return { ok: true, written: true, file, runId: run, dir };
 }
 
-// The step a fast stop (/silkie:stop) recorded for an item, if it left a checkpoint.
-function stoppedAt(project, id) {
+// The step a fast stop (/silkie:stop) recorded for an item, if it left a checkpoint in the slot
+// the item is in progress in. One for an item started afresh since is retired by that pick.
+function stoppedAt(project, id, slot) {
   try {
-    const { at } = JSON.parse(
+    const body = JSON.parse(
       readFileSync(checkpointFile(project.worktreeRoot, id), 'utf8'),
     );
-    return at ? { stoppedAt: at } : {};
+    return body.at && body.slot === slot ? { stoppedAt: body.at } : {};
   } catch {
     return {};
   }
@@ -448,7 +449,12 @@ export function inProgressItems(repo, project) {
     if (!text) return;
     for (const i of parseQueue(text)) {
       if (i.status === 'in-progress' && !found.has(i.id)) {
-        found.set(i.id, { id: i.id, slot: i.slot, where, ...stoppedAt(project, i.id) });
+        found.set(i.id, {
+          id: i.id,
+          slot: i.slot,
+          where,
+          ...stoppedAt(project, i.id, i.slot),
+        });
       }
     }
   };

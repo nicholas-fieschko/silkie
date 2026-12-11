@@ -836,6 +836,25 @@ describe('a fast stop', () => {
     const { queue, logs } = await runWith(world, ONE_APP);
     assert.equal(queue.A01.status, 'done', 'nothing lost to the stop');
     assert.match(logs.join('\n'), /did not confirm the record it wrote\); it goes on/);
+    assert.ok(
+      world.events.includes('retired:A01'),
+      'what it may have written is retired',
+    );
+  });
+
+  it('retires a checkpoint whose agent died, which the tool may have written', async () => {
+    const world = makeWorld({
+      stopAfter: { 'implement:A01': true },
+      dies: { 'checkpoint:A01:review': 1 },
+    });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.ok(world.events.includes('retired:A01'), world.events.join(' '));
+    assert.equal(
+      queue.A01.statusText,
+      'in-progress (app)',
+      'stopped at the next boundary',
+    );
+    assert.equal(world.checkpoints.A01.at, 'land', 'the next boundary records it');
   });
 
   it('goes on when its checkpoint cannot be written', async () => {
@@ -848,6 +867,10 @@ describe('a fast stop', () => {
     assert.match(
       logs.join('\n'),
       /could not record its progress \(disk full\); it goes on/,
+    );
+    assert.ok(
+      !world.events.includes('retired:A01'),
+      'a refused write left nothing to retire',
     );
   });
 

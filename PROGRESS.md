@@ -691,3 +691,17 @@ found these, fixed too:
   items. The owner chose to let it through (PLAN.md decision 5): it refuses while a run is going
   or may be, or an item is in progress with no fast stop's record, and names the stopped items
   that resume under the new version.
+
+**A review of those two commits** (one fresh agent) found:
+
+- _The sum check failed every fast stop in a project with `redactPaths`_ (fan-platform,
+  financial-assistant) whenever a record named a local path: the tool hashed the record it had
+  redacted, the runner the one it sent, so the stop became a drain. A checkpoint is no longer
+  redacted (it is a local file; what reaches the queue from it is redacted at its land or park).
+- _A checkpoint the runner could not confirm stayed on disk_ for an item that went on, so a
+  later run could resume at a step it had passed, and a release or preflight could take a dead
+  run's item for a stopped one. The runner retires it (`retire-checkpoint`); a pick that starts
+  an item afresh retires its old one; the preflight and release read a checkpoint only for the
+  slot the item is in progress in.
+- The note's wording for a run some of whose items no fast stop left is tested, and the release
+  refusal has its header back.

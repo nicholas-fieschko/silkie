@@ -61,7 +61,7 @@ for (const repo of projects) {
 }
 if (held.length) {
   fail(
-    `${held.join('\n  ')}\nRelease once the run has wrapped up (or, for a run that died, once its next launch has resumed and finished).`,
+    `a run is going, or left work no fast stop recorded:\n  ${held.join('\n  ')}\nRelease once the run has wrapped up (or, for a run that died, once its next launch has resumed and finished).`,
   );
 }
 

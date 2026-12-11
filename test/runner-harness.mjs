@@ -272,6 +272,10 @@ export function createHarness({ project, queue, run = script }) {
             ...world.checkpointRelay,
           };
         }
+        case 'retire-checkpoint':
+          world.events.push(`retired:${id}`);
+          delete world.checkpoints[id];
+          return { ok: true, retired: true };
         case 'resume-point': {
           // The tool tells the run that retired a checkpoint from any later one by this.
           assert.match(

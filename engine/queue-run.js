@@ -1388,6 +1388,22 @@ async function stopAt(slot, item, at, record, n = 1) {
     log(
       `[${slot.id}] ${item.id}: the stop could not record its progress (${why}); it goes on instead`,
     );
+    // The tool may have written it all the same; the item going on leaves it behind.
+    if (!written || written.ok) {
+      await locked(() =>
+        runTool(
+          `retire-checkpoint:${item.id}:${at}${n > 1 ? `:r${n}` : ''}`,
+          'Queue',
+          toolCommand('retire-checkpoint', {
+            repo: INTEGRATION,
+            auto: AUTO,
+            id: item.id,
+            'run-nonce': runNonce,
+          }),
+          { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+        ),
+      );
+    }
     return null;
   }
   noteFastStop();

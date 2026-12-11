@@ -1001,7 +1001,7 @@ describe('preflight', () => {
     mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
     writeFileSync(
       join(cfg.worktreeRoot, 'checkpoints', 'W01.json'),
-      JSON.stringify({ id: 'W01', at: 'review', record: {} }),
+      JSON.stringify({ id: 'W01', slot: 'web', at: 'review', record: {} }),
     );
     const r = await preflight(dir);
     assert.equal(r.ok, true, JSON.stringify(r));
@@ -1014,6 +1014,23 @@ describe('preflight', () => {
       r.notes.join('\n'),
       /resumed-dead-run: W01 \([^)]*, stopped by \/silkie:stop before review\)/,
     );
+  });
+
+  it('says a run ended without finishing when not every item a fast stop left', async () => {
+    const dir = makeRepo();
+    runLanded(dir, (q) =>
+      IN_PROGRESS(q).replace('Status: ready', 'Status: in-progress (web-2)'),
+    );
+    const cfg = await projectConfig(dir);
+    mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      join(cfg.worktreeRoot, 'checkpoints', 'W01.json'),
+      JSON.stringify({ id: 'W01', slot: 'web', at: 'review', record: {} }),
+    );
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun.items.length, 2);
+    assert.match(r.resumedDeadRun.why, /no run marker: that run ended without finishing/);
   });
 
   it('asks, as before, about a marker that names no transcript folder', async () => {
@@ -2030,7 +2047,7 @@ describe('releaseBlockers', () => {
     mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
     writeFileSync(
       join(cfg.worktreeRoot, 'checkpoints', `${id}.json`),
-      JSON.stringify({ id, at, record: {} }),
+      JSON.stringify({ id, slot: 'web', at, record: {} }),
     );
     return cfg;
   };
@@ -2042,6 +2059,18 @@ describe('releaseBlockers', () => {
     const r = releaseBlockers(dir, cfg);
     assert.deepEqual(r.blockers, []);
     assert.match(r.resumes.join(), /^W01 \([^)]+, before review\)$/);
+  });
+
+  it('holds it for an item whose checkpoint is from another slot', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    const cfg = await checkpoint(dir, 'W01', 'review');
+    const file = join(cfg.worktreeRoot, 'checkpoints', 'W01.json');
+    writeFileSync(file, JSON.stringify({ id: 'W01', slot: 'web-2', at: 'review' }));
+    assert.match(
+      releaseBlockers(dir, cfg).blockers.join(),
+      /no fast stop's record: W01 /,
+    );
   });
 
   it('holds it for an item in progress that no fast stop recorded', async () => {
