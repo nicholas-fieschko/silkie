@@ -627,3 +627,10 @@ nothing: the item goes on, and the tool writes one only while STOP asks for a fa
 relay's slip stops nothing. A stop between implement rounds records that round's report, which
 the continuation is given. A drain written after a fast stop lets the items not yet stopped
 finish.
+
+5. **A release goes through over fast-stopped items** (decided after a review found `npm run
+release` refused after every fast stop): `scripts/release.mjs` now refuses while a run is
+   going or may be (its marker), or while an item is in progress with no fast stop's record
+   (`launch.mjs releaseBlockers`). Items a fast stop left resume under the new version, so the
+   checkpoint's format is one a release must keep reading. Not chosen: keeping the refusal with
+   a clearer message.

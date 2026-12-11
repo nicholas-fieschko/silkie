@@ -23,8 +23,9 @@ On `"written": true`, tell the owner in two or three lines what happens next:
   attempt). A step already under way finishes first, so the wait is that step: an implement
   round or a landing verify can take a while. A landing verify that passes still lands. A
   stopped item stays in progress in its slot, with what it had so far recorded under the
-  worktree root's `checkpoints/`, and the next run resumes it at that step. Then wrap-up runs
-  and removes the file.
+  worktree root's `checkpoints/`, and the next run resumes it at that step, under a newer
+  silkie too (`npm run release` lets such items through). Then wrap-up runs and removes the
+  file.
 - `mode: "drain"`: the run starts no new items; items already in flight finish, land or park
   as usual, then wrap-up runs and removes the file.
 

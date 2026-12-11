@@ -26,8 +26,9 @@ claude --plugin-dir ~/dev/silkie
 ```
 
 `npm run release` refuses while main has uncommitted changes, while any project (a sibling
-folder with `.claude/silkie.config.mjs`, or `--project <dir>`) has an item in progress, or while
-`npm run verify` fails. Sessions pick a release up at their next start or `/reload-plugins`.
+folder with `.claude/silkie.config.mjs`, or `--project <dir>`) has a run going or an item in
+progress that no fast stop recorded, or while `npm run verify` fails. Items `/silkie:stop` left
+resume under the new version. Sessions pick a release up at their next start or `/reload-plugins`.
 `~/.claude/plugins/cache/silkie/` is not what loads: a local-directory marketplace loads in place.
 
 Each launch runs its own copy of the runner, written by the preflight to

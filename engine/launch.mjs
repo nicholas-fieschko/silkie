@@ -413,6 +413,32 @@ function stoppedAt(project, id) {
   }
 }
 
+// What keeps `npm run release` from moving the copy projects load (scripts/release.mjs): a run
+// that is live, or may be (an edit reaches it mid-item), and an item in progress that no fast
+// stop recorded (a run that died: its next launch resumes it, under the version it started on).
+// Items a fast stop left resume from their checkpoints under the new version, so they don't
+// hold a release; that makes the checkpoint's format one a release must keep reading.
+export function releaseBlockers(repo, project) {
+  const run = runLiveness(project);
+  const items = inProgressItems(repo, project);
+  const unrecorded = items.filter((i) => !i.stoppedAt);
+  const blockers = [];
+  if (run.state === 'live' || run.state === 'unknown') {
+    blockers.push(`a run is going (${run.runId || 'its marker names no run'})`);
+  }
+  if (unrecorded.length) {
+    blockers.push(
+      `in progress with no fast stop's record: ${unrecorded.map((i) => `${i.id} (${i.slot})`).join(', ')}`,
+    );
+  }
+  return {
+    blockers,
+    resumes: items
+      .filter((i) => i.stoppedAt)
+      .map((i) => `${i.id} (${i.slot}, before ${i.stoppedAt})`),
+  };
+}
+
 // Items a run is working on: `in-progress` on auto/integration (where a run records it) or on the
 // trunk. A run that ended or died leaves them too, and the next run resumes them; whether a run
 // is live is the marker's to say (runLiveness), not theirs.

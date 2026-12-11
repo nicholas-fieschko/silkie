@@ -40,6 +40,7 @@ import {
   preflight,
   projectConfig,
   questions,
+  releaseBlockers,
   runFile,
   runLiveness,
   RUNNER,
@@ -2008,6 +2009,83 @@ describe('catch-up', () => {
     await going(dir, true);
     git(dir, 'switch', '-q', '-c', 'feature');
     assert.equal((await catchUp(dir)).stop, 'not-on-trunk');
+  });
+});
+
+describe('releaseBlockers', () => {
+  // W01 left in progress on auto/integration, as a stopped or dead run leaves it.
+  const runLanded = (dir) => {
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('Status: ready', 'Status: in-progress (web)'),
+    );
+    commitAll(dir, 'queue: W01 in progress (web)');
+    git(dir, 'switch', '-q', 'main');
+  };
+  const checkpoint = async (dir, id, at) => {
+    const cfg = await projectConfig(dir);
+    mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      join(cfg.worktreeRoot, 'checkpoints', `${id}.json`),
+      JSON.stringify({ id, at, record: {} }),
+    );
+    return cfg;
+  };
+
+  it('lets a release through over items a fast stop left, naming them', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    const cfg = await checkpoint(dir, 'W01', 'review');
+    const r = releaseBlockers(dir, cfg);
+    assert.deepEqual(r.blockers, []);
+    assert.match(r.resumes.join(), /^W01 \([^)]+, before review\)$/);
+  });
+
+  it('holds it for an item in progress that no fast stop recorded', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    const r = releaseBlockers(dir, await projectConfig(dir));
+    assert.match(r.blockers.join(), /in progress with no fast stop's record: W01 /);
+    assert.deepEqual(r.resumes, []);
+  });
+
+  it('holds it while a run is going, even with nothing in progress', async () => {
+    const dir = makeRepo();
+    const { cfg } = await markedRun(dir, { quiet: MINUTE });
+    assert.match(
+      releaseBlockers(dir, cfg).blockers.join(),
+      /a run is going \(wf_test-1\)/,
+    );
+  });
+
+  it('holds it for a run that may be going: its marker names no transcript folder', async () => {
+    const dir = makeRepo();
+    const { cfg } = await markedRun(dir, { dir: false });
+    assert.match(
+      releaseBlockers(dir, cfg).blockers.join(),
+      /a run is going \(its marker names no run\)/,
+    );
+  });
+
+  it('holds it for a fast-stopped item while its run is still going', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    await markedRun(dir, { quiet: MINUTE });
+    const cfg = await checkpoint(dir, 'W01', 'fix');
+    const r = releaseBlockers(dir, cfg);
+    assert.equal(r.blockers.length, 1);
+    assert.match(r.blockers[0], /a run is going/);
+  });
+
+  it('lets it through with nothing going and nothing in progress', async () => {
+    const dir = makeRepo();
+    assert.deepEqual(releaseBlockers(dir, await projectConfig(dir)), {
+      blockers: [],
+      resumes: [],
+    });
   });
 });
 

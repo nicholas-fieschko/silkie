@@ -687,3 +687,7 @@ found these, fixed too:
   stops only when it matches the record sent.
 - _A cleanly stopped run read as one that "ended without finishing"_ at the next launch; the
   note now says the items were stopped by `/silkie:stop`.
+- _`npm run release` refused after every fast stop_, until another run had finished the stopped
+  items. The owner chose to let it through (PLAN.md decision 5): it refuses while a run is going
+  or may be, or an item is in progress with no fast stop's record, and names the stopped items
+  that resume under the new version.
