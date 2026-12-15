@@ -758,7 +758,10 @@ describe('the skills', () => {
     const flatRoute = route.replace(/\s+/g, ' ');
     assert.doesNotMatch(flatRoute, /No items:\*\* brainstorm/);
     assert.match(flatRoute, /with those items' ids, so plan § 1 asks nothing/);
-    assert.match(flatRoute, /Plan § 4's batch is not asked/);
+    assert.match(
+      flatRoute,
+      /Plan § 4 approves without asking the plans it says, with no commit/,
+    );
     assert.match(
       flatRoute,
       /`Approved: <today> by \/silk, <the readiness round and verdict>`/,

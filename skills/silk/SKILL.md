@@ -247,11 +247,10 @@ Read the queue, then the first of these that applies:
 2. **Nothing building, and an item `ready` whose dependencies are `done` or `done-partial`:**
    A3, then go on down this list while it builds.
 3. **Items waiting on a plan** (`needs-plan`, `planned`, or a question no build is waiting for):
-   follow plan §§ 0 to 6 with those items' ids, so plan § 1 asks nothing. Plan § 4's batch is
-   not asked: every plan that would go in it (its readiness review ready or ready with fixes,
-   no choice of the owner's open, no `Question`, nothing asked by its `Timing`) is approved as
-   § 5 does, with the field `Approved: <today> by /silk, <the readiness round and verdict>`,
-   and named in one line. Everything else plan asks as it says.
+   follow plan §§ 0 to 6 with those items' ids, so plan § 1 asks nothing. Plan § 4 approves
+   without asking the plans it says, with no commit: the field
+   `Approved: <today> by /silk, <the readiness round and verdict>` records each, and plan § 6
+   names them from it in place of commit subjects. Everything else plan asks as it says.
    Each approval sets `ready`, and A2 rule 2 starts it at once, so the first item builds while
    plan goes on with the rest.
 4. **Nothing left but what builds:** wait for its notice. Don't poll.
