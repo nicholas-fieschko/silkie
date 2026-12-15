@@ -754,7 +754,7 @@ describe('a fast stop', () => {
   it('goes on when a pick wrongly relays a fast stop, and keeps picking', async () => {
     const slip = { ok: true, stop: true, stopNow: true, assignments: [], assigned: 0 };
     const world = makeWorld({
-      durations: { A01: 5, A02: 60 },
+      durations: { A01: 5, A02: 300 },
       pickResults: [undefined, slip],
     });
     const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 2 } });
@@ -809,14 +809,14 @@ describe('a fast stop', () => {
     await runWith(world, ONE_APP);
     assert.match(
       world.prompts['implement:A01'],
-      /recorded its progress in \/[^ ]*\/checkpoints\/A01\.used\.json, which could not be read back here/,
+      /recorded its progress in [^ ]*\/checkpoints\/A01\.used\.json, which could not be read back here/,
     );
   });
 
   it('turns a drain into a fast stop when /silkie:stop follows it', async () => {
     // A01 lands while A02 builds, and the pick after it meets the drain; then the fast stop.
     const world = makeWorld({
-      durations: { A01: 5, A02: 80 },
+      durations: { A01: 5, A02: 300 },
       onStart: (id, w) => {
         if (id === 'A01') w.stop = true;
       },
