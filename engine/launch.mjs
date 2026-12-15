@@ -408,7 +408,7 @@ export async function itemLaunch(
 const TICKET_READ_TIMEOUT_MS = 120_000;
 const LISTED = 30;
 const escaped = (key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// The key as a word: BDREB-4457 and nfieschk/bdreb-4457-try, not BDREB-44570.
+// The key as a word: ABC-4457 and me/abc-4457-try, not ABC-44570.
 const keyPattern = (key) => `(^|[^[:alnum:]])${escaped(key)}($|[^[:alnum:]])`;
 const namesKey = (key) => new RegExp(`(^|[^a-z0-9])${escaped(key)}($|[^a-z0-9])`, 'i');
 export async function ticketState(repo) {

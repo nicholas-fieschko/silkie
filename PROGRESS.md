@@ -664,8 +664,8 @@ PLAN.md § Work mode, "`/silk` starts from where the ticket stands".
     marked, behind).
   - It lists uncommitted work outside the plan folder.
   - It lists refs not merged into HEAD whose names hold the key or an alias, and commits HEAD
-    lacks that name either one as a word. On the 31,165-commit Rebalancer repo it takes 2.4 s.
-- **Config** `ticket.aliases` (optional). The work profile passes the ticket's old `REB-` key.
+    lacks that name either one as a word. On a 31,165-commit work repo it takes 2.4 s.
+- **Config** `ticket.aliases` (optional). The work profile passes the ticket's key from before a tracker migration.
 - **item-run** points its implementer and reviewers at the saved ticket.
 - **Skills.**
   - `/silk` § A1b decides done / queued / to do before anything is asked. § A2 approves plan's
