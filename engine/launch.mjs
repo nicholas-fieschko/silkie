@@ -6,6 +6,8 @@
 //   node launch.mjs stop --repo . [--drain]
 //   node launch.mjs questions --repo . [--watch <seconds>] [--seen <id,id>]
 //   node launch.mjs catch-up --repo . [--trailer '<line>']...
+//   node launch.mjs item --repo . [--id <id>] [--resume | --fix] [--away]
+//   node launch.mjs ticket --repo .
 //
 // `preflight` reads the run's arguments and brings the owner's trunk up to date the way P2P's
 // /start-queue did by hand, refusing first while a run is live (its RUN marker stands and its
@@ -39,6 +41,9 @@
 // every <seconds> and prints one line per question not yet seen (`question <id> · <title>`),
 // then `run-ended` and exits once the run's marker is gone, or `run-died <id>` once the marker's
 // transcript folder has gone quiet: a Monitor's event stream for /silkie:plan's watch.
+//
+// `item` prepares an attended project's next build (`itemLaunch` below) and prints the scriptPath
+// /silk's Workflow call takes. `ticket` says where its ticket stands (`ticketState`).
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -59,13 +64,17 @@ import {
   checkpointFile,
   configure,
   countStatuses,
+  ITEM_MARKER,
+  itemBlock,
   LAUNCH_TAKEN,
   lintQueue,
   loadHooks,
   mergeTrunk,
   NO_MERGE_FILE,
   parseQueue,
+  pickOrder,
   readRunMarker,
+  readText,
   STOP_NOW,
   run as runTool,
   writeRunMarker,
@@ -240,7 +249,7 @@ const LAUNCH_ARGS_LINE = 'const LAUNCH_ARGS = null;';
 export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
   if (source.split(LAUNCH_ARGS_LINE).length !== 2) {
     throw new Error(
-      `${RUNNER} has no single "${LAUNCH_ARGS_LINE}" line to write the arguments on`,
+      `the script has no single "${LAUNCH_ARGS_LINE}" line to write the arguments on`,
     );
   }
   // U+2028 and U+2029 end a line in older JavaScript sources; JSON leaves them bare.
@@ -253,10 +262,291 @@ export function launchScript(args, source = readFileSync(RUNNER, 'utf8')) {
 // The token of the launch a preflight prepared, which that run's first command takes once
 // (queue-tool run-start): the script is launchable for that one launch, not from memory later.
 export const launchFile = (project) => join(project.worktreeRoot, 'LAUNCH');
-export function launchScriptPath(repo, env) {
+export function launchScriptPath(repo, env, name = 'queue-run.js') {
   const dir = git(repo, ['rev-parse', '--absolute-git-dir'], env);
   if (!dir.ok) throw new Error(`no git folder for ${repo}: ${dir.err}`);
-  return join(dir.out, 'silkie', 'queue-run.js');
+  return join(dir.out, 'silkie', name);
+}
+
+// ============ AN ATTENDED ITEM'S LAUNCH ============
+//
+// What comes before /silk's Workflow call for one item of an attended project: the item (the next
+// ready one whose dependencies are done, or the one being resumed or fixed), the snapshot its diff
+// starts from, its status, and the launch's own copy of item-run.js with all of that inside, so no
+// model copies the config, a tree sha or the findings into the call.
+export const ITEM_RUNNER = fileURLToPath(new URL('./item-run.js', import.meta.url));
+const BUILDING = /^in-progress \(attended\)/;
+const BEFORE_FIELD = /^- Before: ([0-9a-f]{40})$/m;
+export async function itemLaunch(
+  repo,
+  { id, resume = false, fix = false, away = false } = {},
+) {
+  const project = await projectConfig(repo);
+  const refuse = (stop, problem, detail = {}) => ({
+    ok: false,
+    stop,
+    problem,
+    ...detail,
+  });
+  if (project.run !== 'attended') {
+    return refuse(
+      'not-attended',
+      "item launches an attended project's build (config run: 'attended'); this project's runs start with /silkie:run",
+    );
+  }
+  if (resume && fix)
+    return refuse('arguments', '--resume and --fix are one or the other');
+  const queueText = readText(join(project.root, project.queue));
+  const items = parseQueue(queueText);
+  const building = items.filter((i) => BUILDING.test(i.statusText));
+  let item;
+  let before;
+  let archived = { ok: true, moved: [] };
+  if (resume || fix) {
+    item = items.find((i) => i.id === id);
+    if (!item) {
+      return refuse(
+        'arguments',
+        `--${resume ? 'resume' : 'fix'} takes --id <an item in ${project.queue}>`,
+      );
+    }
+    if (!building.includes(item)) {
+      return refuse(
+        'not-building',
+        `${item.id} is "${item.statusText}", not in-progress (attended)`,
+      );
+    }
+    const at = BEFORE_FIELD.exec(itemBlock(queueText, item.id));
+    if (!at)
+      return refuse(
+        'no-before',
+        `${item.id} has no Before field: the snapshot its build started at`,
+      );
+    before = at[1];
+    if (fix && !item.mustFixLeft.length) {
+      return refuse(
+        'nothing-to-fix',
+        `${item.id} has no Left to fix field: the findings to fix`,
+      );
+    }
+  } else {
+    if (building.length) {
+      return refuse(
+        'building',
+        `${building.map((i) => i.id).join(', ')} ${building.length > 1 ? 'are' : 'is'} in progress (attended): one item builds at a time`,
+        { items: building.map((i) => i.id) },
+      );
+    }
+    const landed = new Set(
+      items.filter((i) => ['done', 'done-partial'].includes(i.status)).map((i) => i.id),
+    );
+    const startable = pickOrder(items).filter(
+      (i) => i.status === 'ready' && i.dependsOn.every((d) => landed.has(d)),
+    );
+    item = id ? startable.find((i) => i.id === id) : startable[0];
+    if (!item) {
+      return refuse(
+        id ? 'not-ready' : 'nothing-ready',
+        id
+          ? `${id} is not ready, or waits on an item not done`
+          : 'no item is ready with its dependencies done',
+        { counts: countStatuses(items) },
+      );
+    }
+    if (project.archive.afterDays !== false)
+      archived = runTool(['archive', '--repo', repo]);
+    const snapshot = runTool(['snapshot', '--repo', repo]);
+    if (!snapshot.ok) return refuse('snapshot', snapshot.problem);
+    before = snapshot.tree;
+    const marked = runTool(['write', '--repo', repo], () =>
+      JSON.stringify({
+        id: item.id,
+        status: 'in-progress (attended)',
+        fields: { Before: before },
+      }),
+    );
+    if (!marked.ok) return refuse('write', marked.problem);
+  }
+  const scriptPath = launchScriptPath(repo, project.gitEnv, 'item-run.js');
+  mkdirSync(join(scriptPath, '..'), { recursive: true });
+  const launched = { id: item.id, title: item.title, lane: item.lane };
+  writeFileSync(
+    scriptPath,
+    launchScript(
+      {
+        project,
+        item: launched,
+        before,
+        resume,
+        fix: fix ? item.mustFixLeft : null,
+        away,
+      },
+      readFileSync(ITEM_RUNNER, 'utf8'),
+    ),
+  );
+  return {
+    ok: true,
+    scriptPath,
+    item: launched,
+    before,
+    started: !(resume || fix),
+    resume,
+    fix: fix ? item.mustFixLeft.length : 0,
+    away,
+    archived: archived.ok ? archived.moved : [],
+    ...(archived.ok ? {} : { notArchived: archived.problem }),
+  };
+}
+
+// ============ WHERE AN ATTENDED TICKET STANDS ============
+//
+// What /silk reads before it decides anything (§ A1b): the ticket as it reads now, saved as
+// <planDir>ticket.md for every later step and agent to read, with whether it changed since the
+// last read; the plan folder and its queue; the branch's work against the ticket's base;
+// uncommitted work outside the plan folder; and branches or commits elsewhere that name the
+// ticket, by its key or a key it went by before.
+const TICKET_READ_TIMEOUT_MS = 120_000;
+const LISTED = 30;
+const escaped = (key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The key as a word: ABC-4457 and me/abc-4457-try, not ABC-44570.
+const keyPattern = (key) => `(^|[^[:alnum:]])${escaped(key)}($|[^[:alnum:]])`;
+const namesKey = (key) => new RegExp(`(^|[^a-z0-9])${escaped(key)}($|[^a-z0-9])`, 'i');
+export async function ticketState(repo) {
+  const project = await projectConfig(repo);
+  const refuse = (stop, problem) => ({ ok: false, stop, problem });
+  if (project.run !== 'attended' || !project.ticket) {
+    return refuse(
+      'not-attended',
+      "ticket reads an attended project's ticket (config run: 'attended' and ticket)",
+    );
+  }
+  const { key, read, base, aliases } = project.ticket;
+  const g = (argv) => git(repo, argv, project.gitEnv);
+  const planDir = join(project.root, project.planDir);
+
+  let ticket = null;
+  if (read) {
+    const command = read.replaceAll('{{key}}', key);
+    const r = spawnSync('sh', ['-c', command], {
+      cwd: project.root,
+      encoding: 'utf8',
+      timeout: TICKET_READ_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (r.error || r.status !== 0 || !(r.stdout || '').trim()) {
+      const why = r.error
+        ? String(r.error.message || r.error)
+        : (r.stderr || '').trim().split('\n').slice(-3).join(' ') ||
+          `exit ${r.status}, nothing printed`;
+      return refuse('ticket-read', `${command} failed: ${why}`);
+    }
+    const text = `${r.stdout.replace(/\r\n/g, '\n').trimEnd()}\n`;
+    const file = join(planDir, 'ticket.md');
+    const previous = existsSync(file) ? readText(file) : null;
+    const changed = previous === null ? 'new' : previous === text ? 'same' : 'changed';
+    mkdirSync(planDir, { recursive: true });
+    if (changed === 'changed')
+      writeFileSync(join(planDir, 'ticket.previous.md'), previous);
+    if (changed !== 'same') writeFileSync(file, text);
+    ticket = {
+      file: `${project.planDir}ticket.md`,
+      changed,
+      ...(changed === 'changed'
+        ? { previous: `${project.planDir}ticket.previous.md` }
+        : {}),
+    };
+  }
+
+  const queueFile = join(project.root, project.queue);
+  const items = existsSync(queueFile) ? parseQueue(readText(queueFile)) : null;
+  const plan = {
+    dir: project.planDir,
+    files: existsSync(planDir)
+      ? readdirSync(planDir, { recursive: true })
+          .map((f) => String(f).replaceAll('\\', '/'))
+          .filter((f) => statSync(join(planDir, f)).isFile())
+          .sort()
+      : [],
+    queue: items && {
+      counts: countStatuses(items),
+      items: items.map(({ id, title, statusText }) => ({
+        id,
+        title,
+        status: statusText,
+      })),
+    },
+  };
+
+  const head = g(['symbolic-ref', '--short', 'HEAD']);
+  const branch = { name: head.ok ? head.out : null, base: base || null };
+  if (base) {
+    const at = g(['merge-base', 'HEAD', base]);
+    if (!at.ok) return refuse('no-base', `no common history with ${base}: ${at.err}`);
+    const commits = g([
+      'log',
+      '--first-parent',
+      '--format=%h%x1f%s%x1f%B%x1e',
+      `${at.out}..HEAD`,
+    ]).out;
+    branch.mergeBase = at.out.slice(0, 10);
+    branch.ahead = commits
+      .split('\x1e')
+      .map((c) => c.replace(/^\n/, ''))
+      .filter(Boolean)
+      .map((c) => {
+        const [short, subject, body] = c.split('\x1f');
+        const marker = ITEM_MARKER.exec(body);
+        return { short, subject, item: marker ? marker[1] : null };
+      });
+    branch.behind = Number(g(['rev-list', '--count', `HEAD..${base}`]).out) || 0;
+  }
+
+  const inPlan = (path) => path.startsWith(project.planDir);
+  const uncommitted = g(['status', '--porcelain', '--untracked-files=all'])
+    .raw.split('\n')
+    .filter(Boolean)
+    .filter((l) => !inPlan(l.slice(3).replace(/^"|"$/g, '')));
+
+  const names = [key, ...aliases];
+  const branches = g([
+    'for-each-ref',
+    '--format=%(refname:short)',
+    '--no-merged=HEAD',
+    'refs/heads',
+    'refs/remotes',
+  ])
+    .out.split('\n')
+    .filter((ref) => ref && ref !== branch.name)
+    .filter((ref) => names.some((n) => namesKey(n).test(ref)));
+  const commits = g([
+    'log',
+    '--all',
+    '--source',
+    '-E',
+    '-i',
+    ...names.flatMap((n) => ['--grep', keyPattern(n)]),
+    '--format=%h%x1f%S%x1f%s',
+    '-n',
+    String(LISTED),
+    '--not',
+    'HEAD',
+  ])
+    .out.split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      const [short, ref, subject] = l.split('\x1f');
+      return { short, ref, subject };
+    });
+
+  return {
+    ok: true,
+    key,
+    ticket,
+    plan,
+    branch,
+    uncommitted: uncommitted.slice(0, LISTED),
+    elsewhere: { branches: branches.slice(0, LISTED), commits },
+  };
 }
 
 // ============ IS A RUN LIVE ============
@@ -466,10 +756,10 @@ export function inProgressItems(repo, project) {
   if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
   const integrationQueue = join(project.worktreeRoot, 'integration', project.queue);
   if (existsSync(integrationQueue)) {
-    look(readFileSync(integrationQueue, 'utf8'), 'the integration worktree');
+    look(readText(integrationQueue), 'the integration worktree');
   }
   const trunkQueue = join(project.root, project.queue);
-  if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
+  if (existsSync(trunkQueue)) look(readText(trunkQueue), project.trunk);
   return [...found.values()];
 }
 
@@ -493,7 +783,7 @@ export function questionItems(repo, project) {
   );
   if (shown.ok) look(shown.raw, INTEGRATION_BRANCH);
   const trunkQueue = join(project.root, project.queue);
-  if (existsSync(trunkQueue)) look(readFileSync(trunkQueue, 'utf8'), project.trunk);
+  if (existsSync(trunkQueue)) look(readText(trunkQueue), project.trunk);
   return [...found.values()];
 }
 
@@ -541,7 +831,7 @@ export async function questions(repo, o = {}) {
 // `resuming`: the items in progress, when no live run owns them (or --force says so); the run
 // this launch starts resumes them, so they count as work for it.
 function queueSummary(project, args, notes, resuming = []) {
-  const queueText = readFileSync(join(project.root, project.queue), 'utf8');
+  const queueText = readText(join(project.root, project.queue));
   const items = parseQueue(queueText);
   const lint = lintQueue(queueText);
   if (lint.length) notes.push(...lint.map((p) => `queue: ${p}`));
@@ -705,6 +995,12 @@ export async function preflight(
     if (!['live', 'unknown'].includes(runLiveness(project).state)) clearLaunch();
     return stop(reason, detail);
   };
+
+  if (project.run === 'attended') {
+    return stopFresh('attended', {
+      problem: `this project builds in the session (config run: 'attended'): use /silk, which never launches the runner`,
+    });
+  }
 
   const parsed = parseRunArgs(argsText, project);
   if (!parsed.ok) return stopFresh('arguments', { problems: parsed.problems });
@@ -1275,11 +1571,21 @@ export function parseCli(argv) {
     else if (flag === '--dry-run') o.dryRun = true;
     else if (flag === '--force') o.force = true;
     else if (flag === '--stdin') o.stdin = true;
+    else if (flag === '--resume') o.resume = true;
+    else if (flag === '--fix') o.fix = true;
+    else if (flag === '--away') o.away = true;
     else if (flag === '--drain') o.drain = true;
     else if (
-      ['--repo', '--args', '--trailer', '--watch', '--seen', '--run', '--dir'].includes(
-        flag,
-      )
+      [
+        '--repo',
+        '--args',
+        '--trailer',
+        '--watch',
+        '--seen',
+        '--run',
+        '--dir',
+        '--id',
+      ].includes(flag)
     ) {
       // `--seen` with no ids after it is none seen: a session's first watch.
       if (
@@ -1298,6 +1604,7 @@ export function parseCli(argv) {
       } else if (flag === '--seen') o.seen = value.split(',').filter(Boolean);
       else if (flag === '--run') o.run = value;
       else if (flag === '--dir') o.dir = value;
+      else if (flag === '--id') o.id = value;
       else if (flag === '--args') o.argsText = value;
       else o.trailers.push(value);
     } else throw new Error(`unexpected argument: ${flag}`);
@@ -1319,12 +1626,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     else if (command === 'stop') result = await stopRun(o.repo, o);
     else if (command === 'mark') result = await mark(o.repo, o);
     else if (command === 'catch-up') result = await catchUp(o.repo, o);
+    else if (command === 'item') result = await itemLaunch(o.repo, o);
+    else if (command === 'ticket') result = await ticketState(o.repo);
     else if (command === 'questions') {
       result = await questions(o.repo, o);
       if (result === null) process.exit(0);
     } else
       throw new Error(
-        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up`,
+        `unknown command "${command}"; one of preflight, mark, stop, questions, catch-up, item, ticket`,
       );
   } catch (e) {
     result = { ok: false, problem: String(e.message || e).trim() };

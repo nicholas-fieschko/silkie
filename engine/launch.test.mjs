@@ -21,13 +21,14 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadConfig } from './config.mjs';
 import {
   clock,
   DEAD_AFTER_MS,
   inProgressItems,
+  itemLaunch,
   launchFile,
   launchScript,
   mark,
@@ -45,12 +46,14 @@ import {
   runLiveness,
   RUNNER,
   stopRun,
+  ticketState,
   catchUp,
   TOOL,
   WAKE_GRACE_MS,
 } from './launch.mjs';
 import {
   configure,
+  itemBlock,
   LAUNCH_TAKEN,
   NO_MERGE_FILE,
   parseQueue,
@@ -59,7 +62,9 @@ import {
 import { compile, createHarness, doneImpl } from '../test/runner-harness.mjs';
 
 const SAMPLE_DIR = fileURLToPath(new URL('../test/fixtures/sample', import.meta.url));
-const SAMPLE = (await import(join(SAMPLE_DIR, '.claude/silkie.config.mjs'))).default;
+const SAMPLE = (
+  await import(pathToFileURL(join(SAMPLE_DIR, '.claude/silkie.config.mjs')).href)
+).default;
 const config = await loadConfig(SAMPLE_DIR);
 configure(config);
 const twoLanes = {
@@ -264,6 +269,8 @@ function makeRepo({ queue = QUEUE, over = {} } = {}) {
   writeFileSync(join(dir, 'plan/QUEUE.md'), queue);
   writeFileSync(join(dir, 'app.txt'), 'app\n');
   git(root, 'init', '-q', '-b', 'main', dir);
+  // The tests compare file text byte for byte, so a Windows autocrlf mustn't reach the checkout.
+  git(dir, 'config', 'core.autocrlf', 'false');
   git(dir, 'config', 'user.name', 'Test');
   git(dir, 'config', 'user.email', 't@example.com');
   commitAll(dir, 'start');
@@ -319,13 +326,32 @@ function withOrigin(dir) {
   git(dir, 'fetch', '-q', 'origin');
   git(dir, 'branch', '-q', '--set-upstream-to', 'origin/main', 'main');
   const other = `${dir}-other`;
-  git(root, 'clone', '-q', bare, other);
+  git(root, 'clone', '-q', '-c', 'core.autocrlf=false', bare, other);
   git(other, 'config', 'user.name', 'Other');
   git(other, 'config', 'user.email', 'o@example.com');
   return other;
 }
 
 describe('preflight', () => {
+  it('refuses an attended project, which /silk builds in the session', async () => {
+    const dir = makeRepo({ over: { run: 'attended', commits: 'owner' } });
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.stop, 'attended');
+    assert.match(r.problem, /use \/silk/);
+    assert.deepEqual(r.moved, []);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  });
+
+  it('leaves an attended project nothing launchable from when the runner built it', async () => {
+    const dir = makeRepo({ over: { run: 'attended', commits: 'owner' } });
+    const project = await projectConfig(dir);
+    mkdirSync(project.worktreeRoot, { recursive: true });
+    writeFileSync(launchFile(project), 'token\n');
+    assert.equal((await preflight(dir)).stop, 'attended');
+    assert.equal(existsSync(launchFile(project)), false);
+  });
+
   it('stops before anything when nothing is ready, saying what waits', async () => {
     const dir = makeRepo({ queue: QUEUE.replaceAll('Status: ready', 'Status: planned') });
     const r = await preflight(dir);
@@ -1447,7 +1473,7 @@ describe('preflight', () => {
     );
     assert.ok(world.events.includes('probe:silkie:finding-verifier'));
     assert.ok(world.events.includes('setup'));
-    assert.match(world.prompts.setup, new RegExp(`AUTO DIR: ${r.worktreeRoot}`));
+    assert.ok(world.prompts.setup.includes(`AUTO DIR: ${r.worktreeRoot}\n`));
   });
 });
 
@@ -1547,7 +1573,7 @@ describe('preflight, with the opt-in identity keys', () => {
   });
 
   it('gitEnv reaches the git commands it runs', async () => {
-    const dir = makeRepo({ over: { gitEnv: { TZ: 'Pacific/Kiritimati' } } });
+    const dir = makeRepo({ over: { gitEnv: { TZ: 'UTC-14' } } });
     writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
     const r = await preflight(dir, { commitPlans: true });
     assert.equal(r.ok, true, JSON.stringify(r));
@@ -2175,8 +2201,9 @@ describe('stop', () => {
   it('reads ~ in worktreeRoot as the home folder, as the preflight and runner do', async () => {
     const home = join(root, 'home');
     mkdirSync(home, { recursive: true });
-    const saved = process.env.HOME;
-    process.env.HOME = home;
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    // homedir() reads USERPROFILE on Windows and HOME elsewhere.
+    Object.assign(process.env, { HOME: home, USERPROFILE: home });
     try {
       assert.equal(homedir(), home);
       const dir = makeRepo({ over: { worktreeRoot: '~/site-auto' } });
@@ -2196,12 +2223,17 @@ describe('stop', () => {
       });
       const world = makeWorld({ implement: { W01: [doneImpl('W01')] } });
       await runWith(world, pre.args);
-      assert.ok(world.prompts['wrap-up'].includes(`--stop-file '${r.file}'`));
+      // The runner joins its paths with "/", not Windows' "\": r.file and marker differ there.
+      const auto = join(home, 'site-auto');
+      assert.ok(world.prompts['wrap-up'].includes(`--stop-file '${auto}/STOP'`));
       // And its marker: written first, removed by wrap-up's finish.
-      assert.ok(world.prompts['probe:tool-runner'].includes(`--run-file '${marker}'`));
-      assert.ok(world.prompts['wrap-up'].includes(`--run-file '${marker}'`));
+      assert.ok(world.prompts['probe:tool-runner'].includes(`--run-file '${auto}/RUN'`));
+      assert.ok(world.prompts['wrap-up'].includes(`--run-file '${auto}/RUN'`));
     } finally {
-      process.env.HOME = saved;
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 });
@@ -2633,4 +2665,252 @@ describe('mark, which records the launched run in its marker', () => {
       assert.equal(existsSync(runFile(await projectConfig(dir))), false);
     });
   }
+});
+
+describe("item, which prepares an attended item's build", () => {
+  after(() => configure(config));
+  const ATTENDED = { run: 'attended', commits: 'owner' };
+  const launchArgsOf = (scriptPath) =>
+    JSON.parse(/^const LAUNCH_ARGS = (.*);$/m.exec(readFileSync(scriptPath, 'utf8'))[1]);
+  const queueOf = (dir) => readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+
+  it('marks the next ready item in progress from a fresh snapshot, and writes its launch copy', async () => {
+    const dir = makeRepo({ over: ATTENDED });
+    const head = git(dir, 'rev-parse', 'HEAD');
+    writeFileSync(join(dir, 'app.txt'), 'edited\n');
+    const r = await itemLaunch(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.item, { id: 'W01', title: 'Sign-in page', lane: 'web' });
+    assert.equal(git(dir, 'show', `${r.before}:app.txt`), 'edited');
+    const queue = queueOf(dir);
+    assert.ok(
+      queue.includes('### W01 · Sign-in page\n- Status: in-progress (attended)\n'),
+      queue,
+    );
+    assert.ok(queue.includes(`- Depends on: —\n- Before: ${r.before}\n\n### W02`), queue);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+    assert.equal(
+      r.scriptPath,
+      join(git(dir, 'rev-parse', '--absolute-git-dir'), 'silkie', 'item-run.js'),
+    );
+    const args = launchArgsOf(r.scriptPath);
+    assert.deepEqual(
+      [args.item, args.before, args.resume, args.fix, args.away, args.project.run],
+      [r.item, r.before, false, null, false, 'attended'],
+    );
+  });
+
+  it('builds one item at a time, and an item only once its dependencies are done', async () => {
+    const dir = makeRepo({ over: ATTENDED });
+    assert.equal((await itemLaunch(dir, { id: 'W03' })).stop, 'not-ready');
+    assert.equal((await itemLaunch(dir, { id: 'W02' })).stop, 'not-ready');
+    assert.equal((await itemLaunch(dir)).item.id, 'W01');
+    const second = await itemLaunch(dir);
+    assert.equal(second.stop, 'building');
+    assert.deepEqual(second.items, ['W01']);
+    writeFileSync(
+      join(dir, 'plan/QUEUE.md'),
+      queueOf(dir).replace('in-progress (attended)', 'done (uncommitted)'),
+    );
+    assert.equal((await itemLaunch(dir)).item.id, 'W03');
+  });
+
+  it('resumes or fixes the item being built from its own Before, the findings from its entry', async () => {
+    const dir = makeRepo({ over: ATTENDED });
+    const first = await itemLaunch(dir);
+    writeFileSync(join(dir, 'app.txt'), 'built\n');
+    const resumed = await itemLaunch(dir, { id: 'W01', resume: true });
+    assert.equal(resumed.ok, true, JSON.stringify(resumed));
+    assert.equal(resumed.before, first.before);
+    assert.equal(launchArgsOf(resumed.scriptPath).resume, true);
+    assert.equal(
+      (await itemLaunch(dir, { id: 'W01', fix: true })).stop,
+      'nothing-to-fix',
+    );
+    const left = ['[must-fix] [a.ts] one', '[should-fix] [b.ts] two'];
+    const wrote = queueTool(['write', '--repo', dir], () =>
+      JSON.stringify({ id: 'W01', fields: { 'Left to fix': left } }),
+    );
+    assert.equal(wrote.ok, true, wrote.problem);
+    const fixing = await itemLaunch(dir, { id: 'W01', fix: true });
+    assert.deepEqual(
+      [fixing.before, fixing.fix, launchArgsOf(fixing.scriptPath).fix],
+      [first.before, 2, left],
+    );
+    assert.equal(
+      (await itemLaunch(dir, { id: 'W03', resume: true })).stop,
+      'not-building',
+    );
+    assert.equal(
+      (await itemLaunch(dir, { id: 'W01', resume: true, fix: true })).stop,
+      'arguments',
+    );
+  });
+
+  it('refuses a project the runner builds, and says what the queue holds when nothing is ready', async () => {
+    assert.equal((await itemLaunch(makeRepo())).stop, 'not-attended');
+    const none = await itemLaunch(
+      makeRepo({
+        over: ATTENDED,
+        queue: QUEUE.replaceAll('Status: ready', 'Status: planned'),
+      }),
+    );
+    assert.equal(none.stop, 'nothing-ready');
+    assert.equal(none.counts.planned, 2);
+  });
+
+  it('prints the scriptPath and what it launches, never the config', () => {
+    const dir = makeRepo({ over: ATTENDED });
+    const cli = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./launch.mjs', import.meta.url)),
+        'item',
+        '--repo',
+        dir,
+        '--away',
+      ],
+      { encoding: 'utf8' },
+    );
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.ok, true, cli.stdout);
+    assert.deepEqual([out.item.id, out.away, out.started], ['W01', true, true]);
+    assert.equal(launchArgsOf(out.scriptPath).away, true);
+    assert.ok(!cli.stdout.includes('"project"'));
+  });
+
+  it('moves each committed item to the archive before the next build, uncommitted, the uncommitted ones left', async () => {
+    const dir = makeRepo({
+      over: { ...ATTENDED, commits: 'items', archive: { afterDays: 0 } },
+      queue: QUEUE.replace(
+        '### W02 · Pricing page\n- Status: needs-plan',
+        '### W02 · Pricing page\n- Status: ready',
+      ),
+    });
+    assert.deepEqual((await itemLaunch(dir, { id: 'W01' })).archived, []);
+    const entry = itemBlock(queueOf(dir), 'W01');
+    writeFileSync(join(dir, 'app.txt'), 'signed in\n');
+    git(dir, ...IDENTITY, 'commit', '-q', '-am', 'Add the sign-in page');
+    const sha = git(dir, 'rev-parse', '--short', 'HEAD');
+    const done = (id, status) =>
+      queueTool(['write', '--repo', dir], () => JSON.stringify({ id, status }));
+    assert.equal(done('W01', `done ${sha}`).ok, true);
+    const next = await itemLaunch(dir, { id: 'W02' });
+    assert.deepEqual(next.archived, ['W01'], JSON.stringify(next));
+    assert.equal(git(dir, 'rev-parse', '--short', 'HEAD'), sha);
+    const file = itemBlock(queueOf(dir), 'W01').match(/^- Archived: (.+)$/m)[1];
+    assert.equal(
+      itemBlock(readFileSync(join(dir, file), 'utf8'), 'W01'),
+      entry.replace('in-progress (attended)', `done ${sha}`),
+    );
+    assert.equal(done('W02', 'done (uncommitted)').ok, true);
+    assert.deepEqual((await itemLaunch(dir, { id: 'W03' })).archived, []);
+    assert.match(itemBlock(queueOf(dir), 'W02'), /- Before: /);
+  });
+});
+
+describe('ticket, which says where an attended ticket stands', () => {
+  after(() => configure(config));
+  const source = join(root, 'ticket-ABC-1.md');
+  const ticketed = (over = {}) => ({
+    run: 'attended',
+    commits: 'items',
+    ticket: {
+      key: 'ABC-1',
+      read: `cat '${join(root, 'ticket-{{key}}.md').replaceAll('\\', '/')}'`,
+      base: 'base',
+      aliases: ['OLD-1'],
+      ...over,
+    },
+  });
+  const withBase = () => {
+    const dir = makeRepo({ over: ticketed() });
+    git(dir, 'branch', 'base');
+    return dir;
+  };
+
+  it('saves the ticket for every later step, and says when it changed since the last read', async () => {
+    writeFileSync(source, '# ABC-1\n\nAC 1: one\n');
+    const dir = withBase();
+    const first = await ticketState(dir);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.deepEqual(first.ticket, { file: 'plan/ticket.md', changed: 'new' });
+    assert.equal(
+      readFileSync(join(dir, 'plan/ticket.md'), 'utf8'),
+      '# ABC-1\n\nAC 1: one\n',
+    );
+    assert.equal((await ticketState(dir)).ticket.changed, 'same');
+    writeFileSync(source, '# ABC-1\n\nAC 1: one\nAC 2: two\n');
+    const changed = await ticketState(dir);
+    assert.deepEqual(changed.ticket, {
+      file: 'plan/ticket.md',
+      changed: 'changed',
+      previous: 'plan/ticket.previous.md',
+    });
+    assert.equal(
+      readFileSync(join(dir, 'plan/ticket.previous.md'), 'utf8'),
+      '# ABC-1\n\nAC 1: one\n',
+    );
+    assert.match(readFileSync(join(dir, 'plan/ticket.md'), 'utf8'), /AC 2: two/);
+    assert.deepEqual(changed.plan.files, ['QUEUE.md', 'ticket.md', 'ticket.previous.md']);
+    assert.equal(changed.plan.queue.counts.ready, 2);
+  });
+
+  it("reads the branch against its base, items' commits marked, and work outside the plan folder", async () => {
+    writeFileSync(source, '# ABC-1\n');
+    const dir = withBase();
+    git(dir, 'switch', '-q', 'base');
+    writeFileSync(join(dir, 'other.txt'), 'theirs\n');
+    commitAll(dir, 'a change on the base');
+    git(dir, 'switch', '-q', 'main');
+    writeFileSync(join(dir, 'mine.txt'), 'mine\n');
+    commitAll(dir, 'my change');
+    writeFileSync(join(dir, 'app.txt'), 'built\n');
+    commitAll(dir, 'W01 - the item\n\nQueue item W01.');
+    writeFileSync(join(dir, 'app.txt'), 'edited\n');
+    writeFileSync(join(dir, 'plan/notes.md'), 'a plan note\n');
+    const r = await ticketState(dir);
+    assert.deepEqual(
+      r.branch.ahead.map(({ subject, item }) => [subject, item]),
+      [
+        ['W01 - the item', 'W01'],
+        ['my change', null],
+      ],
+    );
+    assert.deepEqual(
+      [r.branch.name, r.branch.base, r.branch.behind],
+      ['main', 'base', 1],
+    );
+    assert.deepEqual(r.uncommitted, [' M app.txt']);
+  });
+
+  it('finds the work elsewhere that names the ticket, by its key or an alias, and no other', async () => {
+    writeFileSync(source, '# ABC-1\n');
+    const dir = withBase();
+    const onBranch = (name, subject) => {
+      git(dir, 'switch', '-q', '-c', name, 'base');
+      writeFileSync(join(dir, `${name.replaceAll('/', '-')}.txt`), `${name}\n`);
+      commitAll(dir, subject);
+      git(dir, 'switch', '-q', 'main');
+    };
+    onBranch('feature/abc-1-try', 'ABC-1 - an earlier try');
+    onBranch('abc-10-other', 'ABC-10 - another ticket');
+    onBranch('old', 'OLD-1: started under the old key');
+    git(dir, 'branch', 'abc-1-merged');
+    const r = await ticketState(dir);
+    assert.deepEqual(r.elsewhere.branches, ['feature/abc-1-try']);
+    assert.deepEqual(r.elsewhere.commits.map((c) => c.subject).sort(), [
+      'ABC-1 - an earlier try',
+      'OLD-1: started under the old key',
+    ]);
+  });
+
+  it('refuses a project with no ticket, and a read that fails, writing nothing', async () => {
+    assert.equal((await ticketState(makeRepo())).stop, 'not-attended');
+    const dir = makeRepo({ over: ticketed({ read: 'echo no such ticket >&2; exit 3' }) });
+    const r = await ticketState(dir);
+    assert.equal(r.stop, 'ticket-read');
+    assert.match(r.problem, /no such ticket/);
+    assert.equal(existsSync(join(dir, 'plan/ticket.md')), false);
+  });
 });

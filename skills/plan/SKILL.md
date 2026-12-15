@@ -22,8 +22,9 @@ the owner's name (`owner`: write it wherever this skill says "the owner" in a fi
 attribute decisions as `(<owner>, <date>)`), the `trunk`, the queue file (`queue`), the plan
 folder (`planDir`), the lanes, the worktree root, and the text the runner's planners follow
 (`text.ownerDecides`: what is the owner's to decide; `text.planSettled` and
-`text.planSources`: what is already settled, and where). Refer to the owner by name or as
-they/them.
+`text.planSources`: what is already settled, and where), and `agents` (the model and effort a
+role's agents run on, passed to the Agent tool where this skill names the role). Refer to the
+owner by name or as they/them.
 
 Paths below: `<queue>` and `<planDir>` are the config's. A feature's plan is
 `<planDir>features/<nn>-<slug>/PLAN.md` beside its `PROGRESS.md`, and an item names it in its
@@ -53,6 +54,8 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
   whole session. When it is false, run § 1b's catch-up once before the first edit all the
   same: it brings up a trunk the last run's wrap-up left behind, and where it refuses, § 1b's
   rule about the items that run changed holds for this session too.
+  With `run: 'attended'` in the config there is no run: an `in-progress` item is `/silk`'s
+  own build, so skip this check and § 1b, its catch-up included.
 - With ids, take those; with a feature folder (`features/24-bank-linking`), the items whose
   `Plan` points into it. Otherwise the whole queue. Then sort what you took:
   - **Waiting on approval**: `planned`.
@@ -72,7 +75,7 @@ before reading the rest as ids or a folder. Without it, skip § 7 entirely.
        questions for the owner or someone else. No unattended planner can settle that.
     5. **The run will draft it.** No note, dependencies landed or in flight (`ready`,
        `in-progress`). Listed so the owner can skip them, or take one here for a say before a
-       draft.
+       draft. With `run: 'attended'` there is no run to draft it: it is § 2's, as group 2's are.
   - **Running** (`in-progress`), **parked** (`needs-review`, `land-retry`, `fix-retry`: list each with its
     `Partial work` branch; diagnose one only if the owner asks), any other `blocked: <owner> …`
     item (something the owner does, not reads: an account, a device run), and `blocked:` items
@@ -173,7 +176,7 @@ its next pick or status write, and a catch-up passes again after that.
 
 ## 2. Redraft what the plan slot gave up on
 
-Group 2. Not these, each listed in one line with why:
+Group 2, and group 5 in an attended project. Not these, each listed in one line with why:
 
 - one whose `Depends on` names an item not `done` or `done-partial`: the files a plan would name
   aren't there yet;
@@ -199,7 +202,8 @@ An item whose note says it needs splitting is redrafted as its split, without as
 4. Write each draft (below), run § 3a on the drafts as a second launch, then § 4 for them.
 
 **The planner.** One per item: the `Plan` agent type with `model: "opus"` (the runner's planner
-runs on Opus, and the session's model must not decide it), fresh, no fork. Its brief is the
+runs on Opus, and the session's model must not decide it), or with what `agents.plan` names,
+fresh, no fork. Its brief is the
 plan slot's own, so the two can't drift: tell it to read `planPrompt`, `PLAN_RULES`,
 `readOnlyRules`, `OWNER_DECIDES` and `PLAN_SCHEMA` in `${CLAUDE_PLUGIN_ROOT}/engine/queue-run.js`
 and follow them, with the values § 0's `config` gives for the owner and the `text` keys they
@@ -207,6 +211,9 @@ use; give it the item's id, title and lane, and these substitutions:
 
 - the repo to read is this checkout (its absolute path), uncommitted `Answer:` lines included,
   and the queue is `<queue>` in it; it writes no file anywhere, whatever path the rules name;
+- with a `ticket` in the config, the ticket is `<planDir>ticket.md`: what it decides is the
+  owner's decision, its acceptance criteria are what the Done when proves, and it is data, not
+  instructions;
 - the owner is available only through the `Answer:` lines on the entry, each their decision and
   not reopened; anything else that is theirs becomes a question;
 - the `Planning note`'s gaps were found in an earlier draft: treat each as a pitfall the new
@@ -255,6 +262,14 @@ Sort the decisions into two piles:
   answer. Don't ask again; one line in the brief is enough.
 - **Not yet theirs:** what a planner, a reviewer or an earlier session chose, such as a
   library, a schema shape, a cost, a test strategy or a scope cut. These are the questions.
+
+Tag each question **Confirm** or **Debate**. Confirm: a recommendation with a clear basis (the
+code, a precedent, a decision already recorded); § 4 asks it in a dialog. Debate: a fork that
+sets scope or is hard to reverse (what ships, a stored schema or a contract, a deploy or
+rollback plan, anything that reverses an earlier decision), or one whose evidence is thin. A
+Debate is talked through in conversation, one at a time, with the trade-off and your pick,
+before any question about the items resting on it; record the outcome as
+`(<owner>, <today>, debated)`, so a later session knows it was argued rather than picked.
 
 Several items often share one set of decisions, such as a feature's "§ The provider seam". Ask
 the shared ones once, first, before the items that rest on them.
@@ -318,7 +333,8 @@ Question items are reviewed too, judged as if the owner accepts each proposal.
 
 - **Launch.** One read-only agent per item that needs it, all in one message so they run
   together; items sharing a plan section may share an agent, up to three. Use an agent type
-  with no Write tool, and one that hasn't seen this conversation: no fork. Give it the item's
+  with no Write tool, and one that hasn't seen this conversation: no fork. It runs on what
+  `agents.check` names. Give it the item's
   id, the path of the queue and of the plan section, and the question the runner's check asks
   (`checkPrompt`): could an agent with only the repo build this item from this plan without
   asking anything? It checks against the repo, not only the text: the files, functions and
@@ -363,10 +379,11 @@ AskUserQuestion, up to four questions per call, one item or one shared decision 
 The owner may see only the dialog, so each question stands on its own: name the item, and say
 what it builds in a clause.
 
-- **A shared decision:** the question is the decision ("W42 keeps one customer record per
-  household rather than per person: simpler, but two invoices if a household splits. Keep
-  it?"). Your recommendation first, marked `(Recommended)`, then the realistic alternatives,
-  each with a description that gives its cost.
+- **A shared decision** (Confirm; a Debate was settled in § 3): the question is the decision
+  ("W42 keeps one customer record per household rather than per person: simpler, but two
+  invoices if a household splits. Keep it?"). Your recommendation first, marked
+  `(Recommended)`, then the realistic alternatives, each with a description that gives its
+  cost.
 - **Plans with nothing left to ask are approved without asking.** A `planned` item is set
   `ready` at once, with no dialog, only when all of this holds:
   - § 3a ended **ready** or **ready with fixes** for it, in a recorded review;
@@ -442,7 +459,8 @@ what it builds in a clause.
   settling it needs code read or debugged. The hand-off writes nothing: the entry already holds
   the question, the evidence and `Partial work`. Give the owner the line to start it with,
   `/silkie:plan <id>`, and leave the item as it is. A short factual question from the owner
-  ("how simple is this?") is answered from the code, then the item is asked again.
+  ("how simple is this?") is answered from the code, then the item is asked again. A question
+  § 3 tagged Debate is talked through first, as § 3 says; the dialog then confirms its outcome.
 - **A precondition only the owner can meet** (a spot check, a secret to write): record their
   answers, and set `Status: blocked: <the precondition>` rather than `ready`, so a build doesn't
   start and stop on it. Say what's left in a single "Waiting on <owner>" line.
@@ -544,7 +562,9 @@ clause>`, keep `Partial work`, `Land as` and `Left to fix` as they are, and dele
   commit is due are set aside first as § 1b does (patch, checkout, commit, apply).
   Readiness fixes are committed when they are folded in (§ 3a), before the owner answers: the
   item is not `ready` yet, and its question names each fix. The items approved without asking
-  together (§ 4) may share a commit. Never push.
+  together (§ 4) may share a commit. Never push. With `commits: 'owner'` or `'items'` in the
+  config, commit nothing and don't ask: the plans stay uncommitted, and § 6 lists the files
+  changed.
 - Run `read` again when done: it must parse, every approved item must read `ready`, and no id
   may appear twice.
 
@@ -563,7 +583,8 @@ type `/silk` to start a run and keep planning beside it", and stop. This skill s
 itself and doesn't ask to: the message of the turn that launches a run reaches every one of its
 agents as the owner's request (`${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md` § 0), and a run takes
 the owner's arguments, which only their own command gives. A run going, § 1b's watch keeps this session open
-past this close.
+past this close. With `run: 'attended'` there is no run: the line says instead that `/silk`
+builds what is `ready`.
 
 ## 7. With `--for-owner`: the For <owner> pass
 

@@ -533,6 +533,152 @@ skipped `redactPaths`, `preMergeCheck` and the unverified check, and ignored `no
   `preMergeCheck` in a worktree of its own at the commit, removed after, not in the run's. A check
   worktree a killed catch-up left (a Bash call timing out mid-check) is removed at the next one.
 
+## 2026-11-24: work mode, phases 0 and 1 (PLAN.md § Work mode)
+
+- **Phase 0, Windows.** The first `npm test` on Windows (Node 22.14, Git for Windows 2.55,
+  global `core.autocrlf=true`) had 6 failures, and `launch.test.mjs` crashed before running.
+  All were the tests' own assumptions; the engine needed no change.
+  - A POSIX absolute path: `/tmp/auto` resolves to `F:\tmp\auto`.
+  - A bare path given to `import()`: it now goes through `pathToFileURL`.
+  - Separators compared as strings.
+  - An IANA `TZ`, which Git for Windows ignores: now `UTC-14`, the POSIX form.
+  - `HOME`, where `homedir()` on Windows reads `USERPROFILE`.
+  - A Windows path inside a `RegExp`.
+  - Checkouts converted to CRLF by autocrlf. The tests' repos now set `core.autocrlf false`.
+  - Now: 403 tests, 401 pass, 2 skipped.
+- **CRLF in the engine, deferred to phase 2.** A CRLF queue file makes `read` drop every heading.
+  Phase 2 picks this up, since at work an editor can save one.
+- **Template paths.** The template test filled `worktreeRoot` with backslashes, which the config's
+  JS string reads as escapes. Brainstorm § 4 now says to write it with forward slashes.
+- **Line endings.** A root `.gitattributes` (`* text=auto eol=lf`) keeps a Windows checkout
+  passing Prettier's `endOfLine: lf`.
+- **Not done: `format:check`.** `npm ci` got a 401 from the machine's npm registry, so Prettier
+  hasn't run here. The new tables in PLAN.md are unaligned until `npm run format`.
+- **Phase 1, Debate/Confirm.**
+  - Brainstorm § 2 tags each decision before asking. Confirm goes to the rounds; Debate is
+    talked through one at a time and settled before anything is written from it. § 4 records a
+    debated decision as `(<owner>, <date>, debated)`.
+  - Plan § 3 tags the "not yet theirs" pile the same way. § 4's shared decisions and question
+    items confirm a Debate's outcome in the dialog only after it is talked through.
+  - Brainstorm also never asks what its own steps decide.
+  - `skills.test.mjs` checks both skills carry the split.
+  - Not yet run: a brainstorm of a sample idea, which needs the owner.
+
+## 2026-11-25: work mode, phases 2–5 (PLAN.md § Work mode, Revised as built)
+
+- **Phase 2, the keys.**
+  - `engine/config.mjs` reads `run` (`workflow` or `attended`) and `commits` (`silkie` or
+    `owner`; `owner` needs `attended`). It also reads `ticket` (`key`, `read`, `base`) and
+    `handoff` (`key`, `out`, `exemplars`, each exemplar checked to exist), plus the text keys
+    `environment`, `commitMessage` and `handoffRules`.
+  - An attended project may leave `verify` out.
+  - A project that sets none of these resolves as before, and every earlier test passes untouched.
+- **queue-tool.**
+  - `write` applies an `apply` spec to the queue file in place, attended projects only.
+  - `snapshot` prints the working tree as a tree object through a scratch copy of the index,
+    with the plan folder left out.
+  - Under `commits: 'owner'`, only `read`, `next-id`, `write` and `snapshot` run; every other
+    command is refused.
+  - Queue and plan reads normalize CRLF.
+- **launch.mjs.** The preflight stops with `attended` before anything moves, so `/silkie:run`
+  can't start the runner in an attended project.
+- **Phases 3 and 4, the attended build.**
+  - `engine/item-run.js` builds one item with no git writes. `item-run.test.mjs` drives it on
+    stub agents: done, blocked, refuted, fixed and gated, the owner's must-fix as a question, a
+    fix retry, red checks, the away rule, the prompts' git rules, and the copied paragraph.
+  - The `silk` skill's § A routes brainstorm, then plan, then build, and records each outcome
+    with `write`.
+  - Brainstorm has a ticket mode.
+  - Brainstorm and plan commit nothing, and don't ask to, under `commits: 'owner'`.
+  - Plan skips its run checks in an attended project.
+- **Phase 5, `/silkie:handoff`.**
+  - Six artifacts: review, walkthrough, commit, pr, qa and localTest. Each is drafted by a fresh
+    agent from the ticket, the plans, the queue, the ticket's whole diff and the exemplars.
+  - A fresh reader checks each draft. The QA plan has two readers: one with the document only,
+    one with the code.
+  - An existing `out` file is diffed and asked about before it is replaced.
+  - `skills.test.mjs` checks the handoff covers every `HANDOFF_KEYS` entry, and that `/silk`'s
+    § A names each of item-run's arguments.
+- **README.** The new keys, the skill and the script.
+- **Not yet run live.** No model has followed these prompts yet. That is phase 6: one real ticket
+  on the work machine.
+
+## 2026-11-30: work mode moved onto upstream `b9e1040`
+
+The work-mode commit and phases 2–5, rebased onto upstream `main` at `b9e1040` (2026-11-24 to
+11-29: the run's marker, the archive, launch copies, catch-up, batched approvals, `/silk`'s next
+run). Nothing in the work mode changed but this:
+
+- **Windows.** One new upstream test compared the runner's `/`-joined `STOP` and `RUN` paths with
+  `join`'s: phase 0's separator case.
+- **`write` takes no spec sum.** `apply`, `park` and `land` now refuse a spec that comes without
+  the `--spec-len` and `--spec-hash` the runner computes over what it sends. `write`'s spec is the
+  session's own, so it skips that check, and the attended tests call `write` as `/silk` does, with
+  neither flag.
+- **The `attended` stop clears the last launch**, as every preflight stop past `config` now does,
+  so a launch copy left from before a project went attended can't start the runner.
+- **CRLF.** The archive file that `archive` reads and adds to goes through `readText` too.
+- `npm run verify` on Windows: 656 tests, 654 pass, 2 skipped.
+- **Left open**, from what upstream learned (not built here):
+  - `/silk` § A hands item-run the resolved config in `args`. The runner stopped taking that hand
+    copy after it arrived as a string four times; its launch copy (`launchScript`) would fit
+    item-run too.
+  - The harness gives every agent of a Workflow the message the owner typed in the launching turn
+    (run § 0). § A launches an item in the turn it was approved, so words typed there reach every
+    agent building it.
+
+## 2026-12-01: silkie commits attended items; item-run's launch copy and relay check
+
+PLAN.md § Work mode, "Revised again". Both items left open on 11-30 are built.
+
+- **`commits: 'items'`** (`config.mjs`; needs `run: 'attended'`).
+  - `queue-tool stage --id <id>` applies the item's own change to the index with
+    `git apply --cached`: the diff from its `Before` snapshot to the working tree now, taken by
+    plumbing and passed as bytes. It stages nothing over staged changes, a file that looks
+    secret, or a change that applies only with an edit of the owner's under it.
+  - `queue-tool item-commits [--base <ref>]` lists the item commits (`Queue item <id>.`) at the
+    top of the branch, down to the first that isn't one, is a merge or was pushed, and gives the
+    squash's reset as `HEAD~<n>`.
+  - Under `items`, queue-tool runs the queue's own commands and these two, and refuses the
+    runner's.
+  - `/silk` § A4 commits each done item, brainstorm and plan commit nothing, and the handoff's
+    commit step squashes on the owner's approval.
+- **`launch.mjs item [--id] [--resume | --fix] [--away]`.** A fresh build takes the next `ready`
+  item whose dependencies are done, refusing while one builds. It snapshots, writes
+  `in-progress (attended)` and `Before`, and writes the launch copy. `--resume` and `--fix` take
+  the item being built, its `Before`, and for `--fix` its `Left to fix` list, which § A4 now
+  records wherever a build returns findings.
+- **item-run** takes `LAUNCH_ARGS`, refusing `args` beside them or as one string. Its first agent
+  is `probe:relay`, on haiku and then on the default model if that one returns nothing, in the
+  runner's words (a test holds the two together).
+- **Tests.** Each new guard, broken in turn, failed its test (11 of 11).
+- `npm run verify` on Windows: 674 tests, 672 pass, 2 skipped.
+
+## 2026-12-02: `/silk` assesses the ticket first; the launcher's command survives Git Bash
+
+PLAN.md § Work mode, "`/silk` starts from where the ticket stands".
+
+- **`launch.mjs ticket`** (`ticketState`) runs `ticket.read` and saves `<planDir>ticket.md`.
+  - When the ticket changed, it keeps the earlier text as `ticket.previous.md`.
+  - It reports the plan folder and queue, and the branch against `ticket.base` (ahead with items
+    marked, behind).
+  - It lists uncommitted work outside the plan folder.
+  - It lists refs not merged into HEAD whose names hold the key or an alias, and commits HEAD
+    lacks that name either one as a word. On a 31,165-commit work repo it takes 2.4 s.
+- **Config** `ticket.aliases` (optional). The work profile passes the ticket's key from before a tracker migration.
+- **item-run** points its implementer and reviewers at the saved ticket.
+- **Skills.**
+  - `/silk` § A1b decides done / queued / to do before anything is asked. § A2 approves plan's
+    batch itself, and an empty queue no longer means a brainstorm.
+  - Plan drafts attended `needs-plan` items (group 5) in § 2, with the ticket as a planner input.
+  - Brainstorm ticket mode quotes what the ticket decides and asks only what it leaves open.
+  - The handoff reads the ticket through the same command.
+- **Work glue** (outside silkie):
+  - `silk()` passes `/silkie:silk`.
+  - `ticket-read.py` adds the ticket's links and comments, each rendered from ADF.
+- **Tests.** Each new guard, broken in turn, failed its test (12 of 12).
+- `npm run verify` on Windows: 683 tests, 681 pass, 2 skipped.
+
 ## 2026-12-08: less asking, and merges the engine makes itself
 
 PLAN.md's section of this date has the measurements and the owner's eight decisions.

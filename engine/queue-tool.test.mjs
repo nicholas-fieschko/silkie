@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -679,6 +679,8 @@ function makeRepo({ slots = ['app', 'app-2'] } = {}) {
   const g = (cwd, ...args) =>
     execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
   g(project, 'init', '-q', '-b', 'dev');
+  // The tests compare file text byte for byte, so a Windows autocrlf mustn't reach the checkout.
+  g(project, 'config', 'core.autocrlf', 'false');
   writeFileSync(
     join(project, QUEUE_REL),
     FIXTURE.replace('in-progress (app-2)', 'ready'),
@@ -2047,7 +2049,7 @@ describe('park', () => {
     r.write(r.slot('app'), 'src/credentials.ts', 'export const resolve = 1;\n');
     const out = park(r, 'app', 'A02');
     const moved = join(r.auto, 'quarantine/A02/apps/api/AuthKey_ABC.p8');
-    assert.deepEqual(out.quarantined, [moved]);
+    assert.deepEqual(out.quarantined.map(normalize), [moved]);
     assert.equal(readFileSync(moved, 'utf8'), 'PRIVATE\n');
     const saved = r.g(r.project, 'ls-tree', '-r', '--name-only', 'wip/A02').split('\n');
     assert.ok(!saved.includes('apps/api/AuthKey_ABC.p8'));
@@ -4283,7 +4285,8 @@ describe('identity keys', () => {
 
   it('gitEnv reaches every git command it runs', () => {
     const r = makeRepo();
-    withConfig(r, { gitEnv: { TZ: 'Pacific/Kiritimati' } }, () => {
+    // POSIX form, UTC+14: Git for Windows ignores IANA zone names.
+    withConfig(r, { gitEnv: { TZ: 'UTC-14' } }, () => {
       assert.equal(pick(r, { slots: 'app', max: 1 }).ok, true);
     });
     assert.match(r.g(r.integration, 'log', '-1', '--format=%ai'), /\+1400$/);
@@ -4627,5 +4630,284 @@ describe('archive', () => {
     r.g(r.project, 'checkout', '-q', '--', QUEUE_REL);
     r.g(r.project, 'checkout', '-q', 'staging');
     assert.match(archive(r, { now }).problem, /archive runs on dev/);
+  });
+});
+
+describe('an attended project: run attended, commits the owner’s', () => {
+  let hooks;
+  before(async () => {
+    hooks = await loadHooks(P2P);
+  });
+  const attended = (r, fn, over = {}) => {
+    configure(
+      {
+        ...P2P,
+        root: r.project,
+        worktreeRoot: r.auto,
+        run: 'attended',
+        commits: 'owner',
+        ...over,
+      },
+      hooks,
+    );
+    try {
+      return fn();
+    } finally {
+      configure(P2P, hooks);
+    }
+  };
+  // As /silk runs it: the session's own spec on stdin, with no --spec-len or --spec-hash.
+  const inProject = (r, command, spec) =>
+    run([command, '--repo', r.project], () => (spec ? JSON.stringify(spec) : ''));
+  const state = (r) => ({
+    head: r.g(r.project, 'rev-parse', 'HEAD'),
+    refs: r.g(r.project, 'for-each-ref', '--format=%(refname) %(objectname)'),
+    index: r.g(r.project, 'write-tree'),
+  });
+
+  it('reads a queue saved with CRLF line endings as the same items', () => {
+    const r = makeRepo();
+    const file = join(r.project, QUEUE_REL);
+    const lf = inProject(r, 'read');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/\n/g, '\r\n'));
+    assert.deepEqual(inProject(r, 'read').items, lf.items);
+  });
+
+  it('writes a status into the queue file in place, and commits nothing', () => {
+    const r = makeRepo();
+    const before = state(r);
+    const out = attended(r, () =>
+      inProject(r, 'write', {
+        id: 'A02',
+        status: 'done (uncommitted)',
+        fields: { Commit: 'A02 - the second scope' },
+        followUps: [
+          {
+            title: 'A defect found on the way',
+            lane: 'app',
+            why: 'seen in A02',
+            scope: 's',
+            doneWhen: 'd',
+            dependsOn: [],
+          },
+        ],
+      }),
+    );
+    assert.equal(out.ok, true, out.problem);
+    assert.equal(out.added.length, 1);
+    const queue = r.queueAt(r.project);
+    assert.equal(queue.A02.statusText, 'done (uncommitted)');
+    assert.equal(queue.A02.status, 'done');
+    assert.equal(queue[out.added[0]].status, 'needs-plan');
+    assert.deepEqual(state(r), before);
+    assert.equal(r.g(r.project, 'status', '--porcelain'), `M ${QUEUE_REL}`);
+  });
+
+  it('refuses write in a project the runner builds, whose queue is git state', () => {
+    const r = makeRepo();
+    const out = inProject(r, 'write', { id: 'A02', status: 'done' });
+    assert.equal(out.ok, false);
+    assert.match(out.problem, /write is for run: 'attended'/);
+  });
+
+  it('refuses every command that commits or moves a ref', () => {
+    const r = makeRepo();
+    attended(r, () => {
+      for (const command of ['pick', 'apply', 'park', 'land', 'finish', 'rebase']) {
+        const out = tool(r, command, {});
+        assert.equal(out.ok, false, command);
+        assert.match(out.problem, /this project's commits are its owner's/, command);
+      }
+      assert.equal(inProject(r, 'read').ok, true);
+    });
+  });
+
+  it('snapshots the working tree, new files in and the plan folder out, and moves nothing', () => {
+    const r = makeRepo();
+    const take = () => attended(r, () => inProject(r, 'snapshot'));
+    r.write(r.project, 'app.txt', 'v2\n');
+    const first = take();
+    assert.equal(first.ok, true, first.problem);
+    const before = state(r);
+    r.write(r.project, 'new.txt', 'new\n');
+    r.write(r.project, 'plan/expense-tracker-epic/notes.md', 'a plan note\n');
+    const second = take();
+    assert.deepEqual(state(r), before);
+    assert.equal(
+      r.g(r.project, 'diff', '--name-status', first.tree, second.tree),
+      'A\tnew.txt',
+    );
+    assert.equal(r.g(r.project, 'show', `${first.tree}:app.txt`), 'v2');
+  });
+
+  // commits: 'items': the session commits each item, and the handoff squashes them.
+  const ITEMS = { commits: 'items' };
+  const stage = (r, id = 'A02') => run(['stage', '--repo', r.project, '--id', id]);
+  const startItem = (r, id = 'A02') => {
+    const wrote = inProject(r, 'write', {
+      id,
+      fields: { Before: inProject(r, 'snapshot').tree },
+    });
+    assert.equal(wrote.ok, true, wrote.problem);
+  };
+
+  it("stages only the item's own change, and leaves an edit of the owner's beside it", () => {
+    const r = makeRepo();
+    attended(
+      r,
+      () => {
+        r.write(r.project, 'package-lock.json', '{\n  "v": 2\n}\n');
+        startItem(r);
+        r.write(r.project, 'app.txt', 'v2\n');
+        r.write(r.project, 'src/new.ts', 'export const a = 1;\n');
+        const out = stage(r);
+        assert.equal(out.ok, true, out.problem);
+        assert.deepEqual(out.files, ['app.txt', 'src/new.ts']);
+        assert.equal(
+          r.g(r.project, 'diff', '--cached', '--name-only'),
+          'app.txt\nsrc/new.ts',
+        );
+        r.g(r.project, 'commit', '-q', '-m', 'A02 - the item', '-m', 'Queue item A02.');
+        assert.equal(r.g(r.project, 'show', 'HEAD:app.txt'), 'v2');
+        assert.equal(
+          r.g(
+            r.project,
+            'status',
+            '--porcelain',
+            '--',
+            'app.txt',
+            'src',
+            'package-lock.json',
+          ),
+          'M package-lock.json',
+        );
+      },
+      ITEMS,
+    );
+  });
+
+  it("stages nothing over staged changes, a secret, or an owner's edit under the item's", () => {
+    const r = makeRepo();
+    attended(
+      r,
+      () => {
+        r.write(r.project, 'app.txt', 'owner\n');
+        startItem(r);
+        r.write(r.project, 'app.txt', 'owner\nitem\n');
+        const overlap = stage(r);
+        assert.equal(overlap.ok, false);
+        assert.match(overlap.problem, /doesn't apply to the committed files by itself/);
+        assert.equal(r.g(r.project, 'diff', '--cached', '--name-only'), '');
+        r.g(r.project, 'add', 'app.txt');
+        assert.match(stage(r).problem, /the index holds staged changes \(app\.txt\)/);
+        r.g(r.project, 'reset', '-q');
+        r.g(r.project, 'checkout', '-q', '--', 'app.txt');
+        startItem(r);
+        r.write(r.project, 'apps/api/AuthKey_ABC.p8', 'PRIVATE\n');
+        assert.match(stage(r).problem, /apps\/api\/AuthKey_ABC\.p8 look like secrets/);
+        assert.equal(r.g(r.project, 'diff', '--cached', '--name-only'), '');
+      },
+      ITEMS,
+    );
+  });
+
+  it("names the item commits on top, down to the owner's own or one already pushed", () => {
+    const r = makeRepo();
+    attended(
+      r,
+      () => {
+        const commitItem = (file, id) => {
+          r.write(r.project, file, `${id}\n`);
+          r.g(r.project, 'add', file);
+          r.g(r.project, 'commit', '-q', '-m', `${id} - work`, '-m', `Queue item ${id}.`);
+        };
+        r.commit(r.project, 'mine.txt', 'mine\n', 'my own change');
+        commitItem('a.txt', 'A02');
+        commitItem('b.txt', 'A03');
+        const out = run(['item-commits', '--repo', r.project]);
+        assert.equal(out.ok, true, out.problem);
+        assert.deepEqual(
+          [
+            out.commits.map((c) => c.id),
+            out.reset,
+            out.stoppedAt.subject,
+            out.stoppedAt.why,
+          ],
+          [['A03', 'A02'], 'HEAD~2', 'my own change', "not an item's commit"],
+        );
+        assert.equal(out.indexClean, true);
+        const bounded = run(['item-commits', '--repo', r.project, '--base', 'HEAD~2']);
+        assert.deepEqual([bounded.reset, bounded.stoppedAt], ['HEAD~2', null]);
+        const bare = join(r.project, '..', 'remote.git');
+        r.g(r.project, 'init', '-q', '--bare', bare);
+        r.g(r.project, 'remote', 'add', 'origin', bare);
+        r.g(r.project, 'push', '-q', 'origin', 'HEAD~1:refs/heads/dev');
+        const pushed = run(['item-commits', '--repo', r.project]);
+        assert.deepEqual(
+          [pushed.commits.map((c) => c.id), pushed.stoppedAt.why],
+          [['A03'], 'already pushed'],
+        );
+      },
+      ITEMS,
+    );
+  });
+
+  it("keeps the item commands to commits: 'items', and the runner's out of it", () => {
+    const r = makeRepo();
+    assert.match(stage(r).problem, /stage is for commits: 'items'/);
+    attended(r, () => {
+      for (const command of ['stage', 'item-commits']) {
+        assert.match(inProject(r, command).problem, /commits are its owner's/, command);
+      }
+    });
+    attended(
+      r,
+      () => {
+        for (const command of ['pick', 'apply', 'land', 'finish']) {
+          assert.match(
+            tool(r, command, {}).problem,
+            /commits are its items' alone/,
+            command,
+          );
+        }
+      },
+      ITEMS,
+    );
+  });
+
+  it('archives, uncommitted, each entry whose commit the branch holds, and prints any entry', () => {
+    const r = makeRepo();
+    const file = join(r.project, QUEUE_REL);
+    const sha = r.g(r.project, 'rev-parse', '--short', 'HEAD');
+    r.write(
+      r.project,
+      QUEUE_REL,
+      readFileSync(file, 'utf8').replace(
+        '- Status: done 4a8e3c9',
+        `- Status: done ${sha}`,
+      ),
+    );
+    const queued = readFileSync(file, 'utf8');
+    const entry = (id) =>
+      run(['entry', '--repo', r.project, ...(id ? ['--id', id] : [])]);
+    attended(r, () => {
+      const before = state(r);
+      const out = run(['archive', '--repo', r.project, '--older-than', '0']);
+      assert.equal(out.ok, true, out.problem);
+      // A01's e048de6 is no commit of this repo's.
+      assert.deepEqual(out.moved, ['P01']);
+      assert.deepEqual(state(r), before);
+      assert.match(itemBlock(readFileSync(file, 'utf8'), 'P01'), /^- Archived: /m);
+      assert.deepEqual(entry('P01').entries, [
+        { id: 'P01', entry: itemBlock(queued, 'P01'), archived: out.file },
+      ]);
+      const all = entry().entries;
+      assert.deepEqual(
+        all.map((e) => e.id),
+        parseQueue(queued).map((i) => i.id),
+      );
+      assert.equal(all.find((e) => e.id === 'A01').entry, itemBlock(queued, 'A01'));
+      assert.match(entry('A99').problem, /no item A99/);
+    });
   });
 });

@@ -222,6 +222,13 @@ let toolModel = TOOL_MODEL;
 const PINNED = { judge: 'opus', steps: 'sonnet' };
 const pinned = { ...PINNED };
 const onModel = (tier) => (pinned[tier] ? { model: pinned[tier] } : {});
+// The model and effort the config's agents give a role, over its tier's pin; a reviewer's own over
+// its role's.
+const onRole = (role, own = {}) => ({
+  ...P.agents[role],
+  ...(own.model ? { model: own.model } : {}),
+  ...(own.effort ? { effort: own.effort } : {}),
+});
 const BUDGET_FLOOR = 400_000; // stop starting items below this, when a budget is set
 // Each slot runs verify, simulators and up to four reviewers; on this 12-core Mac the workflow
 // caps concurrent agents at 10, which three busy slots already reach.
@@ -314,8 +321,10 @@ const slotHasAvd = (setup, slot) => (setup.avds || []).includes(slot.id);
 const VERIFIER_TYPE = P.verifier;
 const gateType = (lane) => (LANE_CONFIG[lane].gate || {}).agentType;
 // An agent type brings its own model; the default agent takes the judge's.
-const gateAgent = (slot) =>
-  gateType(slot.lane) ? { agentType: gateType(slot.lane) } : onModel('judge');
+const gateAgent = (slot) => ({
+  ...(gateType(slot.lane) ? { agentType: gateType(slot.lane) } : onModel('judge')),
+  ...onRole('gate'),
+});
 
 // Worktrees live outside the repo so Jest and Metro in the owner's checkout never see them.
 const deviceRules = (slot, setup) => {
@@ -1083,6 +1092,8 @@ function reviewersFor(slot, item, impl, setup) {
   return (LANE_CONFIG[slot.lane].reviewers || []).filter(applies).map((r) => ({
     key: r.key,
     ...(r.agentType ? { agentType: r.agentType } : {}),
+    ...(r.model ? { model: r.model } : {}),
+    ...(r.effort ? { effort: r.effort } : {}),
     prompt: render(r.prompt, {
       context: ctx,
       ...(r.when === 'visual' ? { visualQa: visualQaBrief(slot, impl, setup) } : {}),
@@ -1116,6 +1127,7 @@ typecheck if that demonstrates it. ${JUDGE_FIX}`,
       phase: 'Verify',
       schema: VERDICT_SCHEMA,
       agentType: VERIFIER_TYPE,
+      ...onRole('verify'),
     },
   ).then((verdict) => ({ finding, verdict }));
 }
@@ -1142,6 +1154,7 @@ ${findings.map((f, k) => `CLAIM ${k + 1}\n${claimText(f)}`).join('\n\n')}`,
       phase: 'Verify',
       schema: BATCH_VERDICT_SCHEMA,
       agentType: VERIFIER_TYPE,
+      ...onRole('verify'),
     },
   );
   const given = (result && result.verdicts) || [];
@@ -1225,6 +1238,7 @@ async function reviewAndVerify(slot, item, impl, setup) {
         phase: 'Review',
         schema: REVIEW_SCHEMA,
         ...(r.agentType ? { agentType: r.agentType } : onModel('judge')),
+        ...onRole('review', r),
       }),
     (review, reviewer) => {
       if (!review) return null;
@@ -1641,6 +1655,7 @@ trailers).`,
         phase: 'Implement',
         schema: IMPLEMENT_SCHEMA,
         ...onModel('judge'),
+        ...onRole('implement'),
       },
     );
     if (!impl || impl.status !== 'continue') return impl;
@@ -2464,6 +2479,7 @@ what you fixed, what you skipped and why, and any test you changed and why.`,
       phase: 'Fix',
       schema: FIX_SCHEMA,
       ...onModel('judge'),
+      ...onRole('fix'),
     },
   );
   if (!fixReport)
@@ -2820,6 +2836,7 @@ async function runPlan(slot, item) {
     phase: 'Plan',
     schema: PLAN_SCHEMA,
     ...onModel('judge'),
+    ...onRole('plan'),
   });
   if (!draft) return notPlanned('the planner did not run');
   let check = null;
@@ -2834,6 +2851,7 @@ async function runPlan(slot, item) {
       phase: 'Plan',
       schema: PLAN_CHECK_SCHEMA,
       ...onModel('judge'),
+      ...onRole('check'),
     });
     if (!check) return notPlanned('the readiness check did not run');
     if (check.pass || round === 2) break;
@@ -2842,6 +2860,7 @@ async function runPlan(slot, item) {
       phase: 'Plan',
       schema: PLAN_SCHEMA,
       ...onModel('judge'),
+      ...onRole('plan'),
     });
     if (!revised) return notPlanned('the planner did not run for its revision');
     draft = revised;

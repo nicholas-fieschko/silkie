@@ -754,7 +754,7 @@ describe('a fast stop', () => {
   it('goes on when a pick wrongly relays a fast stop, and keeps picking', async () => {
     const slip = { ok: true, stop: true, stopNow: true, assignments: [], assigned: 0 };
     const world = makeWorld({
-      durations: { A01: 5, A02: 60 },
+      durations: { A01: 5, A02: 300 },
       pickResults: [undefined, slip],
     });
     const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 2 } });
@@ -809,14 +809,14 @@ describe('a fast stop', () => {
     await runWith(world, ONE_APP);
     assert.match(
       world.prompts['implement:A01'],
-      /recorded its progress in \/[^ ]*\/checkpoints\/A01\.used\.json, which could not be read back here/,
+      /recorded its progress in [^ ]*\/checkpoints\/A01\.used\.json, which could not be read back here/,
     );
   });
 
   it('turns a drain into a fast stop when /silkie:stop follows it', async () => {
     // A01 lands while A02 builds, and the pick after it meets the drain; then the fast stop.
     const world = makeWorld({
-      durations: { A01: 5, A02: 80 },
+      durations: { A01: 5, A02: 300 },
       onStart: (id, w) => {
         if (id === 'A01') w.stop = true;
       },
@@ -1325,7 +1325,7 @@ describe('the landing verify', () => {
       .map((a) => a.replace(/^'|'$/g, ''));
     assert.doesNotThrow(() => parseArgs(argv));
     assert.equal(parseArgs(argv).command, 'refresh');
-    assert.equal(parseArgs(argv).o.repo, '/Users/nick/dev/p2p-auto/integration');
+    assert.equal(parseArgs(argv).o.repo, `${P2P_PROJECT.worktreeRoot}/integration`);
     assert.equal(parseArgs(argv).o.project, '/Users/nick/dev/p2p-expense-tracker');
     assert.match(prompt, /VERIFY FAIL timeout.*--resume/s);
     assert.match(prompt, /Up to 2 resumes/);
@@ -2599,6 +2599,39 @@ describe('each stage’s model', () => {
     );
     assert.ok(logs.some((l) => /opus model probe failed/.test(l)));
     assert.equal(queue.A01.status, 'done');
+  });
+
+  it("puts the config's agents over the pins and an agent type's own model, a reviewer's own over its role's", async () => {
+    const world = everyStage();
+    const lanes = P2P_PROJECT.lanes.map((l) =>
+      l.id === 'platform'
+        ? {
+            ...l,
+            reviewers: l.reviewers.map((r) =>
+              r.key === 'tests' ? { ...r, model: 'haiku' } : r,
+            ),
+          }
+        : l,
+    );
+    await runWith(world, {
+      ...WHOLE,
+      project: {
+        ...P2P_PROJECT,
+        lanes,
+        agents: {
+          plan: { effort: 'xhigh' },
+          review: { model: 'sonnet', effort: 'high' },
+          verify: { model: 'sonnet' },
+        },
+      },
+    });
+    const on = (label) => [world.opts[label].model, world.opts[label].effort];
+    assert.deepEqual(on('plan:A04'), ['opus', 'xhigh']);
+    assert.deepEqual(on('review:P01:staff-eng'), ['sonnet', 'high']);
+    assert.deepEqual(on('review:A01:staff-eng'), ['sonnet', 'high']);
+    assert.deepEqual(on('review:P01:tests'), ['haiku', 'high']);
+    assert.deepEqual(on('verify:A01:tests:f1.ts'), ['sonnet', undefined]);
+    assert.deepEqual(on('implement:A01'), ['opus', undefined]);
   });
 });
 

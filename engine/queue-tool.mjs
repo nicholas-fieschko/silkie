@@ -3,7 +3,7 @@
 // shell access, so each of these used to be a model reading or hand-editing a 1,600-line file
 // under the run's lock. An agent now runs one command and returns the JSON it prints.
 //
-//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id> --repo <integration> …
+//   node queue-tool.mjs <archive|read|pick|apply|park|rebase|verify|land|plan-changes|finish|next-id|write|snapshot|stage|item-commits> --repo <integration> …
 //
 // Every command prints one JSON object, { ok: false, problem } included, and exits 1 on failure.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { keepTrailers, loadConfig, resolveArchive } from './config.mjs';
@@ -58,6 +58,9 @@ let VERIFY_FULL; // the config's verify.full template
 let DEPLOY_CHECK; // the config's deploy.check: { command, expect? }, or null
 let ARCHIVE_DIR; // where archive files go, from the repo root (ends with /)
 let ARCHIVE_AFTER_DAYS; // a landed entry this many days old is archived; false: never
+let ATTENDED; // config run: 'attended': /silk builds in the session from this checkout's queue
+let OWNER_COMMITS; // config commits: 'owner': nothing here may commit or move a ref
+let ITEMS_COMMIT; // config commits: 'items': the session commits each attended item, nothing else
 
 // `hooks` maps a land hook's module path to the module, loaded by loadHooks: run() is
 // synchronous, so nothing is imported once a command has started.
@@ -92,6 +95,9 @@ export function configure(config, hooks = {}) {
   // A config resolved by config.mjs has archive filled in; a test's bare fixture may not.
   ({ dir: ARCHIVE_DIR, afterDays: ARCHIVE_AFTER_DAYS } =
     config.archive || resolveArchive(config));
+  ATTENDED = config.run === 'attended';
+  OWNER_COMMITS = config.commits === 'owner';
+  ITEMS_COMMIT = config.commits === 'items';
   LAND_HOOKS = config.landHooks.map(({ file, module }) => {
     const mod = hooks[module];
     if (!mod || typeof mod.onLand !== 'function') {
@@ -663,8 +669,9 @@ const isStub = (raw) => 'Archived' in raw.fields;
 // place. An open item that names it ("follow A18's plan") finds the stub, which says where the
 // entry is; a rule keeping named entries held back 47 of fan-platform's 61 (2026-11-28), since
 // its plans cite landed work throughout. `landedAt(id, statusText)` is the unix time of the
-// item's landing commit, or null when its status names none (an old hand landing: archived).
-export function archivePlan(text, { now, afterDays, landedAt }) {
+// item's landing commit, or null when its status names none (an old hand landing: archived,
+// unless `committedOnly`).
+export function archivePlan(text, { now, afterDays, landedAt, committedOnly = false }) {
   const raws = rawItems(text.split('\n'));
   const items = parseQueue(text);
   const move = [];
@@ -674,6 +681,7 @@ export function archivePlan(text, { now, afterDays, landedAt }) {
     // A lane the config doesn't name has no section in the archive file to go to: it stays.
     if (!UNBLOCKS.has(item.status) || isStub(raw) || !laneById(item.lane)) return;
     const at = landedAt(item.id, item.statusText);
+    if (at === null && committedOnly) return;
     if (at !== null && now - at < afterDays * 86400) young++;
     else move.push(item.id);
   });
@@ -980,13 +988,16 @@ function assertClean(cwd, what) {
     throw new Error(`${what} has uncommitted changes: ${lines(dirty).join(', ')}`);
 }
 
-const readQueueFile = (repo) => readFileSync(`${repo}/${QUEUE_REL}`, 'utf8');
+// An editor on Windows saves CRLF, and the parser reads "\n" lines: every heading would be lost.
+export const readText = (path) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+
+const readQueueFile = (repo) => readText(`${repo}/${QUEUE_REL}`);
 
 // Every plan document's text, for the ids it names (addFollowUps).
 export const planIds = (repo) =>
   readdirSync(`${repo}/${PLAN_DIR_REL}`, { recursive: true })
     .filter((f) => String(f).endsWith('.md'))
-    .map((f) => readFileSync(`${repo}/${PLAN_DIR_REL}${f}`, 'utf8'));
+    .map((f) => readText(`${repo}/${PLAN_DIR_REL}${f}`));
 const writeQueueFile = (repo, text) => writeFileSync(`${repo}/${QUEUE_REL}`, text);
 
 // Marks the runner's status commits structurally. Nick writes "queue: …" subjects on the trunk
@@ -1039,7 +1050,7 @@ function commitsIn(cwd, range, paths = [], options = []) {
 // has "Queue item <id>.". Runs before the trailer used "queue: …" subjects with free-form
 // endings that only a pattern can tell from Nick's, so the pattern is trusted only for commits
 // older than the first trailered one.
-const ITEM_MARKER = /^Queue item \S+\.$/m;
+export const ITEM_MARKER = /^Queue item (\S+)\.$/m;
 export const isRunnerCommit = (c, legacyBefore = Infinity) =>
   /^Queue-Runner: /m.test(c.body) ||
   ITEM_MARKER.test(c.body) ||
@@ -1326,6 +1337,25 @@ function cmdRead(o) {
   return { ok: true, items, counts: countStatuses(items) };
 }
 
+// An item's whole entry, or every item's, an archived one's from the file its stub names: what an
+// agent reads in place of the whole queue.
+function cmdEntry(o) {
+  const text = readQueueFile(o.repo);
+  const ids = o.id ? [o.id] : parseQueue(text).map((i) => i.id);
+  const entries = ids.map((id) => {
+    const block = itemBlock(text, id);
+    if (block === null) throw new Error(`no item ${id} in ${QUEUE_REL}`);
+    const stub = /^- Archived: (.+)$/m.exec(block);
+    if (!stub) return { id, entry: block };
+    const file = stub[1].trim();
+    const path = join(o.repo, file);
+    const entry = existsSync(path) ? itemBlock(readText(path), id) : null;
+    if (entry === null) throw new Error(`${id}'s stub names ${file}, which has no ${id}`);
+    return { id, entry, archived: file };
+  });
+  return { ok: true, entries };
+}
+
 // For an item added by hand (/review-plans, stage planning): the same rule as a follow-up, over
 // this checkout's queue and plans and auto/integration's queue, which a run may have added to.
 function cmdNextId(o) {
@@ -1588,7 +1618,7 @@ export function specHash(text) {
   return h.toString(16).padStart(8, '0');
 }
 
-function readSpec(readStdin, o = {}, { redacted = true } = {}) {
+function readSpec(readStdin, o = {}, { fromRunner = true, redacted = true } = {}) {
   const raw = readStdin();
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
   // An agent retyped the spec into the command. One that differs from what the runner sent is
@@ -1596,7 +1626,10 @@ function readSpec(readStdin, o = {}, { redacted = true } = {}) {
   // Both flags always: a command retyped without them would otherwise write whatever arrived.
   const got = raw.trim();
   const hash = specHash(got);
-  if (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash']) {
+  if (
+    fromRunner &&
+    (String(got.length) !== String(o['spec-len']) || hash !== o['spec-hash'])
+  ) {
     const sent =
       o['spec-len'] === undefined || o['spec-hash'] === undefined
         ? 'the command came without --spec-len and --spec-hash, which say what the runner sent'
@@ -1662,6 +1695,169 @@ function writeStatus(repo, spec, vars, trailers) {
     commit,
     added,
     ...(merged.ok ? {} : { trunkNotMerged: merged.problem }),
+  };
+}
+
+// An attended build's status writes, in the spec `apply` takes, made to this checkout's queue
+// file in place. One session writes it, from the owner's own checkout, so there is no lock to
+// take and no trunk to merge.
+function cmdWrite(o, trailers, readStdin) {
+  if (!ATTENDED) {
+    throw new Error("write is for run: 'attended'; a run records its status with apply");
+  }
+  // The session's own spec, not a copy of one the runner sent: there is no sum to hold it to.
+  const spec = readSpec(readStdin, o, { fromRunner: false });
+  const { text, added } = applySpec(
+    readQueueFile(o.repo),
+    spec,
+    parseVars(o.var || []),
+    planIds(o.repo),
+  );
+  const dupes = duplicateIds(parseQueue(text));
+  if (dupes.length) throw new Error(`two items would share an id: ${dupes.join(', ')}`);
+  writeQueueFile(o.repo, text);
+  return { ok: true, added };
+}
+
+// The working tree as a tree object, the plan folder left out, so an attended item's diff is
+// its own: `git diff <before> <after>`. It goes through a scratch copy of the index, which
+// writes objects and nothing else: no commit, ref, index or file of the owner's changes.
+function snapshotTree(repo) {
+  const at = git(repo, ['rev-parse', '--git-path', 'index']);
+  const index = isAbsolute(at) ? at : join(repo, at);
+  const scratch = mkdtempSync(join(tmpdir(), 'silkie-index-'));
+  const env = {
+    env: { ...process.env, ...(GIT_ENV || {}), GIT_INDEX_FILE: join(scratch, 'index') },
+  };
+  const scratchGit = (args) =>
+    execFileSync('git', ['-C', repo, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+      ...env,
+    }).trimEnd();
+  try {
+    if (existsSync(index)) cpSync(index, join(scratch, 'index'));
+    scratchGit(['add', '-A', '--', '.', `:(exclude)${PLAN_DIR_REL.replace(/\/$/, '')}`]);
+    return scratchGit(['write-tree']);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+function cmdSnapshot(o) {
+  return { ok: true, tree: snapshotTree(o.repo) };
+}
+
+// ============ AN ATTENDED ITEM'S COMMIT ============
+//
+// With config commits: 'items', /silk commits each item once it returns done, and the handoff
+// squashes those commits into one before the pull request. `stage` puts exactly the item's own
+// change in the index, its diff from the snapshot it started at to the working tree now, so the
+// session's `git commit` holds that and nothing of the owner's: an edit they made by hand stays
+// uncommitted beside it. `item-commits` says which commits at the top of the branch are items'
+// own and not yet pushed: what the handoff's squash may take.
+const BEFORE_FIELD = /^- Before: ([0-9a-f]{40})$/m;
+function cmdStage(o) {
+  if (!ITEMS_COMMIT) throw new Error("stage is for commits: 'items'");
+  if (!o.id) throw new Error('--id is required');
+  const block = itemBlock(readQueueFile(o.repo), o.id);
+  if (!block) throw new Error(`no item ${o.id} in ${QUEUE_REL}`);
+  const before = BEFORE_FIELD.exec(block);
+  if (!before) {
+    throw new Error(`${o.id} has no Before field: the snapshot its build started at`);
+  }
+  const staged = lines(git(o.repo, ['diff-index', '--cached', '--name-only', 'HEAD']));
+  if (staged.length) {
+    throw new Error(
+      `the index holds staged changes (${staged.slice(0, 5).join(', ')}): an item's commit holds only its own work, so commit or unstage them first`,
+    );
+  }
+  const after = snapshotTree(o.repo);
+  // Plumbing throughout, which a diff tool or rename setting in the owner's git config can't change.
+  const changed = (filter = []) =>
+    lines(git(o.repo, ['diff-tree', '-r', '--name-only', ...filter, before[1], after]));
+  const files = changed();
+  if (!files.length) return { ok: true, staged: false, files: [], tree: after };
+  const secret = changed(['--diff-filter=AM']).filter((f) => SECRET_FILE.test(f));
+  if (secret.length) {
+    throw new Error(
+      `${secret.join(', ')} look like secrets: nothing was staged; move them out of the checkout, then stage again`,
+    );
+  }
+  // Bytes, not text: a file in another encoding would come back changed from a round trip.
+  const patch = execFileSync(
+    'git',
+    [
+      '-C',
+      o.repo,
+      'diff-tree',
+      '-p',
+      '--binary',
+      '--no-color',
+      '--no-ext-diff',
+      before[1],
+      after,
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 256 * 1024 * 1024,
+      ...gitEnv(),
+    },
+  );
+  try {
+    execFileSync('git', ['-C', o.repo, 'apply', '--cached', '--whitespace=nowarn'], {
+      input: patch,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...gitEnv(),
+    });
+  } catch (e) {
+    const errors = String(e.stderr || e.message)
+      .split('\n')
+      .filter((l) => l.startsWith('error: '))
+      .map((l) => l.slice('error: '.length));
+    throw new Error(
+      `${o.id}'s change doesn't apply to the committed files by itself (${errors.join('; ') || 'git apply refused it'}): an edit of the owner's, or an untracked file, from before it started lies under it. Nothing was staged; commit it by hand`,
+    );
+  }
+  return { ok: true, staged: true, files, tree: after };
+}
+
+function cmdItemCommits(o) {
+  if (!ITEMS_COMMIT) throw new Error("item-commits is for commits: 'items'");
+  const bound = o.base ? git(o.repo, ['merge-base', 'HEAD', o.base]) : '';
+  const log = git(o.repo, [
+    'log',
+    '--first-parent',
+    '--format=%H%x1f%h%x1f%P%x1f%s%x1f%B%x1e',
+    bound ? `${bound}..HEAD` : 'HEAD',
+  ]);
+  const commits = [];
+  let stoppedAt = null;
+  for (const entry of log.split('\x1e').map((c) => c.replace(/^\n/, ''))) {
+    if (!entry) continue;
+    const [sha, short, parents, subject, body] = entry.split('\x1f');
+    const marker = ITEM_MARKER.exec(body);
+    const why =
+      parents.split(' ').length > 1
+        ? 'a merge'
+        : !marker
+          ? "not an item's commit"
+          : lines(git(o.repo, ['branch', '-r', '--contains', sha])).length
+            ? 'already pushed'
+            : '';
+    if (why) {
+      stoppedAt = { short, subject, why };
+      break;
+    }
+    commits.push({ short, subject, id: marker[1] });
+  }
+  return {
+    ok: true,
+    commits,
+    // The squash's own words: HEAD~<n> can't be miscopied the way a sha can.
+    reset: commits.length ? `HEAD~${commits.length}` : null,
+    stoppedAt,
+    indexClean: !git(o.repo, ['diff-index', '--cached', '--name-only', 'HEAD']),
   };
 }
 
@@ -2767,7 +2963,9 @@ const statusesOf = (text) =>
 
 // Moves landed entries out of the trunk's queue (archivePlan says which), between runs only: with
 // nothing in progress and auto/integration already taken into the trunk, the run's next merge of
-// the trunk changes the queue on one side alone.
+// the trunk changes the queue on one side alone. An attended queue has no run to merge with: its
+// entries move on the branch it is on, uncommitted, each once its item's commit is in that
+// branch's history (`stage --id` reads an uncommitted item's Before from its entry).
 function cmdArchive(o, trailers) {
   const repo = o.repo;
   const afterDays =
@@ -2776,17 +2974,19 @@ function cmdArchive(o, trailers) {
   if (!Number.isFinite(afterDays) || afterDays < 0) {
     throw new Error('--older-than is a number of days, 0 or more');
   }
-  const branch = tryGit(repo, ['symbolic-ref', '--short', 'HEAD']);
-  if (!branch.ok || branch.out !== TRUNK) {
-    throw new Error(
-      `archive runs on ${TRUNK}, and the checkout is on ${branch.out || 'a detached HEAD'}`,
-    );
+  if (!ATTENDED) {
+    const branch = tryGit(repo, ['symbolic-ref', '--short', 'HEAD']);
+    if (!branch.ok || branch.out !== TRUNK) {
+      throw new Error(
+        `archive runs on ${TRUNK}, and the checkout is on ${branch.out || 'a detached HEAD'}`,
+      );
+    }
+    const dirty = git(repo, ['status', '--porcelain', '--', QUEUE_REL, ARCHIVE_DIR]);
+    if (dirty)
+      throw new Error(
+        `uncommitted changes to the queue or its archive: ${lines(dirty).join(', ')}`,
+      );
   }
-  const dirty = git(repo, ['status', '--porcelain', '--', QUEUE_REL, ARCHIVE_DIR]);
-  if (dirty)
-    throw new Error(
-      `uncommitted changes to the queue or its archive: ${lines(dirty).join(', ')}`,
-    );
   const text = readQueueFile(repo);
   // Stubbing works by id: a ready item that reuses a landed one's id would lose its plan to the
   // archive (A54, 2026-10-29, was such a pair).
@@ -2796,26 +2996,35 @@ function cmdArchive(o, trailers) {
       `two items share an id in ${QUEUE_REL}: ${dupes.join(', ')}; renumber one first`,
     );
   }
-  const integration = tryGit(repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
-  const busy = [
-    ...parseQueue(text),
-    ...(integration.ok ? parseQueue(integration.out) : []),
-  ]
-    .filter((i) => i.status === 'in-progress')
-    .map((i) => i.id);
-  if (busy.length) {
-    throw new Error(`${[...new Set(busy)].join(', ')} in progress: archive between runs`);
-  }
-  if (
-    tryGit(repo, ['rev-parse', '-q', '--verify', INTEGRATION_BRANCH]).ok &&
-    !isAncestor(repo, INTEGRATION_BRANCH, 'HEAD')
-  ) {
-    throw new Error(
-      `${INTEGRATION_BRANCH} has commits ${TRUNK} hasn't taken; take them first (the launch preflight does)`,
-    );
+  if (!ATTENDED) {
+    const integration = tryGit(repo, ['show', `${INTEGRATION_BRANCH}:${QUEUE_REL}`]);
+    const busy = [
+      ...parseQueue(text),
+      ...(integration.ok ? parseQueue(integration.out) : []),
+    ]
+      .filter((i) => i.status === 'in-progress')
+      .map((i) => i.id);
+    if (busy.length) {
+      throw new Error(
+        `${[...new Set(busy)].join(', ')} in progress: archive between runs`,
+      );
+    }
+    if (
+      tryGit(repo, ['rev-parse', '-q', '--verify', INTEGRATION_BRANCH]).ok &&
+      !isAncestor(repo, INTEGRATION_BRANCH, 'HEAD')
+    ) {
+      throw new Error(
+        `${INTEGRATION_BRANCH} has commits ${TRUNK} hasn't taken; take them first (the launch preflight does)`,
+      );
+    }
   }
   const now = o.now !== undefined ? Number(o.now) : Math.floor(Date.now() / 1000);
-  const plan = archivePlan(text, { now, afterDays, landedAt: landingTimes(repo) });
+  const plan = archivePlan(text, {
+    now,
+    afterDays,
+    landedAt: landingTimes(repo),
+    committedOnly: ATTENDED,
+  });
   const file = archiveFileFor(now);
   const bytesBefore = Buffer.byteLength(text);
   const result = { ok: true, file, moved: plan.move, young: plan.young, bytesBefore };
@@ -2832,13 +3041,18 @@ function cmdArchive(o, trailers) {
   const path = join(repo, file);
   mkdirSync(dirname(path), { recursive: true });
   const month = file.match(/QUEUE-(\d{4}-\d{2})\.md$/)[1];
-  const archivedBefore = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  const archivedBefore = existsSync(path) ? readText(path) : null;
   const archivedText = addToArchive(archivedBefore, entries, month);
   const lost = entries.filter((e) => !archivedText.includes(e.block.join('\n')));
   if (lost.length) {
     throw new Error(
       `${lost.map((e) => e.id).join(', ')} would not reach the archive file; nothing was moved`,
     );
+  }
+  if (ATTENDED) {
+    writeFileSync(path, archivedText);
+    writeQueueFile(repo, after);
+    return result;
   }
   try {
     writeFileSync(path, archivedText);
@@ -2872,6 +3086,7 @@ function cmdArchive(o, trailers) {
 const COMMANDS = {
   archive: cmdArchive,
   read: cmdRead,
+  entry: cmdEntry,
   pick: cmdPick,
   apply: cmdApply,
   park: cmdPark,
@@ -2888,7 +3103,16 @@ const COMMANDS = {
   'retire-checkpoint': cmdRetireCheckpoint,
   'next-id': cmdNextId,
   refresh: cmdRefresh,
+  write: cmdWrite,
+  snapshot: cmdSnapshot,
+  stage: cmdStage,
+  'item-commits': cmdItemCommits,
 };
+// What may run when the project's commits are its owner's: nothing that commits or moves a ref.
+// An attended archive commits nothing, and commits other than silkie's need run: 'attended'.
+const OWNER_SAFE = new Set(['read', 'entry', 'next-id', 'write', 'snapshot', 'archive']);
+// And with commits: 'items', the two an item's commit and the handoff's squash need.
+const ITEM_COMMIT_SAFE = new Set([...OWNER_SAFE, 'stage', 'item-commits']);
 const REPEATED = new Set(['trailer', 'var']);
 const BOOLEAN = new Set([
   'merge',
@@ -2927,6 +3151,16 @@ export function run(argv, readStdin = () => '') {
         `unknown command "${command}"; one of ${Object.keys(COMMANDS).join(', ')}`,
       );
     if (!o.repo) throw new Error('--repo is required');
+    if (OWNER_COMMITS && !OWNER_SAFE.has(command)) {
+      throw new Error(
+        `${command} writes to git, and this project's commits are its owner's (config commits: 'owner')`,
+      );
+    }
+    if (ITEMS_COMMIT && !ITEM_COMMIT_SAFE.has(command)) {
+      throw new Error(
+        `${command} is the runner's, and this project's commits are its items' alone (config commits: 'items')`,
+      );
+    }
     const trailers = TRAILER_KEYS ? keepTrailers(o.trailer, TRAILER_KEYS) : o.trailer;
     return fn(o, trailers, readStdin);
   } catch (e) {

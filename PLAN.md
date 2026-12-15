@@ -521,6 +521,285 @@ queue file.
 - The run, plan and silk skills mention the archive where they read the queue.
 - `npm run verify` is green, followed by a release.
 
+## Work mode: one tracker ticket's queue, attended (2026-11-23)
+
+Drafted 2026-11-23 with the owner on their work machine, in a copy of this repo baselined there.
+The owner wants silkie's interviewing for big decisions while queue items get built, at a job
+where silkie's defaults don't hold. Every difference is an opt-in config key or skill argument.
+A project that sets none of them runs exactly as today, so this is one silkie for both places
+(owner, 2026-11-23: no fork). This section names no employer, repo, person or host, because the
+repo travels between the two machines. Those specifics live only in the work project's untracked
+config.
+
+### What work needs that home doesn't
+
+- **Commits are the owner's** (owner, 2026-11-23). The owner authors every commit, with no
+  co-credit, and writes or approves the message. The employer's agent plugin also refuses any
+  commit Claude runs without its own trailer. So nothing silkie runs at work commits. The
+  Workflow runner can't be used there: its queue state, `wip/` branches and landings are all
+  commits.
+- **The unit of work is a tracker ticket.** Each ticket has one branch, one worktree and one PR,
+  which the owner opens. The ticket's parts are queue items. Plans stay untracked, in the
+  per-ticket docs folder the owner already keeps in each worktree. The tracker is read-only.
+- **Finishing a ticket produces a handoff** that the owner ships by hand.
+
+### Decisions (owner, 2026-11-23)
+
+1. **Attended, with an away mode.** Not a commit-free runner, which would be a second landing
+   path through the runner and queue-tool, a fork in all but name. Not plan-only, which would
+   lose execution and live questions.
+2. **The handoff drafts four things by default:** the QA test plan, the commit line and PR text,
+   the ticket review with a walkthrough, and the local test guide.
+3. **Debate/Confirm becomes the default everywhere,** home included (§ Debate/Confirm below).
+
+What these rest on, from the owner's work history (2,109 prompts and 107 sessions, read
+2026-11-23):
+
+- **Questions.** About half of the questions Claude asked were noise: proceed offers, "what
+  next", permission to push. The owner ignores those.
+- **Big forks.** In one 17-question interview, the owner took the recommendation on 13. Five of
+  the decisions were reopened within three days, and the real overrides came later in prose.
+- **The owner's own questions.** The largest simplifications came from the owner's own "why X?"
+  questions about the diff: a lock removed, a setting dropped, an ownership bug fixed.
+- **What ships.** The QA test plan shipped on every ticket, posted by hand as a tracker comment
+  after the merge. PR bodies were 0–2 lines on 5 of 7 PRs; the long form was used only for
+  evidence-heavy work. Commits were squashed to one line.
+- **Away rule.** The owner's rule for unattended work: "pick what best fits ticket > plan >
+  precedent, keep it easy to change, and log it".
+
+### Home and work, stage by stage
+
+| Stage      | Home (unchanged)                       | Work (opt-in)                                                                                                           |
+| ---------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Brainstorm | An idea, or a new project              | A ticket: read through the config's command, as data; its acceptance criteria are the spec                              |
+| Plan       | Committed on the trunk, item by item   | Untracked; an edit takes effect when saved                                                                              |
+| Build      | Workflow run in slots; lands on commit | `/silk` in the session, one item at a time in the ticket's worktree, asking each decision as it comes                   |
+| Unattended | The run itself                         | `/silk away`: decide easy-to-reverse calls by ticket > plan > precedent, park the rest, leave a "Needs your input" list |
+| Finish     | Wrap-up merges to the trunk            | `/silkie:handoff` drafts; nothing is committed, pushed or posted                                                        |
+
+A decision that contradicts the ticket becomes a `For <owner>` line ("ticket update: …") for the
+owner to carry to the tracker. It is never pushed.
+
+### The keys
+
+| Key                  | Default      | Work                                         | What it changes                                                                                                                                                                                                                 |
+| -------------------- | ------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `commits`            | `'silkie'`   | `'owner'`                                    | No skill or engine step commits. Where silkie would commit, it drafts the message and stops. The preflight refuses `--commit-plans`. Plan § 5 skips its per-item commit                                                         |
+| `plansTracked`       | `true`       | `false`                                      | `planDir` may be untracked. The `uncommitted-plans` stop and every "commit the plans?" ask go away. Requires `run: 'attended'`, since the runner sees plans only through commits                                                |
+| `run`                | `'workflow'` | `'attended'`                                 | `/silk` builds in the session instead of launching the runner. `worktreeRoot` and `verify.full` become optional                                                                                                                 |
+| `ticket`             | none         | `{ key, read }`                              | `read` is a command that prints the ticket (`{{key}}` filled in). Brainstorm and plan read it as data. Items cite the acceptance criteria they prove. The config may derive `key` from the branch name, since it is a JS module |
+| `handoff`            | none         | `[{ key, exemplar?, out }]`                  | The artifacts `/silkie:handoff` drafts by default, each shaped on its exemplar's structure and register, not its content. `key` is one of `review`, `walkthrough`, `commit`, `pr`, `qa`, `localTest`                            |
+| `text.environment`   | `''`         | Machine rules                                | Given to every attended agent (e.g. which tests to run, what is read-only)                                                                                                                                                      |
+| `text.handoffRules`  | engine text  | Plus paste rules for the tracker and PR host | Final state only (no "used to be", no rejected options); concise; things named in full; no people's names; each sample complete and pasteable; safe to paste where it goes                                                      |
+| `text.commitMessage` | engine text  | `'One line: <key> - <lowercase summary>'`    | The form of every drafted commit message                                                                                                                                                                                        |
+
+`away` is an argument to `/silk`, not a key. The config checks refuse `plansTracked: false`
+without `run: 'attended'`, and a `handoff` entry whose `key` is unknown or whose `exemplar` is
+missing.
+
+### The attended run
+
+1. **Preflight.** It checks that the checkout is on the config's trunk, here the ticket's branch.
+   It moves no ref and makes no commit.
+2. **Order.** It takes `ready` items in `read`'s pick order. The session marks each one
+   `in-progress (attended)` in the queue file and checks that `read` still parses.
+3. **Implement.** A fresh background implementer (Opus) builds the item in this checkout. It
+   follows the runner's own prompt by name (`implementPrompt`, phase 3), with substitutions:
+   - the worktree is this checkout, so it skips step 0;
+   - `text.environment` applies;
+   - it returns `blocked` with a question and a proposal when a decision is the owner's, as the
+     runner's implementer does;
+   - it never commits.
+     This is the pattern plan § 2's redraft already uses for `planPrompt`.
+4. **A question.** The session asks it then and there: Confirm or Debate, as below. It writes
+   `- Answer: (<owner>, <date>) …` on the entry, then launches a continuation round, which
+   resumes from the item's PROGRESS.md just as the runner's continuation does.
+5. **Review.** Once the item is done, its lane's reviewers run, read-only. Each finding goes to
+   the verifier, and the fixer and gate act on what survives, all following the runner's
+   prompts by name. A must-fix that is the owner's to decide becomes a question, as in step 4.
+6. **Done.** The status becomes `done (uncommitted)`, which `read` parses as `done`, so
+   dependents unblock. A `Commit:` field holds the drafted line. The owner commits whenever
+   they like, or squashes everything at the end. Between items the session shows
+   `git diff --stat`. It re-reads any file before writing it, because the owner edits by hand
+   between turns.
+7. **The end.** When every item is done, the session offers `/silkie:handoff`.
+
+**Away** (`/silk away`) answers its own question at step 4 when the choice is easy to reverse:
+the pick that best fits ticket > plan > precedent, logged in the entry's `Decisions` field with
+what to change to undo it. A choice that is hard to reverse parks the item as
+`blocked: <owner> (see Question)`, and the run moves on to items that don't depend on it.
+Examples: a stored schema, a contract with another service, a data change, a deploy order. The
+session ends with "Needs your input", ranked by how many items each answer unblocks, then
+"Calls made while you were away".
+
+### `/silkie:handoff [keys]`
+
+A new skill. With no keys, it drafts the config's `handoff` list. It is re-runnable after PR
+feedback, for a single artifact. Each artifact is drafted by a fresh agent from:
+
+- the ticket;
+- the plans and their decisions;
+- the diff against the branch's base, plus the working tree;
+- PROGRESS.md;
+- the review record, where one exists.
+
+A fresh reader then checks the draft, before the owner sees it. Nothing is posted anywhere.
+
+| Key           | What                                                                                                                                                          | The reader's check                                                                                      |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `review`      | Two fresh adversarial reviewers over the whole ticket diff; each finding through the verifier; survivors fixed on the owner's OK; the record written to `out` | The verifier's, per finding                                                                             |
+| `walkthrough` | Each non-obvious mechanism (a lock, an ordering, a setting, a retry, a guard) with `file:line`, what breaks without it, and the simpler alternative it beat   | Does each entry give a reason the code alone doesn't?                                                   |
+| `commit`      | One message in `text.commitMessage`'s form                                                                                                                    | None                                                                                                    |
+| `pr`          | A title and a 0–2 line body. The long form (summary, changes, review notes, testing) only when the diff is large or the change rests on evidence              | Does the title say what and why on one line?                                                            |
+| `qa`          | A runbook for the tester: what changed, before you start, requests and queries, test cases tagged by acceptance criterion, out of scope                       | Could a tester run every case with only this document and the tools it names, without reading the code? |
+| `localTest`   | Setup, steps, checks, cleanup and troubleshooting, for the owner                                                                                              | Does every step say how to tell it worked?                                                              |
+
+### Debate/Confirm (all projects)
+
+In brainstorm § 2 and plan §§ 3–4, each decision is tagged before it is asked:
+
+- **Confirm.** A recommendation with a clear basis: the code, a precedent, or a decision already
+  recorded. These go to AskUserQuestion batches, as today.
+- **Debate.** A fork that sets scope or is hard to reverse. Examples: what ships, a stored
+  schema or a contract, a deploy or rollback plan, anything that reverses an earlier decision,
+  or a case where the evidence is thin. These are taken one at a time, in conversation, before
+  any plan is drafted from them. Each ends in a decision recorded with its tag, so a later
+  session knows it was argued rather than picked.
+
+A skill never asks what its own flow already decides, such as whether to proceed or what to do
+next.
+
+### Phases
+
+0. **Windows.**
+   - `npm ci` and `npm run verify` on the work machine. The suite commits in throwaway temp repos
+     as fixtures, which needs the owner's OK each time on that machine.
+   - Add a root `.gitattributes` with `* text=auto eol=lf`, so a Windows checkout (`autocrlf`)
+     still passes Prettier's `endOfLine: lf`.
+
+   Done when verify is green on both machines.
+
+1. **Debate/Confirm** in the brainstorm and plan skills.
+   - Skill text only; `engine/skills.test.mjs` covers what it checks.
+   - Done when both skills carry the split, and a brainstorm of a sample idea tags every
+     decision.
+2. **The keys.**
+   - `engine/config.mjs` checks and defaults, and `launch.mjs` honors `commits`,
+     `plansTracked` and `run`.
+   - Tests: `config.test.mjs` for each key and each refusal.
+   - Tests: every existing launch test passes untouched, which shows the default path is
+     unchanged.
+   - Tests: with `commits: 'owner'`, a preflight spawns no `git commit`, checked by a spy on
+     the git calls.
+   - Queue and plan reads accept CRLF, which an editor on Windows saves. Today `read` drops
+     every heading of a CRLF queue file (found in phase 0). A test reads one.
+3. **Named prompt builders.**
+   - Lift `implement`'s prompt, the reviewers' context, `verifyOne`, the fixer's and the gate's
+     prompts out of their functions as `implementPrompt`, `reviewContext`, `verifyPrompt`,
+     `fixPrompt` and `gatePrompt`.
+   - The text stays unchanged: `queue-run.test.mjs` passes untouched.
+4. **Attended `/silk`, and away.**
+   - The `silk` skill branches on `run`.
+   - A skills test checks that every builder name the attended text cites exists in
+     `queue-run.js`, so a rename can't break it silently.
+   - A generic fixture, `test/fixtures/ticket/`, is a one-lane project whose ticket `read` is
+     `cat` of a sample.
+   - Done when an attended run of the fixture takes an item from a question to
+     `done (uncommitted)`.
+5. **`/silkie:handoff`.**
+   - The skill, plus the `handoff` checks in `config.mjs`.
+   - Done when the fixture's handoff writes all six kinds and each passes its reader's check.
+6. **On the work machine.**
+   - Install through a local marketplace, enabled at local scope so no tracked file changes.
+   - The project config is untracked in each ticket's worktree, kept out of `git status` with
+     one line in `.git/info/exclude`, which every worktree shares.
+   - Then one real ticket end to end.
+
+### Revised as built (owner, 2026-11-24)
+
+Remote Control is off on the work machine, so nothing here relies on it. What changed from the
+sections above, with each change the owner's call:
+
+- **One front door.** On the work machine, `silk <ticket>` is the owner's shell function, outside
+  this repo. It opens the ticket's worktree, making it from the PR's base when it is missing,
+  writes the untracked config stub, and starts `/silk`. In an attended project, `/silk` takes the
+  queue from brainstorm (the ticket, when the queue is empty) to plan, then builds each item the
+  moment it is approved.
+- **Each item builds as a Workflow** (`engine/item-run.js`), one at a time in the background:
+  implement, the lane's reviewers, a verifier per finding, fix and gate rounds, and no git writes.
+  This replaces phase 3's named prompt builders. A Workflow script imports nothing, and the
+  runner's prompts assume slots, `auto/integration` and landing, so item-run has prompts of its
+  own built on the same text keys and lenses. The runner's test-proving paragraph is copied word
+  for word, and `item-run.test.mjs` fails if the two drift apart.
+- **Items stack uncommitted**, and the owner commits whenever they like. An item's diff runs
+  between two tree snapshots (`queue-tool snapshot`), which go through a scratch copy of the
+  index: objects only, with no commit, ref, index or file of the owner's changed.
+- **Away mode is kept**, opt-in, for a session left building overnight. Item-run's away rule makes
+  the owner's easy-to-reverse calls and logs them; a hard-to-reverse call parks its item.
+- **Two keys instead of three.** `run: 'attended'` and `commits: 'owner'` cover what
+  `plansTracked` would have. An attended queue is read from the working tree, so whether git
+  tracks it doesn't matter, and `commits: 'owner'` needs `run: 'attended'`. `worktreeRoot` stays
+  required, unused by an attended build.
+- **The QA test plan has both Requests and Queries**, plus anything else that helps the tester.
+  It takes its shape and voice from the owner's earlier plans, which the config names as
+  exemplars.
+
+Phases 0–5 are done (PROGRESS.md, 2026-11-24 and 2026-11-25). Phase 6, on the work machine, is
+the next step.
+
+### Revised again: silkie commits the items (owner, 2026-12-01)
+
+- **Commits.** The owner chose to have silkie commit, carrying the attribution trailer that the
+  employer's agent plugin requires on every commit Claude runs (its policy: every commit holding
+  AI-generated code carries one), over committing by hand. That plugin's hook stays as it is: a
+  prompt that let a Claude commit through without the trailer would route around the policy, not
+  meet it. A third value, `commits: 'items'`:
+  - The session commits each item once it returns done. `queue-tool stage` puts the item's own
+    change in the index, its diff from the `Before` snapshot applied to the index alone, so an
+    edit of the owner's stays uncommitted beside it. The message is the item's `Commit` field,
+    `Queue item <id>.` and the session's attribution lines.
+  - Plans and the queue are never committed.
+  - The handoff's commit step squashes the item commits at the top of the branch (down to the
+    first that isn't one, or was pushed: `queue-tool item-commits`) into one commit, with the
+    message the owner approves.
+- **Launch copies for item-run**, after upstream's for the runner. `launch.mjs item` picks the
+  item, takes its snapshot, marks it in progress, and writes `<git dir>/silkie/item-run.js` with
+  the arguments inside; the session passes the Workflow tool that path alone. A linked worktree's
+  git folder is the main checkout's, outside the project, so the Workflow tool needs it readable
+  there (a Read allow rule).
+- **The relay check**, upstream's `probe:relay`. Item-run's first agent reports what the launching
+  turn relayed, and anything but `/silk` ends the build with `relayed-request` before an agent
+  works. § A3 launches only from a turn that began with `/silk` or a notice; in any other it starts
+  `sleep 1` in the background and launches at its notice.
+
+### `/silk` starts from where the ticket stands (owner, 2026-12-02)
+
+The first live start, on a clear ticket, would have gone straight into a full brainstorm
+interview. Owner: launching `/silk` on a ticket means building it. That doesn't mean jumping to
+code: find out where the ticket stands (the ticket itself, work planned, work done), build it if
+everything is clear, and interview only if not.
+
+- **§ A1b**, every start. `launch.mjs ticket` saves the ticket as `<planDir>ticket.md` (the copy
+  every later step and agent reads, item-run's included) and reports where things stand:
+  - whether the ticket changed since the last read;
+  - the plan folder and its queue;
+  - the branch's commits against `ticket.base`, items' marked;
+  - uncommitted work;
+  - branches and commits elsewhere that name the ticket, by its key or an alias (the key it went
+    by before a tracker migration).
+
+  The session then reads the code and settles each part as done, queued or to do. Parts to do
+  become `needs-plan` items with no interview when the ticket settles every choice. Brainstorm
+  ticket mode runs only for points the ticket leaves open, and asks nothing the ticket decides.
+
+- **Planning stays the same machinery.** Plan § 2's planners draft attended `needs-plan` items,
+  which had no plan slot to draft them. § 3a reviews the drafts. Plan § 4's batch (plans that
+  passed review with nothing of the owner's open) is approved without a question; anything else
+  plan asks as it does.
+- **The launcher's `/silk` never reached Claude.** Git Bash rewrites an argument that starts
+  with `/` into a Windows path, so the session got `C:/Program Files/Git/silk`. The work
+  machine's `silk` function now passes `/silkie:silk`, which it leaves alone.
+
 ## Less asking, and merges the engine makes itself (owner, 2026-12-08)
 
 **Done** (2026-12-08, PROGRESS.md). The owner asked where `/silk` still costs them effort that

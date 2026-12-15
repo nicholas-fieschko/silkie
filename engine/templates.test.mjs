@@ -24,7 +24,8 @@ describe('a new project from the templates', () => {
         project: 'Sample',
         date: '2026-11-19',
         owner: 'Sam',
-        worktreeRoot: join(root, 'sample-auto'),
+        // Forward slashes, as the brainstorm writes it: the template puts it in a JS string.
+        worktreeRoot: join(root, 'sample-auto').replaceAll('\\', '/'),
         trunk: 'main',
         laneConfig: "{ id: 'web', prefix: 'W' }",
         verifyQuick: 'npm run check',

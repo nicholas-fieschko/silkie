@@ -685,7 +685,11 @@ describe('the skills', () => {
         new RegExp(`\\$\\{CLAUDE_PLUGIN_ROOT\\}/skills/${other}/SKILL\\.md`),
       );
     }
-    assert.doesNotMatch(silk, /launch\.mjs/, "the preflight command is run's to give");
+    assert.doesNotMatch(
+      silk,
+      /launch\.mjs" (?!item |ticket )/,
+      "the preflight command is run's to give",
+    );
     assert.match(silk, /\/rc silk q <MM\/DD>/);
   });
 
@@ -708,5 +712,149 @@ describe('the skills', () => {
     assert.match(fix, /never with the line `Queue item <id>\.`/);
     assert.match(fix, /Without `Land as` the work was never\s+reviewed/);
     assert.match(fix, /their OK on this\s+diff is its review/);
+  });
+
+  it('brainstorm and plan tag each decision Confirm or Debate, and record a debated one', () => {
+    for (const name of ['brainstorm', 'plan']) {
+      const text = skill(name);
+      assert.match(text, /\*\*Confirm\*\*/, name);
+      assert.match(text, /\*\*Debate\*\*/, name);
+      assert.match(
+        text,
+        /A\s+Debate is (not a dialog option|talked through in conversation)/,
+        name,
+      );
+      assert.match(text, /`\(<owner>, <(date|today)>, debated\)`/, name);
+    }
+  });
+
+  it('/silk starts an attended ticket from where it stands: settled work is planned and built, not asked', () => {
+    const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
+    const has = (re) => assert.match(attended.replace(/\s+/g, ' '), re);
+    has(/Don't ask what to do with it, and don't interview them about what the ticket/);
+    const stands = attended.slice(
+      attended.indexOf('### A1b.'),
+      attended.indexOf('### A2.'),
+    );
+    assert.ok(stands, 'A1b comes before routing');
+    const flat = stands.replace(/\s+/g, ' ');
+    assert.match(flat, /launch\.mjs" ticket --repo \.`/);
+    assert.match(
+      flat,
+      /Settle what the code can settle by reading it: never ask the owner that/,
+    );
+    for (const route of [
+      /\*\*Work on it lies elsewhere\*\*[^]*Move, merge or cherry-pick nothing without that answer/,
+      /\*\*The ticket `changed` since the queue was written\.\*\* Compare `previous` with `ticket\.md`/,
+      /\*\*To-do parts\*\*[^]*With every choice settled[^]*with no interview\. With something of the owner's open[^]*for the open points alone/,
+      /\*\*Nothing to do\*\*/,
+    ]) {
+      assert.match(flat, route);
+    }
+    const route = attended.slice(
+      attended.indexOf('### A2.'),
+      attended.indexOf('### A3.'),
+    );
+    const flatRoute = route.replace(/\s+/g, ' ');
+    assert.doesNotMatch(flatRoute, /No items:\*\* brainstorm/);
+    assert.match(flatRoute, /with those items' ids, so plan § 1 asks nothing/);
+    assert.match(
+      flatRoute,
+      /Plan § 4 approves without asking the plans it says, with no commit/,
+    );
+    assert.match(
+      flatRoute,
+      /`Approved: <today> by \/silk, <the readiness round and verdict>`/,
+    );
+  });
+
+  it("plan drafts an attended queue's needs-plan items itself, and brainstorm asks only what a ticket leaves open", () => {
+    const plan = skill('plan').replace(/\s+/g, ' ');
+    assert.match(plan, /With `run: 'attended'` there is no run to draft it: it is § 2's/);
+    assert.match(plan, /Group 2, and group 5 in an attended project/);
+    assert.match(
+      plan,
+      /the ticket is `<planDir>ticket\.md`: what it decides is the owner's decision/,
+    );
+    const ticket = skill('brainstorm').replace(/\s+/g, ' ');
+    assert.match(
+      ticket,
+      /What it decides .* is decided: quote it, and never ask it again/,
+    );
+    assert.match(
+      ticket,
+      /With nothing left open, there is no interview: write the items/,
+    );
+    assert.match(skill('handoff'), /launch\.mjs" ticket --repo \.` saves it as/);
+  });
+
+  it("/silk's attended build launches each item's own copy of item-run, from a turn that may", () => {
+    const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
+    const has = (re) => assert.match(attended.replace(/\s+/g, ' '), re);
+    has(/launch\.mjs" item --repo \.`, with `--away`/);
+    has(/`--id <id> --resume` or `--id <id> --fix`/);
+    has(/Call `Workflow` with the `scriptPath` it printed and nothing else: no `args`/);
+    has(/\*\*Only in a turn that may launch\*\* \(run § 0\)/);
+    has(/run `sleep 1` with Bash's `run_in_background`/);
+    has(
+      /\*\*`error` `relayed-request`\.\*\* Nothing was built\. Set the status back to `ready`/,
+    );
+    // What item-run takes as `fix` is the entry's list, so every path that leaves findings
+    // records them there.
+    has(/findings it returned in `left`, if any, go in `Left to fix`/);
+    has(/record `left` as `Left to fix`/);
+    assert.doesNotMatch(
+      attended,
+      /launch\.mjs" preflight|\/silkie:run/,
+      'an attended project has no runner',
+    );
+  });
+
+  it("commits an attended item only with commits: 'items': its own change, marked, attributed", () => {
+    const attended = skill('silk').slice(skill('silk').indexOf('## A. Attended'));
+    const done = attended.slice(
+      attended.indexOf('- **`done`.**'),
+      attended.indexOf('- **`blocked`.**'),
+    );
+    assert.match(done, /With `commits: 'items'`, commit it\. `stage --id <id>`/);
+    assert.match(
+      done,
+      /git commit -F - <<'COMMIT_MESSAGE'\n\s*<its Commit field>\n\n\s*Queue item <id>\.\n\n\s*<this session's attribution lines>\n\s*COMMIT_MESSAGE/,
+    );
+    assert.match(done, /`write` the status `done <the commit's short sha>`/);
+    for (const name of ['brainstorm', 'plan']) {
+      assert.match(
+        skill(name).replace(/\s+/g, ' '),
+        /With `commits: 'owner'` or `'items'` in the config, commit nothing/,
+        name,
+      );
+    }
+  });
+
+  it('/silkie:handoff drafts each artifact the config can name', async () => {
+    const { HANDOFF_KEYS } = await import('./config.mjs');
+    const handoff = skill('handoff');
+    for (const key of HANDOFF_KEYS)
+      assert.match(handoff, new RegExp(`^### ${key}$`, 'm'), key);
+    assert.match(
+      handoff.replace(/\s+/g, ' '),
+      /commits only that squash, and never pushes, posts or writes to the tracker/,
+    );
+  });
+
+  it("/silkie:handoff squashes the items' commits only on the owner's approval of the message", () => {
+    const commit = skill('handoff').slice(
+      skill('handoff').indexOf('### commit'),
+      skill('handoff').indexOf('### pr'),
+    );
+    const flat = commit.replace(/\s+/g, ' ');
+    assert.match(flat, /item-commits --repo \. --base <ticket\.base>/);
+    assert.match(flat, /`indexClean` false .* show the message and stop there/);
+    assert.match(flat, /\*\*Squash with this message\*\* \(Recommended\)/);
+    assert.match(flat, /`git reset --soft <its reset>` \(`HEAD~<n>`\)/);
+    assert.ok(
+      flat.indexOf('**Squash with this message**') < flat.indexOf('git reset --soft'),
+      'asked before anything moves',
+    );
   });
 });

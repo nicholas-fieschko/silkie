@@ -34,7 +34,8 @@ Created {{date}} by `/silkie:brainstorm`.
 - **Archive.** Each launch moves entries that landed over three days ago (the config's
   `archive`) whole into `archive/QUEUE-<yyyy-mm>.md` beside this file. A stub stays here with
   the heading, the `Status` and an `Archived:` line naming the file, so ids and dependencies
-  still resolve. Look there for a landed item's full entry.
+  still resolve. `node <silkie>/engine/queue-tool.mjs entry --repo . --id <id>` prints an
+  item's full entry, from there or from here.
 - **Ids.** Take a new one with
   `node <silkie>/engine/queue-tool.mjs next-id --repo . --lane <lane>`: it is past every id
   named here or in a plan document.
