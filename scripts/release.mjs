@@ -1,7 +1,8 @@
 // `npm run release`: moves the copy projects load, ../silkie-live on the `live` branch, to main.
 // Projects load silkie in place and agents call its engine by path all run long, so an edit here
 // reaches a live run mid-item. Development happens on main in this checkout instead, and only
-// this fast-forward reaches projects, refused while any project has a run in progress.
+// this fast-forward reaches projects, refused while any project has a run going or an item in
+// progress that no fast stop recorded (launch.mjs releaseBlockers).
 //
 // Projects are the sibling folders holding `.claude/silkie.config.mjs`; `--project <dir>` names
 // one elsewhere (repeatable).
@@ -11,7 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CONFIG_REL } from '../engine/config.mjs';
-import { inProgressItems, projectConfig } from '../engine/launch.mjs';
+import { projectConfig, releaseBlockers } from '../engine/launch.mjs';
 
 const DEV = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LIVE = join(dirname(DEV), 'silkie-live');
@@ -51,15 +52,16 @@ const projects = [
     .filter((dir) => dir !== DEV && dir !== LIVE && existsSync(join(dir, CONFIG_REL))),
   ...extra,
 ];
-const live = [];
+const held = [];
+const resuming = [];
 for (const repo of projects) {
-  const items = inProgressItems(repo, await projectConfig(repo));
-  if (items.length)
-    live.push(`${repo}: ${items.map((i) => `${i.id} (${i.slot})`).join(', ')}`);
+  const { blockers, resumes } = releaseBlockers(repo, await projectConfig(repo));
+  if (blockers.length) held.push(`${repo}: ${blockers.join('; ')}`);
+  if (resumes.length) resuming.push(`${repo}: ${resumes.join(', ')}`);
 }
-if (live.length) {
+if (held.length) {
   fail(
-    `a run is in progress:\n  ${live.join('\n  ')}\nRelease once it has wrapped up (or, for a run that died, once its next launch has resumed and finished).`,
+    `a run is going, or left work no fast stop recorded:\n  ${held.join('\n  ')}\nRelease once the run has wrapped up (or, for a run that died, once its next launch has resumed and finished).`,
   );
 }
 
@@ -68,6 +70,11 @@ if (verify.status !== 0) fail('npm run verify failed on main');
 
 git(LIVE, 'merge', '--ff-only', 'main');
 const log = git(DEV, 'log', '--oneline', `${from}..${to}`);
+if (resuming.length) {
+  console.log(
+    `Stopped by /silkie:stop, resuming under this version at the next run:\n  ${resuming.join('\n  ')}`,
+  );
+}
 console.log(
   `live ${from.slice(0, 7)} → ${to.slice(0, 7)} (checked ${projects.length} project${projects.length === 1 ? '' : 's'}):\n${log}\nSessions pick it up at their next start or /reload-plugins.`,
 );

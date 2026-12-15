@@ -235,11 +235,14 @@ const parseDepends = (value) =>
     .replace(/\([^)]*\)/g, '')
     .match(new RegExp(`\\b(?:${ID_ALT})\\d+(?:[a-z]\\d*)?\\b`, 'g')) || [];
 
+// The files a landing's plan check watches for the owner's edits (plan-changes). A PROGRESS.md
+// is not one: it holds notes and readiness records that any item of the feature appends to, so
+// another item's record there parked an item whose Plan field named the file (S18, 2026-11-24).
 const parsePlanFiles = (value) => [
   ...new Set(
-    ((value || '').match(/\b(?:features|references)\/[\w./-]+\.md\b/g) || []).map(
-      (p) => PLAN_DIR_REL + p,
-    ),
+    ((value || '').match(/\b(?:features|references)\/[\w./-]+\.md\b/g) || [])
+      .filter((p) => !/(?:^|\/)PROGRESS\.md$/.test(p))
+      .map((p) => PLAN_DIR_REL + p),
   ),
 ];
 
@@ -1074,58 +1077,219 @@ function legacyCutoff(repo) {
   return times.length ? Number(times[times.length - 1]) : Infinity;
 }
 
+// A plan file that conflicts only because both sides added lines at one place (two decisions
+// appended to the same list) merges by keeping both in full, the run's lines first: what the
+// owner did by hand each time (2026-12-07). Each side's lines are kept whole, a blank line both
+// began with included: `git merge-file --union` drops the second one, and a heading then
+// follows text with no line between, which a project's format check refuses.
+//
+// It declines (no bytes) wherever keeping both could lose the owner's meaning, and the conflict
+// then stops for them as it always did:
+// - a conflict holds a line of the base, which one side changed or deleted: keeping both would
+//   double an amended entry;
+// - the trunk's lines don't start a block of their own (a heading, an unindented list item, a
+//   table row, or a blank line with no indented line after it): put after the run's, a
+//   continuation line ("  Answer: …") would sit under the run's entry, not the one it was
+//   written under;
+// - the two sides added a line that reads the same: an entry copied across and changed on one
+//   side would come out twice;
+// - a side's lines in the conflict hold a line the base holds too: git's diff took that line
+//   away in a hunk of its own and gave it back here, so the other side's lines, written after
+//   it, would come out before it.
+// The texts are bytes read one character a byte, so a byte that is not UTF-8 goes back as it
+// came. The diff is histogram, which `git merge` uses: with merge-file's own default the two
+// could disagree on whether a file conflicts at all.
+const OPENS_A_BLOCK = /^(?:#{1,6}\s|(?:[-*+]|\d+[.)])\s|\|)/;
+const startsABlock = (lines) => {
+  if (lines[0].trim()) return OPENS_A_BLOCK.test(lines[0]);
+  const next = lines.find((l) => l.trim());
+  return next === undefined || !/^\s/.test(next);
+};
+function keepBothAdded(base, ours, theirs) {
+  const dir = mkdtempSync(join(tmpdir(), 'silkie-merge-'));
+  try {
+    const file = (name, bytes) => {
+      writeFileSync(join(dir, name), bytes);
+      return join(dir, name);
+    };
+    const paths = [file('run', ours), file('base', base), file('trunk', theirs)];
+    // Markers longer than any run of marker characters that starts a line of the three texts,
+    // so no line of the file itself can read as one (a Markdown heading's `=======`).
+    const longest = Math.max(
+      0,
+      ...[base, ours, theirs].flatMap((bytes) =>
+        bytes
+          .toString('latin1')
+          .split('\n')
+          .map((l) => /^(?:<+|\|+|=+|>+)/.exec(l)?.[0].length ?? 0),
+      ),
+    );
+    const size = Math.max(7, longest + 1);
+    const r = spawnSync(
+      'git',
+      [
+        'merge-file',
+        '-p',
+        '--diff3',
+        '--diff-algorithm=histogram',
+        `--marker-size=${size}`,
+        ...paths,
+      ],
+      { encoding: 'latin1', maxBuffer: 64 * 1024 * 1024, ...gitEnv() },
+    );
+    if (r.error) throw r.error;
+    // git's exit status is the number of conflicts; 128 and up is git failing (a binary file).
+    if (r.status === null || r.status > 127) {
+      throw new Error(`git merge-file failed: ${String(r.stderr || '').trim()}`);
+    }
+    const done = (text) => ({
+      conflicts: r.status,
+      bytes: text === null ? null : Buffer.from(text, 'latin1'),
+    });
+    if (r.status === 0) return done(r.stdout);
+    const mark = (c) => c.repeat(size);
+    const bare = (l) => l.replace(/\r$/, '');
+    const inBase = new Set(
+      base
+        .toString('latin1')
+        .split('\n')
+        .map(bare)
+        .filter((l) => l.trim()),
+    );
+    const kept = [];
+    let run = [];
+    let trunk = [];
+    let part = 'both'; // outside a conflict; inside one: 'run', 'base', then 'trunk'
+    for (const raw of r.stdout.split('\n')) {
+      const line = raw.replace(/\r$/, '');
+      if (part === 'both' && line.startsWith(`${mark('<')} `)) part = 'run';
+      else if (part === 'run' && line.startsWith(mark('|'))) part = 'base';
+      else if (part === 'base' && line === mark('=')) part = 'trunk';
+      else if (part === 'trunk' && line.startsWith(`${mark('>')} `)) {
+        const said = new Set(run.map(bare).filter((l) => l.trim()));
+        if (!trunk.length || !startsABlock(trunk.map(bare))) return done(null);
+        if (trunk.some((l) => said.has(bare(l)))) return done(null);
+        if ([...run, ...trunk].some((l) => inBase.has(bare(l)))) return done(null);
+        kept.push(...run, ...trunk);
+        run = [];
+        trunk = [];
+        part = 'both';
+      } else if (part === 'base') return done(null);
+      else if (part === 'run') run.push(raw);
+      else if (part === 'trunk') trunk.push(raw);
+      else kept.push(raw);
+    }
+    // A conflict that never closed is one this did not read right.
+    return done(part === 'both' ? kept.join('\n') : null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The same for three texts: the merged text, or `null` where it declines.
+export function mergeBothAdded(base, ours, theirs) {
+  const { bytes } = keepBothAdded(...[base, ours, theirs].map((t) => Buffer.from(t)));
+  return bytes && bytes.toString('utf8');
+}
+
+// Which conflicted files that may be done to: prose under the plan folder that no test opens.
+// A data file there (a `.json` verify reads, anything under a folder verify can see) is merged
+// by nobody but the owner: two lines kept can be two values for one key.
+const keepsBothAdded = (file) =>
+  file.startsWith(PLAN_DIR_REL) && file.endsWith('.md') && !affectsVerify([file]).length;
+
 // Every status write merges the trunk first, as a pick does, so the run's edit lands on top of a
-// newer one of Nick's (his answer under Waiting on Nick, a rescope's last line). A conflict
-// confined to QUEUE.md is merged item by item; anything that leaves is Nick's to settle, and the
-// merge is aborted so auto/integration stays as it was.
-function mergeTrunk(repo, trailers = []) {
+// newer one of the owner's (an answer under "Waiting on", a rescope's last line). What git
+// conflicts on is merged here where nothing is lost by it: QUEUE.md item by item, and another
+// plan file where both sides only added lines (keepBothAdded). Anything else is the owner's to
+// settle, and the merge is aborted so auto/integration stays as it was. The preflight and
+// catch-up merge a trunk that moved after its run ended the same way (launch.mjs).
+export function mergeTrunk(repo, trailers = []) {
   const merge = tryGit(repo, ['merge', '--no-edit', TRUNK]);
   if (merge.ok) return { ok: true, resolved: [] };
   const files = lines(tryGit(repo, ['diff', '--name-only', '--diff-filter=U']).out);
   let queue = [];
+  let failed = '';
   // Anything that throws in here still aborts the merge below: a merge left in progress would
   // fail every later status write on a dirty tree.
   try {
-    if (files.length === 1 && files[0] === QUEUE_REL) {
-      // Untrimmed, unlike git(): the merge keeps the file's own ending.
-      const stage = (n) => {
-        try {
-          return execFileSync('git', ['-C', repo, 'show', `:${n}:${QUEUE_REL}`], {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'pipe'],
-            maxBuffer: 64 * 1024 * 1024,
-            ...gitEnv(),
-          });
-        } catch {
-          return null;
+    // Untrimmed, unlike git(): the merge keeps the file's own ending. As bytes for a file
+    // whose text this does not parse, so none of them is rewritten.
+    const stage = (n, file, encoding) => {
+      try {
+        return execFileSync('git', ['-C', repo, 'show', `:${n}:${file}`], {
+          encoding,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          maxBuffer: 64 * 1024 * 1024,
+          ...gitEnv(),
+        });
+      } catch {
+        return null;
+      }
+    };
+    const stages = (file, encoding) => {
+      const three = [1, 2, 3].map((n) => stage(n, file, encoding));
+      return three.some((x) => x === null) ? null : three;
+    };
+    const merged = new Map();
+    const body = [];
+    const resolved = [];
+    // A merge that failed with no file in conflict is not one to commit.
+    let left = files.length ? 0 : 1;
+    for (const file of files) {
+      if (file === QUEUE_REL) {
+        const three = stages(file, 'utf8');
+        const m = three && mergeQueueText(...three);
+        if (!m || m.conflicts.length) {
+          if (m) queue = m.conflicts;
+          left++;
+          continue;
         }
-      };
-      const stages = [1, 2, 3].map(stage);
-      if (stages.every((x) => x !== null)) {
-        const m = mergeQueueText(...stages);
-        if (!m.conflicts.length) {
-          writeQueueFile(repo, m.text);
-          git(repo, ['add', QUEUE_REL]);
-          const how = m.resolved.length ? `; ${m.resolved.join('; ')}` : '';
-          git(repo, [
-            'commit',
-            '-m',
-            `Merge ${TRUNK} into ${INTEGRATION_BRANCH}`,
-            '-m',
-            `${QUEUE_REL} merged item by item, each side's changes taken${how}.`,
-            '-m',
-            [...trailers, RUNNER_TRAILER].join('\n'),
-          ]);
-          return { ok: true, resolved: [`${QUEUE_REL} merged item by item${how}`] };
+        const how = m.resolved.length ? `; ${m.resolved.join('; ')}` : '';
+        merged.set(file, m.text);
+        body.push(`${QUEUE_REL} merged item by item, each side's changes taken${how}.`);
+        resolved.push(`${QUEUE_REL} merged item by item${how}`);
+      } else if (keepsBothAdded(file)) {
+        const three = stages(file, 'buffer');
+        const m = three && keepBothAdded(...three);
+        // No conflict found where git found one is not this function's to call either.
+        if (!m || !m.conflicts || !m.bytes) {
+          left++;
+          continue;
         }
-        queue = m.conflicts;
+        merged.set(file, m.bytes);
+        body.push(
+          `${file}: both sides added lines at the same place; both kept, the run's first.`,
+        );
+        resolved.push(`${file} merged keeping the lines both sides added`);
+      } else {
+        left++;
       }
     }
+    if (!left) {
+      for (const [file, content] of merged) {
+        writeFileSync(`${repo}/${file}`, content);
+        git(repo, ['add', '--', file]);
+      }
+      git(repo, [
+        'commit',
+        '-m',
+        `Merge ${TRUNK} into ${INTEGRATION_BRANCH}`,
+        '-m',
+        body.join('\n'),
+        '-m',
+        [...trailers, RUNNER_TRAILER].join('\n'),
+      ]);
+      return { ok: true, resolved };
+    }
   } catch (e) {
+    // Not a conflict: the merge was resolved, or would have been, and something else stopped
+    // it (a commit hook, git itself).
+    failed = String(e.message || e).trim();
     queue = [
       {
-        where: QUEUE_REL,
-        why: `the item-by-item merge failed: ${String(e.message || e)}`,
+        where: files.join(', ') || QUEUE_REL,
+        why: `the engine could not complete the merge: ${failed}`,
       },
     ];
   }
@@ -1134,6 +1298,7 @@ function mergeTrunk(repo, trailers = []) {
     ok: false,
     problem: `${TRUNK} does not merge into auto/integration: ${files.join(', ') || merge.err.split('\n')[0]}`,
     conflict: { files, queue },
+    ...(failed ? { failed } : {}),
   };
 }
 
@@ -1340,6 +1505,11 @@ function cmdPick(o, trailers) {
   }
   assignments = assignments.filter((a) => !a.dropped);
   for (const a of assignments) delete a.partialWork;
+  // An item started afresh (set back to ready, a retry) is no longer where a fast stop left it:
+  // its checkpoint goes, so neither a resume nor a release takes it for a stopped item.
+  for (const a of assignments.filter((x) => !x.resumed && !x.plan)) {
+    retireCheckpoint(o.auto, a.id, 'started again');
+  }
   for (const a of assignments.filter((x) => !x.resumed && !x.plan)) {
     writeQueueFile(
       repo,
@@ -1369,6 +1539,8 @@ function cmdPick(o, trailers) {
   return {
     ok: true,
     stop,
+    // A fast stop (/silkie:stop), not a drain: items in flight stop at their next step too.
+    ...(stop ? { stopNow: stopNow(o['stop-file']) } : {}),
     assignments,
     ...(deployReady === undefined ? {} : { deployReady }),
     // The agent relaying this answer runs on a small model: the script checks the list it
@@ -1446,7 +1618,7 @@ export function specHash(text) {
   return h.toString(16).padStart(8, '0');
 }
 
-function readSpec(readStdin, o = {}, { fromRunner = true } = {}) {
+function readSpec(readStdin, o = {}, { fromRunner = true, redacted = true } = {}) {
   const raw = readStdin();
   if (!raw.trim()) throw new Error('expected the spec as JSON on stdin');
   // An agent retyped the spec into the command. One that differs from what the runner sent is
@@ -1470,8 +1642,11 @@ function readSpec(readStdin, o = {}, { fromRunner = true } = {}) {
     );
   }
   // Everything an agent writes into the queue comes through a spec: summaries, problems,
-  // Unmet, For <owner>, Decisions, planner drafts, park reasons.
-  return redact(JSON.parse(raw));
+  // Unmet, For <owner>, Decisions, planner drafts, park reasons. A checkpoint is not the queue
+  // (redacted={false}): the runner checks its sum against the record it sent, and what reaches
+  // the queue from it later comes through a land or park spec, redacted there.
+  const spec = JSON.parse(raw);
+  return redacted ? redact(spec) : spec;
 }
 
 const parseVars = (pairs) =>
@@ -2304,15 +2479,23 @@ function cmdRunStart(o) {
   }
   const waiting =
     launchFile && existsSync(launchFile) ? readFileSync(launchFile, 'utf8').trim() : '';
-  if (!token || !launchFile || waiting !== token) {
-    throw Object.assign(
+  const stale = () =>
+    Object.assign(
       new Error(
         `stale-launch: ${token ? 'this launch was already used, or a later preflight replaced it' : 'the script was launched without a preflight'}; the preflight (/silkie:run) prepares each launch`,
       ),
       { staleLaunch: true },
     );
+  if (!token || !launchFile || waiting !== token) throw stale();
+  // Taken in one step, so of two starts at once one goes on and the other is told it is
+  // stale; and kept, under another name, until the marker stands, so a catch-up finds a launch
+  // prepared or a run going, never neither (launch.mjs).
+  const taken = `${launchFile}${LAUNCH_TAKEN}`;
+  try {
+    renameSync(launchFile, taken);
+  } catch {
+    throw stale();
   }
-  rmSync(launchFile);
   const marked = Date.parse(found.markedAt);
   const mine = marked && Date.now() - marked < MARK_IS_THIS_LAUNCH_MS;
   // The run's own name for itself, which only this answer gives out: two launches of one
@@ -2326,8 +2509,21 @@ function cmdRunStart(o) {
     // Whether wrap-up may fast-forward the trunk, which plan's catch-up mid-run follows.
     merge: Boolean(o.merge),
   });
+  // And past the marker, for the session that plans after the run: however a no-merge run
+  // ends (wrap-up, a run-end with no wrap-up, a marker deleted by hand), catch-up leaves the
+  // trunk where it is until the owner's next launch has moved it (launch.mjs).
+  const held = join(dirname(file), NO_MERGE_FILE);
+  if (o.merge) rmSync(held, { force: true });
+  else writeFileSync(held, '');
+  rmSync(taken, { force: true });
   return { ok: true, probe: RUN_PROBE, file, run: runNonce };
 }
+
+// Beside RUN while the last run launched there was told no-merge (cmdRunStart).
+export const NO_MERGE_FILE = 'NO-MERGE';
+// What run-start renames the launch token to while it writes the marker.
+export const LAUNCH_TAKEN = '.taken';
+
 // For a run that ends before wrap-up (Setup failed, plan edits uncommitted): `finish` never runs.
 // A run removes only its own marker, known by the name run-start gave that run alone
 // (--run-nonce). A marker with no launch's token is only a session's `mark`, made for a launch
@@ -2346,9 +2542,189 @@ function removeOwnMarker(file, { nonce, token } = {}) {
         : // A run whose name was lost on the way back (the relay dropped it) still has its token.
           Boolean(token) && marker.launch === token;
   if (!mine) return { removed: false, kept: "another run's marker" };
+  // Said again as it goes: a preflight over this run while it only read as dead (asleep with
+  // the machine) took the trunk and, with it, what run-start left to say so.
+  if (marker.merge === false) writeFileSync(join(dirname(file), NO_MERGE_FILE), '');
   rmSync(file);
   return { removed: true };
 }
+
+// ============ FAST STOP ============
+//
+// `/silkie:stop` writes STOP holding `now`; `/silkie:stop drain` writes it empty. A drain
+// starts nothing new and lets items in flight finish. A fast stop also ends each item in flight
+// at its next step boundary: the runner records how far the item got (the implementer's report,
+// the confirmed findings, the fix round, a resolved conflict) in a checkpoint beside the slots,
+// and leaves the item in progress over its slot's worktree. The next run's pick resumes the item
+// in that slot, and the runner reads the checkpoint back to go on from that step.
+export const STOP_NOW = 'now';
+export const stopNow = (file) =>
+  Boolean(file && existsSync(file) && readFileSync(file, 'utf8').trim() === STOP_NOW);
+
+const CHECKPOINT_STEPS = new Set(['implement', 'review', 'fix', 'land']);
+export const checkpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.json`);
+// Once read, a checkpoint is kept under this name: for a relay that has to be read again
+// (--again), and, should that resume end before its next checkpoint (a run that dies), as the
+// earlier report of the same start. It is never resumed from a second time: work after the step
+// it names (a fixer's edits, a rebase) would be replayed over.
+const usedCheckpointFile = (auto, id) => join(auto, 'checkpoints', `${id}.used.json`);
+
+// JSON with every object's keys sorted, so the runner can sum the record it was relayed and
+// compare it with the sum of the record on disk, whatever order the relay wrote the keys in.
+// Moves a live checkpoint aside, naming who retired it: a run's nonce (resume-point, or the
+// runner discarding one it could not confirm), or why (a pick starting the item afresh).
+export function retireCheckpoint(auto, id, retiredBy) {
+  const live = auto && checkpointFile(auto, id);
+  if (!live || !existsSync(live)) return false;
+  let body;
+  try {
+    body = JSON.parse(readFileSync(live, 'utf8'));
+  } catch {
+    body = { id, unreadable: true };
+  }
+  const used = usedCheckpointFile(auto, id);
+  const partial = `${used}.partial`;
+  writeFileSync(partial, `${JSON.stringify({ ...body, retiredBy }, null, 2)}\n`);
+  renameSync(partial, used);
+  rmSync(live);
+  return true;
+}
+
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .filter((k) => value[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function cmdStopCheck(o) {
+  const file = o['stop-file'];
+  if (!file) throw new Error('--stop-file is required');
+  return { ok: true, stop: existsSync(file), now: stopNow(file) };
+}
+
+// The item must be in progress in this slot on auto/integration: the record is only good for the
+// work in that slot's worktree. And STOP must ask for a fast stop: the runner learnt of it
+// through a relay, and a relay's slip must not stop an item (or, through it, the run).
+function cmdCheckpoint(o, trailers, readStdin) {
+  const spec = readSpec(readStdin, o, { redacted: false });
+  if (!o.auto || !o.slot || !o['stop-file']) {
+    throw new Error('--auto, --slot and --stop-file are required');
+  }
+  if (!stopNow(o['stop-file'])) {
+    const drain = existsSync(o['stop-file']);
+    return {
+      ok: false,
+      noFastStop: true,
+      drain,
+      problem: `${o['stop-file']} ${drain ? 'asks for a drain' : 'is not there'}, not a fast stop; no checkpoint written`,
+    };
+  }
+  const { id, at, record } = spec;
+  if (!id || !CHECKPOINT_STEPS.has(at) || !record || typeof record !== 'object') {
+    throw new Error(
+      `a checkpoint needs an id, a step (${[...CHECKPOINT_STEPS].join(', ')}) and a record`,
+    );
+  }
+  const text = readQueueFile(o.repo);
+  const item = parseQueue(text).find((i) => i.id === id);
+  if (!item || item.status !== 'in-progress' || item.slot !== o.slot) {
+    throw new Error(
+      `${id} is not in progress in ${o.slot} on auto/integration (${item ? item.statusText : 'no such item'}); no checkpoint written`,
+    );
+  }
+  const file = checkpointFile(o.auto, id);
+  mkdirSync(dirname(file), { recursive: true });
+  const body = {
+    id,
+    slot: o.slot,
+    at,
+    anchor: inProgressAnchor(o.repo, id),
+    blockHash: blockHash(text, id),
+    written: new Date().toISOString(),
+    record,
+  };
+  const partial = `${file}.partial`;
+  writeFileSync(partial, `${JSON.stringify(body, null, 2)}\n`);
+  renameSync(partial, file);
+  // The runner checks this against the record it sent: a relay's `ok` alone would let an item
+  // stop with nothing on disk.
+  return { ok: true, file, at, recordHash: specHash(canonicalJson(record)) };
+}
+
+// A resumed item's checkpoint, if a fast stop left one. `current` says whether it still
+// describes the item: the same slot, the same start (its "in progress" commit) and the same
+// entry. An entry the owner changed since (an Answer, a rescope) makes the step it names
+// unsafe to resume at, so the runner continues the implementer instead, telling it what the
+// earlier run reported. Reading it retires it (see usedCheckpointFile).
+function cmdResumePoint(o) {
+  if (!o.auto || !o.slot || !o.id)
+    throw new Error('--auto, --slot and --id are required');
+  const live = checkpointFile(o.auto, o.id);
+  const used = usedCheckpointFile(o.auto, o.id);
+  const file = existsSync(live) ? live : existsSync(used) ? used : null;
+  if (!file) return { ok: true, found: false };
+  let body;
+  try {
+    body = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    renameSync(file, used);
+    return {
+      ok: true,
+      found: false,
+      problem: `the checkpoint ${file} does not parse (${String(e.message || e).split('\n')[0]}); kept as ${used}`,
+    };
+  }
+  // Retiring it records the run that did (--run-nonce), so that run can read it again when a
+  // relay garbled the first answer. Any other run finds a resume from it that began and ended
+  // before its next checkpoint: its report still holds for the same start, never its step.
+  if (file === live) {
+    retireCheckpoint(o.auto, o.id, o['run-nonce'] || null);
+    body = { ...body, retiredBy: o['run-nonce'] || null };
+  }
+  const resumedOnce =
+    file === used && (!o['run-nonce'] || body.retiredBy !== o['run-nonce']);
+  const text = readQueueFile(o.repo);
+  const stale = [];
+  if (body.id !== o.id) stale.push(`it is ${body.id}'s`);
+  if (body.slot !== o.slot) stale.push(`it was written in ${body.slot}`);
+  const restarted = body.anchor !== inProgressAnchor(o.repo, o.id);
+  if (restarted) stale.push('the item was started again since');
+  if (body.blockHash !== blockHash(text, o.id)) {
+    stale.push(`the item's entry in ${QUEUE_REL} changed since`);
+  }
+  // A retired report of an attempt since superseded is no one's to carry over.
+  if (resumedOnce) {
+    if (restarted) return { ok: true, found: false };
+    stale.push('a run resumed from it already, and ended before it could record more');
+  }
+  const record = body.record || {};
+  return {
+    ok: true,
+    found: true,
+    at: body.at,
+    current: !stale.length,
+    ...(stale.length ? { why: stale.join('; ') } : {}),
+    record,
+    recordHash: specHash(canonicalJson(record)),
+  };
+}
+
+// A checkpoint the runner could not confirm (its agent died, or its sum came back wrong) may be
+// on disk all the same, for an item that went on: retired by this run, no later run resumes at
+// its step, nor does a release or preflight take the item for a stopped one.
+function cmdRetireCheckpoint(o) {
+  if (!o.auto || !o.id || !o['run-nonce']) {
+    throw new Error('--auto, --id and --run-nonce are required');
+  }
+  return { ok: true, retired: retireCheckpoint(o.auto, o.id, o['run-nonce']) };
+}
+
 function cmdRunEnd(o) {
   const file = o['run-file'];
   if (!file) throw new Error('--run-file is required');
@@ -2409,7 +2785,11 @@ function cmdFinish(o, trailers) {
         mergedTrunk = true;
       } else {
         ffPossible = false;
-        ffProblem = `${TRUNK}'s plan edits conflict with auto/integration: ${merge.conflict.files.join(', ')}`;
+        // A conflict; or no conflict at all, and something else stopped the merge.
+        ffProblem =
+          merge.conflict.files.length && !merge.failed
+            ? `${TRUNK}'s plan edits conflict with auto/integration: ${merge.conflict.files.join(', ')}`
+            : `${merge.problem}${merge.failed ? ` (the engine could not complete the merge: ${merge.failed})` : ''}`;
         trunkConflict = merge.conflict;
       }
     }
@@ -2717,6 +3097,10 @@ const COMMANDS = {
   finish: cmdFinish,
   'run-start': cmdRunStart,
   'run-end': cmdRunEnd,
+  'stop-check': cmdStopCheck,
+  checkpoint: cmdCheckpoint,
+  'resume-point': cmdResumePoint,
+  'retire-checkpoint': cmdRetireCheckpoint,
   'next-id': cmdNextId,
   refresh: cmdRefresh,
   write: cmdWrite,

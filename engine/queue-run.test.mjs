@@ -20,7 +20,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
 import { P2P } from '../test/p2p-config.mjs';
-import { blockHash, parseArgs, specHash, TRUNK } from './queue-tool.mjs';
+import {
+  blockHash,
+  canonicalJson as canonicalJsonOf,
+  parseArgs,
+  specHash,
+  TRUNK,
+} from './queue-tool.mjs';
 
 import {
   at,
@@ -95,6 +101,28 @@ describe('scheduling', () => {
       assert.equal(queue[id].statusText, `done sha-${id}`, id);
     }
     assert.equal(result.stoppedBecause, 'no unblocked work left');
+  });
+
+  // The completion notice shows a session about the first 8 KB of this. With the outcomes
+  // listed second, a long run's notice ended before `merged`, `mergeSteps` and `trunkConflict`.
+  it('puts what the launching session acts on ahead of the outcomes, which it counts by result', async () => {
+    const world = makeWorld();
+    const { result } = await runWith(world, { maxItems: 2 });
+    const keys = Object.keys(result);
+    assert.equal(keys.at(-1), 'outcomes', keys.join(', '));
+    assert.deepEqual(keys.slice(0, 6), [
+      'stoppedBecause',
+      'stopRequested',
+      'merged',
+      'mergeSteps',
+      'trunkConflict',
+      'outcomeCounts',
+    ]);
+    assert.deepEqual(result.outcomeCounts, { done: 2 });
+    assert.equal(result.outcomes.length, 2);
+    // Every other field together stays far inside what the notice shows.
+    const { outcomes, ...rest } = result;
+    assert.ok(JSON.stringify(rest).length < 4000, JSON.stringify(rest).length);
   });
 
   it('starts a dependent item in the same run as soon as its dependency lands', async () => {
@@ -421,6 +449,499 @@ describe('scheduling', () => {
   );
 });
 
+describe('a fast stop', () => {
+  const ONE_APP = { lanes: ['app'], slots: { app: 1 }, maxItems: 1 };
+  const FAST = /^stop requested \(\/silkie:stop\): items in flight stopped/;
+  const finding = {
+    severity: 'must-fix',
+    file: 'a.ts',
+    line: '3',
+    description: 'off by one',
+    suggestion: 'use <=',
+    evidence: 'saw it',
+    ownerDecides: false,
+  };
+  const reviewed = { issues: [finding], summary: '', confidence: 'needs-work' };
+  const gateWith = (issues) => ({
+    issues,
+    summary: '',
+    confidence: issues.length ? 'needs-work' : 'ship-it',
+    verifyPassed: true,
+  });
+  const reported = {
+    ...doneImpl('A01'),
+    decisionsMade: ['kept the old route'],
+    followUps: [{ title: 'Tidy the router', why: 'out of scope', lane: 'app' }],
+  };
+  const inProgress = (world) =>
+    (world.text = world.text.replace(
+      /(### A01 · One\n- Status: )ready/,
+      '$1in-progress (app)',
+    ));
+  const nextRun = async (world, changes = {}) => {
+    Object.assign(world, {
+      events: [],
+      prompts: {},
+      stopNow: false,
+      stopAfter: {},
+      ...changes,
+    });
+    return runWith(world, ONE_APP);
+  };
+  const ran = (world, re) => world.events.some((e) => re.test(e));
+
+  it('stops an implemented item before review, recording its report, and resumes at review', async () => {
+    const world = makeWorld({
+      implement: { A01: reported },
+      stopAfter: { 'implement:A01': true },
+    });
+    const { result, queue, logs } = await runWith(world, ONE_APP);
+    assert.match(result.stoppedBecause, FAST);
+    assert.equal(result.stopRequested, true);
+    assert.equal(queue.A01.statusText, 'in-progress (app)', "still its slot's");
+    assert.ok(!ran(world, /^review:/), world.events.join(' '));
+    assert.ok(world.events.includes('wrap-up'), 'wrap-up still runs');
+    const out = result.outcomes.find((o) => o.id === 'A01');
+    assert.equal(out.result, 'stopped');
+    assert.equal(out.at, 'review');
+    assert.equal(result.outcomeCounts.stopped, 1);
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'review');
+    assert.equal(cp.slot, 'app');
+    assert.deepEqual(cp.record.impl.decisionsMade, ['kept the old route']);
+    assert.match(logs.join('\n'), /A01: stopped before review; recorded in/);
+
+    const again = await nextRun(world);
+    assert.ok(
+      !ran(world, /^start:A01/),
+      `not implemented again: ${world.events.join(' ')}`,
+    );
+    assert.ok(ran(world, /^review:A01/), 'reviewed');
+    assert.equal(again.queue.A01.status, 'done');
+    assert.match(
+      readItem(world, 'A01'),
+      /kept the old route/,
+      'its decisions land with it',
+    );
+    assert.match(world.text, /Tidy the router/, 'and its follow-up');
+    assert.match(again.logs.join('\n'), /A01: resuming at review, where a stop left it/);
+  });
+
+  it("stops between fix rounds with the gate's findings, and resumes at that round", async () => {
+    const world = makeWorld({
+      review: { A01: reviewed },
+      gates: { 'gate:A01:r1': gateWith([{ ...finding, description: 'still off' }]) },
+      stopAfter: { 'verify:A01:gate:a.ts': true },
+    });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.statusText, 'in-progress (app)');
+    assert.ok(world.events.includes('fix:A01:r1'));
+    assert.ok(!world.events.includes('fix:A01:r2'), world.events.join(' '));
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'fix');
+    assert.equal(cp.record.round, 2);
+    assert.deepEqual(
+      cp.record.review.confirmed.map((v) => v.finding.description),
+      ['still off'],
+    );
+
+    const again = await nextRun(world, { gates: {} });
+    assert.ok(!ran(world, /^(start|review):A01/), world.events.join(' '));
+    assert.ok(world.events.includes('fix:A01:r2'), 'the second round, not the first');
+    assert.ok(!world.events.includes('fix:A01:r1'));
+    assert.match(world.prompts['fix:A01:r2'], /still off/);
+    assert.equal(again.queue.A01.status, 'done');
+  });
+
+  it('lands an item whose landing verify passes after the stop', async () => {
+    const world = makeWorld({ stopAfter: { 'prepare-land:A01': true } });
+    const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 1 } });
+    assert.equal(queue.A01.status, 'done');
+    assert.ok(!world.checkpoints.A01);
+    assert.match(result.stoppedBecause, FAST, 'the next pick met it');
+    assert.ok(!ran(world, /^start:A0[2-4]/), world.events.join(' '));
+  });
+
+  it('stops before another landing attempt, and resumes with the conflict it resolved', async () => {
+    const world = makeWorld({
+      prep: { A01: [{ ready: false, conflictFiles: ['a.ts'] }] },
+      stopAfter: { 'gate:A01:conflict': true },
+    });
+    await runWith(world, ONE_APP);
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'land', world.events.join(' '));
+    assert.deepEqual(cp.record.resolved.files, ['a.ts']);
+    assert.equal(world.prepAttempts.A01, 1);
+
+    const again = await nextRun(world, { prep: {} });
+    assert.ok(!ran(world, /^(start|review|resolve):A01/), world.events.join(' '));
+    assert.equal(again.queue.A01.status, 'done');
+    assert.match(readItem(world, 'A01'), /resolved a rebase conflict .* in a\.ts/);
+  });
+
+  it("stops between implement rounds, and continues next run with the last round's report", async () => {
+    const world = makeWorld({
+      implement: {
+        A01: { ...reported, status: 'continue', verifyPassed: false },
+      },
+      stopAfter: { 'implement:A01': true },
+    });
+    const { queue, result } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.statusText, 'in-progress (app)');
+    assert.ok(!world.events.includes('implement:A01:r2'), world.events.join(' '));
+    assert.equal(result.outcomes[0].result, 'stopped');
+    assert.equal(result.outcomes[0].at, 'implement');
+    assert.match(result.outcomes[0].checkpoint, /checkpoints\/A01\.json$/);
+    assert.equal(world.checkpoints.A01.at, 'implement');
+
+    const again = await nextRun(world, { implement: {} });
+    const prompt = world.prompts['implement:A01'];
+    assert.match(prompt, /An earlier run stopped this item between implement rounds/);
+    assert.match(prompt, /kept the old route/);
+    assert.match(
+      again.logs.join('\n'),
+      /continuing its implementer, given the report a stop left/,
+    );
+    assert.equal(again.queue.A01.status, 'done');
+  });
+
+  it('resumes a checkpoint whose implementer left out followUps, which is none', async () => {
+    const { followUps, ...noFollowUps } = reported;
+    const world = makeWorld({
+      implement: { A01: noFollowUps },
+      stopAfter: { 'implement:A01': true },
+    });
+    await runWith(world, ONE_APP);
+    assert.deepEqual(world.checkpoints.A01.record.impl.followUps, []);
+    // As a hand-made or older checkpoint might hold it: lists left out are none.
+    delete world.checkpoints.A01.record.impl.followUps;
+    delete world.checkpoints.A01.record.impl.decisionsMade;
+    const again = await nextRun(world);
+    assert.ok(!ran(world, /^start:A01/), world.events.join(' '));
+    assert.equal(again.queue.A01.status, 'done');
+  });
+
+  const withVerdict = [{ finding, verdict: { real: true, fixIsSound: true } }];
+  for (const [what, at, record] of [
+    [
+      'a report that is not one',
+      'review',
+      { impl: { ...reported, decisionsMade: 'kept it' } },
+    ],
+    ['a report that is a list', 'review', { impl: [] }],
+    [
+      'a fix round past the last',
+      'fix',
+      { impl: reported, review: { confirmed: withVerdict, unverified: [] }, round: 3 },
+    ],
+    [
+      'a fix round that is not a number',
+      'fix',
+      { impl: reported, review: { confirmed: withVerdict, unverified: [] }, round: '1' },
+    ],
+    [
+      'a fix round with nothing to fix',
+      'fix',
+      { impl: reported, review: { confirmed: [], unverified: [] }, round: 1 },
+    ],
+    [
+      'a review with no unverified list',
+      'land',
+      { impl: reported, review: { confirmed: [] } },
+    ],
+    [
+      'a fix round out of range',
+      'fix',
+      { impl: reported, review: { confirmed: withVerdict, unverified: [] }, round: 0 },
+    ],
+    [
+      'a finding with no verdict',
+      'fix',
+      { impl: reported, review: { confirmed: [{ finding }], unverified: [] }, round: 1 },
+    ],
+    ['a fix round with no review', 'fix', { impl: reported, round: 1 }],
+  ]) {
+    it(`continues the implementer from a checkpoint with ${what}`, async () => {
+      const world = makeWorld();
+      inProgress(world);
+      world.checkpoints.A01 = { at, record };
+      const { logs } = await runWith(world, ONE_APP);
+      assert.ok(ran(world, /^start:A01/), world.events.join(' '));
+      assert.match(
+        logs.join('\n'),
+        new RegExp(`out of date \\(its record is incomplete for ${at}\\)`),
+      );
+    });
+  }
+
+  it('keeps what nobody could verify across a resume at a fix round and at landing', async () => {
+    for (const at of ['fix', 'land']) {
+      const world = makeWorld();
+      inProgress(world);
+      world.checkpoints.A01 = {
+        at,
+        record: {
+          impl: reported,
+          review: {
+            confirmed:
+              at === 'fix'
+                ? [{ finding, verdict: { real: true, fixIsSound: true } }]
+                : [],
+            unverified: ['the iOS build on a device'],
+          },
+          ...(at === 'fix' ? { round: 1 } : {}),
+        },
+      };
+      const { queue } = await runWith(world, ONE_APP);
+      assert.equal(queue.A01.status, 'done', at);
+      assert.match(readItem(world, 'A01'), /the iOS build on a device/, at);
+    }
+  });
+
+  it("records the fix round's unverified notes in the checkpoint", async () => {
+    const world = makeWorld({
+      review: { A01: { ...reviewed, unverified: ['the iOS build on a device'] } },
+    });
+    world.agent = ((inner) => async (prompt, opts) => {
+      const answer = await inner(prompt, opts);
+      if (opts.label.startsWith('verify:A01:')) world.stopNow = true;
+      return answer;
+    })(world.agent);
+    await runWith(world, ONE_APP);
+    const cp = world.checkpoints.A01;
+    assert.equal(cp.at, 'fix', world.events.join(' '));
+    assert.deepEqual(cp.record.review.unverified, ['the iOS build on a device']);
+  });
+
+  it('does not stop on a stop-check relay that says so wrongly', async () => {
+    const world = makeWorld({ stopCheckSays: { ok: true, stop: true, now: true } });
+    const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 1 } });
+    assert.equal(queue.A01.status, 'done');
+    assert.equal(queue.A02.status, 'done', 'the run goes on');
+    assert.equal(result.stopRequested, false);
+    assert.ok(!Object.keys(world.checkpoints).length);
+  });
+
+  it('lets a drain take back a fast stop for items not yet stopped', async () => {
+    // The pick that starts A02 meets the fast stop; A01's next boundary then meets the drain.
+    const world = makeWorld({
+      durations: { A01: 60, A02: 5 },
+      stopAfter: { 'implement:A02': true },
+    });
+    world.agent = ((inner) => async (prompt, opts) => {
+      const answer = await inner(prompt, opts);
+      if (opts.label === 'checkpoint:A02:review') {
+        world.stopNow = false;
+        world.stop = true; // the owner's /silkie:stop drain
+      }
+      return answer;
+    })(world.agent);
+    const { queue, result, logs } = await runWith(world, {
+      lanes: ['app'],
+      slots: { app: 2 },
+    });
+    assert.equal(world.checkpoints.A02.at, 'review');
+    assert.equal(queue.A01.status, 'done', `A01 finishes: ${world.events.join(' ')}`);
+    assert.match(logs.join('\n'), /Stop requested \(drain\) in place of the fast stop/);
+    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop drain)');
+    assert.deepEqual(
+      world.calls.map((c) => c.label).filter((l) => l.startsWith('checkpoint:A01')),
+      ['checkpoint:A01:review'],
+      'once the drain is known, no more checkpoints are tried',
+    );
+  });
+
+  it('goes on when a pick wrongly relays a fast stop, and keeps picking', async () => {
+    const slip = { ok: true, stop: true, stopNow: true, assignments: [], assigned: 0 };
+    const world = makeWorld({
+      durations: { A01: 5, A02: 60 },
+      pickResults: [undefined, slip],
+    });
+    const { queue, result } = await runWith(world, { lanes: ['app'], slots: { app: 2 } });
+    assert.ok(
+      world.calls.some((c) => c.label === 'checkpoint:A02:review'),
+      'it tried',
+    );
+    for (const id of ['A01', 'A02', 'A03', 'A04']) {
+      assert.equal(queue[id].status, 'done', `${id}: ${world.events.join(' ')}`);
+    }
+    assert.equal(result.stopRequested, false);
+  });
+
+  it('tells a continuation why an implement-round checkpoint is out of date', async () => {
+    const world = makeWorld();
+    inProgress(world);
+    world.checkpoints.A01 = {
+      at: 'implement',
+      current: false,
+      why: "the item's entry in QUEUE.md changed since",
+      record: { impl: reported },
+    };
+    await runWith(world, ONE_APP);
+    assert.match(
+      world.prompts['implement:A01'],
+      /between implement rounds\. It can't go on from there \(the item's entry in QUEUE\.md changed since\)/,
+    );
+  });
+
+  it('names no checkpoint file to read when no read reached the tool', async () => {
+    const world = makeWorld({ resumePoints: { A01: [null, null] } });
+    inProgress(world);
+    const { logs } = await runWith(world, ONE_APP);
+    assert.doesNotMatch(world.prompts['implement:A01'], /could not be read back here/);
+    assert.match(
+      logs.join('\n'),
+      /its checkpoint could not be read; continuing the implementer/,
+    );
+  });
+
+  it('tells the implementer where a checkpoint is that never came back intact', async () => {
+    const garbled = {
+      ok: true,
+      found: true,
+      at: 'review',
+      current: true,
+      record: { impl: reported },
+      recordHash: 'nope',
+    };
+    const world = makeWorld({ resumePoints: { A01: [garbled, garbled] } });
+    inProgress(world);
+    await runWith(world, ONE_APP);
+    assert.match(
+      world.prompts['implement:A01'],
+      /recorded its progress in \/[^ ]*\/checkpoints\/A01\.used\.json, which could not be read back here/,
+    );
+  });
+
+  it('turns a drain into a fast stop when /silkie:stop follows it', async () => {
+    // A01 lands while A02 builds, and the pick after it meets the drain; then the fast stop.
+    const world = makeWorld({
+      durations: { A01: 5, A02: 80 },
+      onStart: (id, w) => {
+        if (id === 'A01') w.stop = true;
+      },
+      stopAfter: { 'implement:A02': true },
+    });
+    const { result, logs } = await runWith(world, { lanes: ['app'], slots: { app: 2 } });
+    assert.match(logs.join('\n'), /Stop requested \(drain\)/, 'the drain came first');
+    assert.equal(world.checkpoints.A02.at, 'review');
+    assert.match(result.stoppedBecause, FAST);
+  });
+
+  it('goes on when the relay says a checkpoint was written that the tool did not confirm', async () => {
+    const world = makeWorld({
+      stopAfter: { 'implement:A01': true },
+      checkpointRelay: { recordHash: 'not-what-was-sent' },
+    });
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.status, 'done', 'nothing lost to the stop');
+    assert.match(logs.join('\n'), /did not confirm the record it wrote\); it goes on/);
+    assert.ok(
+      world.events.includes('retired:A01'),
+      'what it may have written is retired',
+    );
+  });
+
+  it('retires a checkpoint whose agent died, which the tool may have written', async () => {
+    const world = makeWorld({
+      stopAfter: { 'implement:A01': true },
+      dies: { 'checkpoint:A01:review': 1 },
+    });
+    const { queue } = await runWith(world, ONE_APP);
+    assert.ok(world.events.includes('retired:A01'), world.events.join(' '));
+    assert.equal(
+      queue.A01.statusText,
+      'in-progress (app)',
+      'stopped at the next boundary',
+    );
+    assert.equal(world.checkpoints.A01.at, 'land', 'the next boundary records it');
+  });
+
+  it('goes on when its checkpoint cannot be written', async () => {
+    const world = makeWorld({
+      stopAfter: { 'implement:A01': true },
+      checkpointFails: 'disk full',
+    });
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.equal(queue.A01.status, 'done', 'nothing lost to the stop');
+    assert.match(
+      logs.join('\n'),
+      /could not record its progress \(disk full\); it goes on/,
+    );
+    assert.ok(
+      !world.events.includes('retired:A01'),
+      'a refused write left nothing to retire',
+    );
+  });
+
+  it('continues the implementer, with the earlier report, from a checkpoint out of date', async () => {
+    const world = makeWorld();
+    inProgress(world);
+    world.checkpoints.A01 = {
+      at: 'fix',
+      current: false,
+      why: "the item's entry in QUEUE.md changed since",
+      record: { impl: reported, review: { confirmed: [], unverified: [] }, round: 1 },
+    };
+    // Its first round goes on to a second: that one has the earlier report too.
+    world.implement.A01 = { ...doneImpl('A01'), status: 'continue', verifyPassed: false };
+    world.onStart = (id, w) => {
+      if (w.events.includes('implement:A01:r2')) w.implement.A01 = doneImpl('A01');
+    };
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.match(world.prompts['implement:A01:r2'], /kept the old route/);
+    const prompt = world.prompts['implement:A01'];
+    assert.match(
+      prompt,
+      /An earlier run stopped this item after its implementer finished, before a fix round/,
+    );
+    assert.match(prompt, /entry in QUEUE\.md changed since/);
+    assert.match(prompt, /kept the old route/);
+    assert.match(logs.join('\n'), /checkpoint \(before a fix round\) is out of date/);
+    assert.equal(queue.A01.status, 'done');
+  });
+
+  it('reads a checkpoint again when the relay changes it, and continues the implementer if it never comes back intact', async () => {
+    const good = {
+      ok: true,
+      found: true,
+      at: 'review',
+      current: true,
+      record: { impl: reported },
+    };
+    const sum = (p) => ({ ...p, recordHash: specHash(canonicalJsonOf(p.record)) });
+    const garbled = { ...sum(good), record: { impl: { ...reported, followUps: [] } } };
+
+    const healed = makeWorld({ resumePoints: { A01: [garbled, sum(good)] } });
+    inProgress(healed);
+    await runWith(healed, ONE_APP);
+    assert.ok(healed.events.includes('resume-point:A01:again'));
+    assert.ok(!ran(healed, /^start:A01/), 'resumed at review');
+
+    const lost = makeWorld({ resumePoints: { A01: [garbled, garbled] } });
+    inProgress(lost);
+    const { logs } = await runWith(lost, ONE_APP);
+    assert.ok(ran(lost, /^start:A01/), 'the implementer goes on from the worktree');
+    assert.match(
+      logs.join('\n'),
+      /could not be read back intact; continuing the implementer, told to read it/,
+    );
+  });
+
+  it('does not resume a retry anywhere but at its landing', async () => {
+    const world = makeWorld();
+    world.text = world.text.replace(
+      /(### A01 · One\n- Status: )ready/,
+      '$1in-progress (app) landing again\n- Land as: done',
+    );
+    world.checkpoints.A01 = { at: 'review', record: { impl: reported } };
+    const { queue, logs } = await runWith(world, ONE_APP);
+    assert.ok(!ran(world, /^(start|review):A01/), world.events.join(' '));
+    assert.doesNotMatch(logs.join('\n'), /resuming at|out of date/);
+    assert.equal(queue.A01.status, 'done');
+  });
+});
+
 describe('the pick race', () => {
   it('picks for a slot that frees while another pick waits on the lock', async () => {
     const text = `${QUEUE}\n### P02 · Platform two, after one\n- Status: ready\n- Lane: platform\n- Depends on: P01\n`;
@@ -448,8 +969,12 @@ describe('stopping', () => {
     assert.equal(queue.A01.status, 'done');
     assert.equal(queue.A02.status, 'done');
     assert.ok(!world.events.includes('start:A03') && !world.events.includes('start:A04'));
-    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop)');
+    assert.equal(result.stoppedBecause, 'stop requested (/silkie:stop drain)');
     assert.ok(world.events.includes('wrap-up'), 'wrap-up still runs');
+    assert.ok(
+      !world.events.some((e) => e.startsWith('checkpoint:')),
+      'a drain records no checkpoint',
+    );
   });
 
   it('stops starting work when a status write fails, so nothing builds on a wrong queue', async () => {
@@ -1194,6 +1719,12 @@ describe('the plan slot', () => {
         .sort(),
       ['A04:planned', 'P01:planned'],
     );
+    // Counted by result, builds and plans apart: what /silk reads to see the run moved something.
+    const counted = {};
+    for (const o of result.outcomes) counted[o.result] = (counted[o.result] || 0) + 1;
+    assert.deepEqual(result.outcomeCounts, counted);
+    assert.equal(result.outcomeCounts.planned, 2);
+    assert.ok(result.outcomeCounts.done >= 1, JSON.stringify(result.outcomeCounts));
   });
 
   it('starts no build from an item already planned: Nick has not read it', async () => {
@@ -2277,6 +2808,26 @@ describe('the trunk', () => {
       mergeToTrunk: true,
     });
     assert.equal(merged.result.mergeSteps[0], 'dev fast-forwarded aaaaaaa..bbbbbbb');
+    // By hand is one way; the next launch does it unasked, and the steps say so.
+    const left =
+      /^or leave it: the next launch's preflight \(\/silk, \/silkie:run\) brings dev up by itself/;
+    assert.ok(
+      result.mergeSteps.some((step) => left.test(step)),
+      result.mergeSteps.join('\n'),
+    );
+    assert.ok(!merged.result.mergeSteps.some((step) => left.test(step)));
+    // Not where the next preflight would stop as this wrap-up did: a conflict, or a guard.
+    for (const finishExtra of [
+      { ffPossible: false, trunkConflict: { files: ['plan/QUEUE.md'], queue: [] } },
+      { mergeProblem: 'preMergeCheck "npm run leaks" failed (1): leak' },
+      { mergeProblem: 'redactPaths: what dev would take names the home folder' },
+    ]) {
+      const held = await runWith(makeWorld({ finishExtra }), ONE);
+      assert.ok(
+        !held.result.mergeSteps.some((step) => left.test(step)),
+        JSON.stringify(finishExtra),
+      );
+    }
 
     const diverged = await runWith(
       makeWorld({ finishExtra: { ffPossible: false, ffProblem: 'dev has commits' } }),
@@ -2599,6 +3150,10 @@ describe("a launch's own copy of the script", () => {
       const world = makeWorld(options);
       const { result, logs } = await launch(world, undefined);
       assert.equal(result.markerLeft, `${P2P_PROJECT.worktreeRoot}/RUN`);
+      // Ahead of the outcomes, where the notice's cut can't take it.
+      const keys = Object.keys(result);
+      assert.ok(keys.indexOf('markerLeft') < keys.indexOf('outcomes'), keys.join(', '));
+      assert.equal(keys.at(-1), 'outcomes');
       assert.ok(logs.some((l) => /marker .* is still there/.test(l)));
       // It may be another run's: the owner is not told to delete it outright.
       assert.ok(logs.some((l) => /If no other run is going, delete that file/.test(l)));

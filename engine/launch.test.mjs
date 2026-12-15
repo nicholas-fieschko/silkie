@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -33,12 +34,14 @@ import {
   mark,
   NEVER_STARTED_MS,
   notPlanned,
+  parseCli,
   parseWake,
   parseRunArgs,
   parseStdinInput,
   preflight,
   projectConfig,
   questions,
+  releaseBlockers,
   runFile,
   runLiveness,
   RUNNER,
@@ -48,7 +51,14 @@ import {
   TOOL,
   WAKE_GRACE_MS,
 } from './launch.mjs';
-import { configure, itemBlock, parseQueue, run as queueTool } from './queue-tool.mjs';
+import {
+  configure,
+  itemBlock,
+  LAUNCH_TAKEN,
+  NO_MERGE_FILE,
+  parseQueue,
+  run as queueTool,
+} from './queue-tool.mjs';
 import { compile, createHarness, doneImpl } from '../test/runner-harness.mjs';
 
 const SAMPLE_DIR = fileURLToPath(new URL('../test/fixtures/sample', import.meta.url));
@@ -297,6 +307,17 @@ async function markedRun(
   return { cfg, transcripts, file: runFile(cfg) };
 }
 
+// The run's integration worktree, on auto/integration, where the engine merges the trunk.
+async function withIntegration(dir) {
+  const cfg = await projectConfig(dir);
+  mkdirSync(cfg.worktreeRoot, { recursive: true });
+  const wt = join(cfg.worktreeRoot, 'integration');
+  git(dir, 'worktree', 'add', '-q', wt, 'auto/integration');
+  git(wt, 'config', 'user.name', 'Test');
+  git(wt, 'config', 'user.email', 't@example.com');
+  return wt;
+}
+
 // A bare origin the repo's main tracks, and a second clone that pushes to it.
 function withOrigin(dir) {
   const bare = `${dir}.git`;
@@ -463,7 +484,7 @@ describe('preflight', () => {
     assert.deepEqual(r.moved, ['fast-forwarded main to auto/integration (2 commits)']);
     assert.match(
       r.notes.join('\n'),
-      /main took changes no verify has run on, merged at a pick \(app\.txt\): run verify/,
+      /main took changes no verify has run on, merged into auto\/integration at a pick or by this preflight \(app\.txt\): run verify/,
     );
   });
 
@@ -525,12 +546,13 @@ describe('preflight', () => {
     const r = await preflight(dir, { dryRun: true, commitPlans: true });
     assert.equal(r.ok, true, JSON.stringify(r));
     assert.deepEqual(r.moved, []);
-    // The plan commit comes first, so the run's work then merges rather than fast-forwards.
+    // The plan commit comes first, so the two have each moved: a merge, then the fast-forward.
     assert.match(r.notes.join('\n'), /would commit 1 plan files/);
     assert.match(
       r.notes.join('\n'),
-      /would merge auto\/integration into main \(1 commits\)/,
+      /would merge main into auto\/integration, which have each moved, before the fast-forward/,
     );
+    assert.match(r.notes.join('\n'), /would fast-forward main by 1 commits/);
     assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
   });
 
@@ -548,6 +570,7 @@ describe('preflight', () => {
   it('asks about uncommitted plan edits before the fast-forward they would block', async () => {
     const dir = makeRepo({ over: NO_ARCHIVE });
     runLanded(dir);
+    const wt = await withIntegration(dir);
     writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
     const head = git(dir, 'rev-parse', 'HEAD');
     const asked = await preflight(dir);
@@ -558,17 +581,329 @@ describe('preflight', () => {
 
     const r = await preflight(dir, { commitPlans: true });
     assert.equal(r.ok, true, JSON.stringify(r));
+    // The plan commit left each with a commit the other lacks: they merge on the run's side.
     assert.deepEqual(r.moved, [
       'committed 1 plan files on main',
-      'merged auto/integration into main (1 commits)',
+      'merged main into auto/integration (1 commits)',
+      'fast-forwarded main to auto/integration (2 commits)',
     ]);
     const queue = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
     assert.match(queue, /<!-- note -->/, "the owner's edit is kept");
     assert.match(queue, /W01 · Sign-in page\n- Status: done/, "and the run's");
-    assert.equal(git(dir, 'merge-base', '--is-ancestor', 'auto/integration', 'main'), '');
+    assert.equal(
+      git(dir, 'rev-parse', 'main'),
+      git(dir, 'rev-parse', 'auto/integration'),
+    );
     assert.equal(git(dir, 'status', '--porcelain'), '');
+    assert.equal(git(wt, 'status', '--porcelain'), '');
     // Counted after the merge: W01 is done now, so only W03 is ready.
     assert.deepEqual(r.readyIds, ['W03']);
+  });
+
+  // The trunk and auto/integration each with commits the other lacks, as a session leaves them
+  // when it commits a plan edit after its run has ended with the trunk behind.
+  const WAITING = '## Waiting on Sam\n';
+  const withWaiting = (q, line) => q.replace(WAITING, `${WAITING}\n- ${line}\n`);
+
+  it('merges a trunk and a run that both added to the same list, and launches', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    runLanded(dir, (q) =>
+      withWaiting(
+        q.replace('Status: ready', 'Status: done'),
+        'W03: a question from the run',
+      ),
+    );
+    const wt = await withIntegration(dir);
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      withWaiting(readFileSync(file, 'utf8'), 'W02: an answer is owed'),
+    );
+    commitAll(dir, 'queue: a line added while planning');
+    // Plain git conflicts here: both sides added a line at the same place.
+    assert.throws(() =>
+      git(dir, 'merge-tree', '--write-tree', 'main', 'auto/integration'),
+    );
+
+    const r = await preflight(dir, {
+      trailers: ['Co-Authored-By: Test <t@example.com>'],
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, [
+      'merged main into auto/integration (1 commits; plan/QUEUE.md merged item by item)',
+      'fast-forwarded main to auto/integration (2 commits)',
+    ]);
+    assert.match(
+      git(dir, 'log', '-1', '--format=%b', 'auto/integration'),
+      /\n\nCo-Authored-By: Test <t@example\.com>\nQueue-Runner: queue-tool$/,
+    );
+    const queue = readFileSync(file, 'utf8');
+    assert.match(queue, /- W03: a question from the run/);
+    assert.match(queue, /- W02: an answer is owed/);
+    assert.match(queue, /W01 · Sign-in page\n- Status: done/);
+    assert.doesNotMatch(queue, /^[<=>]{7}/m);
+    assert.equal(
+      git(dir, 'rev-parse', 'main'),
+      git(dir, 'rev-parse', 'auto/integration'),
+    );
+    assert.equal(git(dir, 'status', '--porcelain'), '');
+    assert.equal(git(wt, 'status', '--porcelain'), '');
+  });
+
+  it('merges code the trunk took meanwhile too, and says no verify ran on the result', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'landed.txt'), 'W01\n');
+    commitAll(dir, 'Do W01\n\nQueue item W01.');
+    git(dir, 'switch', '-q', 'main');
+    await withIntegration(dir);
+    writeFileSync(join(dir, 'app.txt'), 'changed on the trunk\n');
+    commitAll(dir, 'a fix made by hand');
+
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, [
+      'merged main into auto/integration (1 commits)',
+      'fast-forwarded main to auto/integration (2 commits)',
+    ]);
+    assert.match(
+      r.notes.join('\n'),
+      /no verify has run on[^\n]*\(app\.txt\): run verify/,
+    );
+    assert.equal(readFileSync(join(dir, 'app.txt'), 'utf8'), 'changed on the trunk\n');
+    assert.ok(existsSync(join(dir, 'landed.txt')));
+  });
+
+  it('stops on a change both sides made to one field, both branches as they were', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    runLanded(dir);
+    const wt = await withIntegration(dir);
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('Status: ready', 'Status: blocked: rescoped'),
+    );
+    commitAll(dir, 'queue: W01 held');
+    const before = [
+      git(dir, 'rev-parse', 'main'),
+      git(dir, 'rev-parse', 'auto/integration'),
+    ];
+
+    const r = await preflight(dir);
+    assert.equal(r.stop, 'merge-failed', JSON.stringify(r));
+    assert.deepEqual(r.conflict.files, ['plan/QUEUE.md']);
+    assert.deepEqual(
+      r.conflict.queue.map((c) => [c.where, c.run, c.trunk]),
+      [['W01 · Status', '- Status: done', '- Status: blocked: rescoped']],
+    );
+    assert.match(r.problem, /the owner's to settle/);
+    assert.deepEqual(r.moved, []);
+    assert.deepEqual(
+      [git(dir, 'rev-parse', 'main'), git(dir, 'rev-parse', 'auto/integration')],
+      before,
+    );
+    assert.equal(git(wt, 'status', '--porcelain'), '', 'the merge was aborted');
+    assert.throws(() => git(wt, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'));
+  });
+
+  // The two each a commit on: the trunk's a plan edit git merges cleanly.
+  const eachMoved = () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    runLanded(dir);
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- note -->\n`);
+    commitAll(dir, 'queue: a note');
+    return dir;
+  };
+
+  it('makes the integration worktree again when it is gone, and merges there', async () => {
+    const dir = eachMoved();
+    const cfg = await projectConfig(dir);
+    const wt = join(cfg.worktreeRoot, 'integration');
+    assert.equal(existsSync(wt), false);
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, [
+      'merged main into auto/integration (1 commits)',
+      'fast-forwarded main to auto/integration (2 commits)',
+    ]);
+    assert.equal(git(wt, 'symbolic-ref', '--short', 'HEAD'), 'auto/integration');
+    assert.equal(existsSync(join(cfg.worktreeRoot, 'MERGING')), false);
+  });
+
+  it('stops, moving nothing, when the integration worktree is not fit to merge in', async () => {
+    const dir = eachMoved();
+    const before = [
+      git(dir, 'rev-parse', 'main'),
+      git(dir, 'rev-parse', 'auto/integration'),
+    ];
+    const same = () =>
+      assert.deepEqual(
+        [git(dir, 'rev-parse', 'main'), git(dir, 'rev-parse', 'auto/integration')],
+        before,
+      );
+    // One holding work nobody committed is not merged into either.
+    const wt = await withIntegration(dir);
+    writeFileSync(join(wt, 'half.txt'), 'half done\n');
+    const dirty = await preflight(dir);
+    assert.equal(dirty.stop, 'trunk-diverged', JSON.stringify(dirty));
+    assert.match(
+      dirty.problem,
+      /have each moved, and the integration worktree has uncommitted changes \(half\.txt\)/,
+    );
+    same();
+    rmSync(join(wt, 'half.txt'));
+
+    // Nor one that is not on the branch: the merge would go wherever it is.
+    git(wt, 'switch', '-q', '--detach');
+    const detached = await preflight(dir);
+    assert.equal(detached.stop, 'trunk-diverged', JSON.stringify(detached));
+    assert.match(detached.problem, /is on a detached HEAD, not auto\/integration/);
+    same();
+    git(wt, 'switch', '-q', '-c', 'elsewhere');
+    const elsewhere = await preflight(dir);
+    assert.equal(elsewhere.stop, 'trunk-diverged', JSON.stringify(elsewhere));
+    assert.match(elsewhere.problem, /is on elsewhere, not auto\/integration/);
+    same();
+    assert.equal(git(wt, 'rev-parse', 'elsewhere'), before[1], 'nothing merged into it');
+  });
+
+  it('lets one session merge them at a time, and takes over a lock left behind', async () => {
+    const dir = eachMoved();
+    const cfg = await projectConfig(dir);
+    await withIntegration(dir);
+    const lock = join(cfg.worktreeRoot, 'MERGING');
+    mkdirSync(lock);
+    const before = git(dir, 'rev-parse', 'auto/integration');
+    const busy = await preflight(dir);
+    assert.equal(busy.stop, 'trunk-diverged', JSON.stringify(busy));
+    assert.match(busy.problem, /another session is merging them at this moment/);
+    assert.equal(git(dir, 'rev-parse', 'auto/integration'), before);
+    assert.ok(existsSync(lock), "the other session's lock stays");
+
+    // Left by a merge that was killed: minutes old, it holds nobody.
+    const old = new Date(Date.now() - 10 * MINUTE);
+    utimesSync(lock, old, old);
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(existsSync(lock), false);
+  });
+
+  it('says why in its own words when the merge fails with no conflict to settle', async () => {
+    // A merge git makes cleanly, and a hook then refuses.
+    const refused = eachMoved();
+    const wt = await withIntegration(refused);
+    writeFileSync(
+      join(refused, '.git', 'hooks', 'pre-merge-commit'),
+      '#!/bin/sh\necho "refused by a hook" >&2\nexit 1\n',
+      { mode: 0o755 },
+    );
+    const r = await preflight(refused);
+    assert.equal(r.stop, 'merge-failed', JSON.stringify(r));
+    assert.deepEqual(r.conflict, { files: [], queue: [] });
+    assert.equal(
+      r.problem,
+      'main does not merge into auto/integration: refused by a hook',
+    );
+    assert.equal(git(wt, 'status', '--porcelain'), '');
+
+    // A merge the engine resolved, and a hook then refuses its commit: not a conflict either.
+    const resolved = makeRepo({ over: NO_ARCHIVE });
+    runLanded(resolved, (q) => withWaiting(q, 'W03: a question from the run'));
+    const wt2 = await withIntegration(resolved);
+    const file = join(resolved, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      withWaiting(readFileSync(file, 'utf8'), 'W02: an answer is owed'),
+    );
+    commitAll(resolved, 'queue: a line added while planning');
+    writeFileSync(join(resolved, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', {
+      mode: 0o755,
+    });
+    const f = await preflight(resolved);
+    assert.equal(f.stop, 'merge-failed', JSON.stringify(f));
+    assert.match(f.problem, /: the engine could not complete the merge \(Command failed/);
+    assert.doesNotMatch(f.problem, /the owner's to settle/);
+    assert.equal(git(wt2, 'status', '--porcelain'), '');
+    assert.throws(() => git(wt2, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'));
+  });
+
+  it('says what it had committed when it stops on a conflict after its own plan commit', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    runLanded(dir);
+    await withIntegration(dir);
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('Status: ready', 'Status: blocked: rescoped'),
+    );
+    const integration = git(dir, 'rev-parse', 'auto/integration');
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.stop, 'merge-failed', JSON.stringify(r));
+    assert.deepEqual(r.moved, ['committed 1 plan files on main']);
+    assert.equal(r.conflict.queue[0].where, 'W01 · Status');
+    assert.equal(git(dir, 'rev-parse', 'auto/integration'), integration);
+    assert.equal(git(dir, 'log', '-1', '--format=%s'), 'queue: plan edits before run');
+  });
+
+  // What a no-merge run left said goes only once the trunk has taken that run's work.
+  it('keeps NO-MERGE through a stop that left the trunk behind', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    runLanded(dir);
+    await withIntegration(dir);
+    const cfg = await projectConfig(dir);
+    const held = join(cfg.worktreeRoot, NO_MERGE_FILE);
+    writeFileSync(held, '');
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('Status: ready', 'Status: blocked: rescoped'),
+    );
+    commitAll(dir, 'queue: W01 held');
+    const stopped = await preflight(dir);
+    assert.equal(stopped.stop, 'merge-failed', JSON.stringify(stopped));
+    assert.ok(existsSync(held), 'the trunk has not taken the run: still held');
+    // Settled as the run has it, catch-up still leaves the trunk to the owner's launch.
+    writeFileSync(file, readFileSync(file, 'utf8').replace('blocked: rescoped', 'done'));
+    commitAll(dir, 'queue: W01 as the run has it');
+    assert.equal((await catchUp(dir)).stop, 'no-merge');
+    const launched = await preflight(dir);
+    assert.equal(launched.ok, true, JSON.stringify(launched));
+    assert.equal(existsSync(held), false);
+  });
+
+  it('commits no plan edit that leaves the queue with a problem it did not have', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(file, QUEUE.replace('### W03 ·', '### W01 ·'));
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.stop, 'queue-problems', JSON.stringify(r));
+    assert.deepEqual(r.problems, ['W01: two items share this id']);
+    assert.deepEqual(r.files, ['plan/QUEUE.md']);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head, 'nothing was committed');
+    assert.match(git(dir, 'status', '--porcelain'), /plan\/QUEUE\.md/);
+
+    // A problem the committed queue already has is not this edit's: it is committed over.
+    git(dir, ...IDENTITY, 'commit', '-q', '-m', 'queue: two W01s', '--', 'plan/QUEUE.md');
+    writeFileSync(file, `${readFileSync(file, 'utf8')}\n<!-- note -->\n`);
+    const again = await preflight(dir, { commitPlans: true });
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.deepEqual(again.moved, ['committed 1 plan files on main']);
+  });
+
+  it('checks the queue also when git lists its folder, not the file', async () => {
+    const dir = makeRepo({ over: NO_ARCHIVE });
+    // A plan folder git does not track yet: status prints the folder, never the queue.
+    git(dir, 'rm', '-r', '-q', '--cached', 'plan');
+    git(dir, ...IDENTITY, 'commit', '-q', '-m', 'plan folder untracked');
+    writeFileSync(join(dir, 'plan/QUEUE.md'), QUEUE.replace('### W03 ·', '### W01 ·'));
+    assert.equal(git(dir, 'status', '--porcelain', '--', 'plan/'), '?? plan/');
+    const head = git(dir, 'rev-parse', 'HEAD');
+    const r = await preflight(dir, { commitPlans: true });
+    assert.equal(r.stop, 'queue-problems', JSON.stringify(r));
+    assert.deepEqual(r.problems, ['W01: two items share this id']);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), head, 'nothing was committed');
   });
 
   it('counts ready items after the upstream merges, not before', async () => {
@@ -682,6 +1017,46 @@ describe('preflight', () => {
     assert.equal(r.resumedDeadRun.quietMinutes, undefined);
     assert.match(r.resumedDeadRun.why, /no run marker/);
     assert.match(r.notes.join('\n'), /resumed-dead-run: W01 /);
+    assert.doesNotMatch(r.notes.join('\n'), /stopped by/);
+  });
+
+  it('says which step a fast stop left an item at', async () => {
+    const dir = makeRepo();
+    runLanded(dir, IN_PROGRESS);
+    const cfg = await projectConfig(dir);
+    mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      join(cfg.worktreeRoot, 'checkpoints', 'W01.json'),
+      JSON.stringify({ id: 'W01', slot: 'web', at: 'review', record: {} }),
+    );
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun.items[0].stoppedAt, 'review');
+    assert.equal(
+      r.resumedDeadRun.why,
+      'stopped by /silkie:stop; each resumes where it stopped',
+    );
+    assert.match(
+      r.notes.join('\n'),
+      /resumed-dead-run: W01 \([^)]*, stopped by \/silkie:stop before review\)/,
+    );
+  });
+
+  it('says a run ended without finishing when not every item a fast stop left', async () => {
+    const dir = makeRepo();
+    runLanded(dir, (q) =>
+      IN_PROGRESS(q).replace('Status: ready', 'Status: in-progress (web-2)'),
+    );
+    const cfg = await projectConfig(dir);
+    mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      join(cfg.worktreeRoot, 'checkpoints', 'W01.json'),
+      JSON.stringify({ id: 'W01', slot: 'web', at: 'review', record: {} }),
+    );
+    const r = await preflight(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.resumedDeadRun.items.length, 2);
+    assert.match(r.resumedDeadRun.why, /no run marker: that run ended without finishing/);
   });
 
   it('asks, as before, about a marker that names no transcript folder', async () => {
@@ -1470,17 +1845,189 @@ describe('catch-up', () => {
     assert.equal(head(dir), before);
   });
 
-  it('refuses with no run going while the trunk is behind, and passes once it is not', async () => {
+  it('with no run going, moves a trunk the wrap-up left behind', async () => {
     const dir = makeRepo();
     landedRun(dir);
+    const sha = git(dir, 'rev-parse', 'auto/integration');
+    const r = await catchUp(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.moved, [
+      `fast-forwarded main to auto/integration at ${sha.slice(0, 7)} (1 commits)`,
+    ]);
+    assert.equal(head(dir), sha);
+    assert.deepEqual((await catchUp(dir)).moved, []);
+    assert.equal((await catchUp(dir)).why, 'no run is going and main is up to date');
+  });
+
+  it('with no run going, merges plan commits made after the run ended, then moves', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    const wt = await withIntegration(dir);
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- an answer -->\n`);
+    commitAll(dir, 'plan: an answer');
+    const r = await catchUp(dir);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    const sha = git(dir, 'rev-parse', 'auto/integration');
+    assert.deepEqual(r.moved, [
+      'merged main into auto/integration (1 commits)',
+      `fast-forwarded main to auto/integration at ${sha.slice(0, 7)} (2 commits)`,
+    ]);
+    assert.equal(head(dir), sha);
+    assert.match(readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8'), /<!-- an answer -->/);
+    assert.ok(existsSync(join(dir, 'landed.txt')));
+    assert.equal(git(wt, 'status', '--porcelain'), '');
+  });
+
+  it('with no run going, says what it merged when a guard then keeps the trunk', async () => {
+    const dir = makeRepo({ over: { preMergeCheck: 'exit 1' } });
+    landedRun(dir);
+    await withIntegration(dir);
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- an answer -->\n`);
+    commitAll(dir, 'plan: an answer');
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'pre-merge-check', JSON.stringify(r));
+    assert.deepEqual(r.moved, ['merged main into auto/integration (1 commits)']);
+    assert.equal(head(dir), before);
+    assert.equal(git(dir, 'merge-base', '--is-ancestor', 'main', 'auto/integration'), '');
+  });
+
+  it('with no run going, says so when the integration worktree is not fit to merge in', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    const wt = await withIntegration(dir);
+    writeFileSync(join(wt, 'half.txt'), 'half done\n');
+    writeFileSync(join(dir, 'plan/QUEUE.md'), `${QUEUE}\n<!-- an answer -->\n`);
+    commitAll(dir, 'plan: an answer');
+    const before = [head(dir), git(dir, 'rev-parse', 'auto/integration')];
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'trunk-diverged', JSON.stringify(r));
+    assert.match(r.problem, /integration worktree has uncommitted changes \(half\.txt\)/);
+    assert.equal(r.conflict, undefined);
+    assert.deepEqual([head(dir), git(dir, 'rev-parse', 'auto/integration')], before);
+  });
+
+  // A run that landed and asked a question, and a line a session added at the same place once
+  // it had ended: a merge git conflicts on and the engine commits, so the commit is its own.
+  const bothAsked = async () => {
+    const dir = makeRepo();
+    const waiting = '## Waiting on Sam\n';
+    const asks = (line) => QUEUE.replace(waiting, `${waiting}\n- ${line}\n`);
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    writeFileSync(join(dir, 'plan/QUEUE.md'), asks('W03: a question from the run'));
+    writeFileSync(join(dir, 'landed.txt'), 'W01\n');
+    commitAll(dir, 'W01: landed\n\nQueue item W01.');
+    git(dir, 'switch', '-q', 'main');
+    await withIntegration(dir);
+    writeFileSync(join(dir, 'plan/QUEUE.md'), asks('W02: an answer is owed'));
+    commitAll(dir, 'plan: a line of the session');
+    return dir;
+  };
+  const ATTRIBUTED =
+    /\n\nCo-Authored-By: Test <t@example\.com>\nQueue-Runner: queue-tool$/;
+
+  it("with no run going, signs a merge it resolves with the session's attribution", async () => {
+    const dir = await bothAsked();
+    const r = await catchUp(dir, { trailers: ['Co-Authored-By: Test <t@example.com>'] });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(r.moved[0], /plan\/QUEUE\.md merged item by item\)$/);
+    assert.match(git(dir, 'log', '-1', '--format=%B', 'auto/integration'), ATTRIBUTED);
+    const queue = readFileSync(join(dir, 'plan/QUEUE.md'), 'utf8');
+    assert.match(queue, /- W03: a question from the run/);
+    assert.match(queue, /- W02: an answer is owed/);
+  });
+
+  it('takes the attribution lines on stdin, as the preflight does', async () => {
+    const dir = await bothAsked();
+    const out = spawnSync(
+      'node',
+      [
+        fileURLToPath(new URL('./launch.mjs', import.meta.url)),
+        'catch-up',
+        '--repo',
+        dir,
+        '--stdin',
+      ],
+      { encoding: 'utf8', input: 'trailer: Co-Authored-By: Test <t@example.com>\n' },
+    );
+    assert.equal(out.status, 0, out.stdout + out.stderr);
+    assert.match(git(dir, 'log', '-1', '--format=%B', 'auto/integration'), ATTRIBUTED);
+  });
+
+  it('with no run going, leaves code the trunk took for the next launch to merge', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    await withIntegration(dir);
+    writeFileSync(join(dir, 'app.txt'), 'changed on the trunk\n');
+    commitAll(dir, 'a fix made by hand');
+    const before = [head(dir), git(dir, 'rev-parse', 'auto/integration')];
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'unverified', JSON.stringify(r));
+    assert.match(r.problem, /verify can see \(app\.txt\)/);
+    assert.deepEqual([head(dir), git(dir, 'rev-parse', 'auto/integration')], before);
+  });
+
+  it('with no run going, leaves the trunk where a no-merge run left it', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    const cfg = await projectConfig(dir);
+    mkdirSync(cfg.worktreeRoot, { recursive: true });
+    const held = join(cfg.worktreeRoot, NO_MERGE_FILE);
+    writeFileSync(held, '');
+    const before = head(dir);
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'no-merge', JSON.stringify(r));
+    assert.match(r.problem, /last run was launched with no-merge/);
+    assert.equal(head(dir), before);
+
+    // The next launch takes that run's work, and with it the file.
+    const launched = await preflight(dir);
+    assert.equal(launched.ok, true, JSON.stringify(launched));
+    assert.equal(existsSync(held), false);
+    assert.notEqual(head(dir), before);
+  });
+
+  it('with no run going, waits while a prepared launch may be starting', async () => {
+    const dir = makeRepo();
+    landedRun(dir);
+    const cfg = await projectConfig(dir);
+    mkdirSync(cfg.worktreeRoot, { recursive: true });
+    writeFileSync(launchFile(cfg), 'token\n');
     const before = head(dir);
     const r = await catchUp(dir);
     assert.equal(r.stop, 'no-run', JSON.stringify(r));
-    assert.match(r.problem, /1 commits behind/);
+    assert.match(r.problem, /a launch is prepared/);
     assert.equal(head(dir), before);
-    git(dir, 'merge', '-q', '--ff-only', 'auto/integration');
-    assert.deepEqual((await catchUp(dir)).moved, []);
-    assert.equal((await catchUp(dir)).ok, true);
+
+    // The same while a run-start holds the token it has just taken, its marker not yet written.
+    const taken = `${launchFile(cfg)}${LAUNCH_TAKEN}`;
+    renameSync(launchFile(cfg), taken);
+    assert.equal((await catchUp(dir)).stop, 'no-run');
+    assert.equal(head(dir), before);
+    // One left by a start that died there is cleared by the next preflight, with the launch.
+    const launched = await preflight(dir);
+    assert.equal(launched.ok, true, JSON.stringify(launched));
+    assert.equal(existsSync(taken), false);
+  });
+
+  it('with no run going, hands back a change both sides made, both as they were', async () => {
+    const dir = makeRepo();
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(file, QUEUE.replace('Status: ready', 'Status: done'));
+    commitAll(dir, 'W01: landed\n\nQueue item W01.');
+    git(dir, 'switch', '-q', 'main');
+    const wt = await withIntegration(dir);
+    writeFileSync(file, QUEUE.replace('Status: ready', 'Status: blocked: rescoped'));
+    commitAll(dir, 'queue: W01 held');
+    const before = [head(dir), git(dir, 'rev-parse', 'auto/integration')];
+    const r = await catchUp(dir);
+    assert.equal(r.stop, 'merge-failed', JSON.stringify(r));
+    assert.equal(r.conflict.queue[0].where, 'W01 · Status');
+    assert.deepEqual([head(dir), git(dir, 'rev-parse', 'auto/integration')], before);
+    assert.equal(git(wt, 'status', '--porcelain'), '');
   });
 
   it('is a command of the CLI', () => {
@@ -1508,6 +2055,95 @@ describe('catch-up', () => {
   });
 });
 
+describe('releaseBlockers', () => {
+  // W01 left in progress on auto/integration, as a stopped or dead run leaves it.
+  const runLanded = (dir) => {
+    git(dir, 'branch', 'auto/integration');
+    git(dir, 'switch', '-q', 'auto/integration');
+    const file = join(dir, 'plan/QUEUE.md');
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('Status: ready', 'Status: in-progress (web)'),
+    );
+    commitAll(dir, 'queue: W01 in progress (web)');
+    git(dir, 'switch', '-q', 'main');
+  };
+  const checkpoint = async (dir, id, at) => {
+    const cfg = await projectConfig(dir);
+    mkdirSync(join(cfg.worktreeRoot, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      join(cfg.worktreeRoot, 'checkpoints', `${id}.json`),
+      JSON.stringify({ id, slot: 'web', at, record: {} }),
+    );
+    return cfg;
+  };
+
+  it('lets a release through over items a fast stop left, naming them', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    const cfg = await checkpoint(dir, 'W01', 'review');
+    const r = releaseBlockers(dir, cfg);
+    assert.deepEqual(r.blockers, []);
+    assert.match(r.resumes.join(), /^W01 \([^)]+, before review\)$/);
+  });
+
+  it('holds it for an item whose checkpoint is from another slot', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    const cfg = await checkpoint(dir, 'W01', 'review');
+    const file = join(cfg.worktreeRoot, 'checkpoints', 'W01.json');
+    writeFileSync(file, JSON.stringify({ id: 'W01', slot: 'web-2', at: 'review' }));
+    assert.match(
+      releaseBlockers(dir, cfg).blockers.join(),
+      /no fast stop's record: W01 /,
+    );
+  });
+
+  it('holds it for an item in progress that no fast stop recorded', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    const r = releaseBlockers(dir, await projectConfig(dir));
+    assert.match(r.blockers.join(), /in progress with no fast stop's record: W01 /);
+    assert.deepEqual(r.resumes, []);
+  });
+
+  it('holds it while a run is going, even with nothing in progress', async () => {
+    const dir = makeRepo();
+    const { cfg } = await markedRun(dir, { quiet: MINUTE });
+    assert.match(
+      releaseBlockers(dir, cfg).blockers.join(),
+      /a run is going \(wf_test-1\)/,
+    );
+  });
+
+  it('holds it for a run that may be going: its marker names no transcript folder', async () => {
+    const dir = makeRepo();
+    const { cfg } = await markedRun(dir, { dir: false });
+    assert.match(
+      releaseBlockers(dir, cfg).blockers.join(),
+      /a run is going \(its marker names no run\)/,
+    );
+  });
+
+  it('holds it for a fast-stopped item while its run is still going', async () => {
+    const dir = makeRepo();
+    runLanded(dir);
+    await markedRun(dir, { quiet: MINUTE });
+    const cfg = await checkpoint(dir, 'W01', 'fix');
+    const r = releaseBlockers(dir, cfg);
+    assert.equal(r.blockers.length, 1);
+    assert.match(r.blockers[0], /a run is going/);
+  });
+
+  it('lets it through with nothing going and nothing in progress', async () => {
+    const dir = makeRepo();
+    assert.deepEqual(releaseBlockers(dir, await projectConfig(dir)), {
+      blockers: [],
+      resumes: [],
+    });
+  });
+});
+
 describe('stop', () => {
   it('writes STOP under the config worktree root, for a live run', async () => {
     const dir = makeRepo();
@@ -1515,7 +2151,25 @@ describe('stop', () => {
     const r = await stopRun(dir);
     assert.equal(r.file, join(cfg.worktreeRoot, 'STOP'));
     assert.equal(r.written, true);
-    assert.ok(existsSync(r.file));
+    assert.equal(r.mode, 'now');
+    assert.equal(readFileSync(r.file, 'utf8').trim(), 'now', 'a fast stop');
+  });
+
+  it('writes an empty STOP for a drain, and either rewrites the other', async () => {
+    const dir = makeRepo();
+    await markedRun(dir, { quiet: MINUTE });
+    const drain = await stopRun(dir, { drain: true });
+    assert.equal(drain.mode, 'drain');
+    assert.equal(readFileSync(drain.file, 'utf8'), '');
+    await stopRun(dir);
+    assert.equal(readFileSync(drain.file, 'utf8').trim(), 'now');
+    await stopRun(dir, { drain: true });
+    assert.equal(readFileSync(drain.file, 'utf8'), '');
+  });
+
+  it('takes --drain on the command line', () => {
+    assert.equal(parseCli(['stop', '--repo', '.', '--drain']).o.drain, true);
+    assert.equal(parseCli(['stop', '--repo', '.']).o.drain, undefined);
   });
 
   it('writes it for a run whose marker names no folder: it may well be going', async () => {

@@ -799,3 +799,117 @@ everything is clear, and interview only if not.
 - **The launcher's `/silk` never reached Claude.** Git Bash rewrites an argument that starts
   with `/` into a Windows path, so the session got `C:/Program Files/Git/silk`. The work
   machine's `silk` function now passes `/silkie:silk`, which it leaves alone.
+
+## Less asking, and merges the engine makes itself (owner, 2026-12-08)
+
+**Done** (2026-12-08, PROGRESS.md). The owner asked where `/silk` still costs them effort that
+changes nothing, naming two: approving plans with no question left, and asking a session to
+merge by hand. Measured over a month of both projects' sessions (2026-11-07 to 12-07: 848
+question dialogs, 38 run results since the switch to the engine), then decided one at a time.
+
+**What the sessions showed.**
+
+| Asked                                               | Answers                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------- |
+| Plans in a "nothing left to ask" multi-select       | 40 of 40 ticked                                                       |
+| Plans asked singly, no open choice listed           | 75 of 77 approved; the two held a cost and a flagged behaviour choice |
+| Plans asked singly, open choices listed or no brief | 160 of 165 approved                                                   |
+| "Commit the plan edits and launch?"                 | yes 15 of 15                                                          |
+| "Which groups to work on?" (37 times)               | never fewer than the recommended groups; every option 20 times        |
+
+- **Hand merges: four in five days of use** (12-03, 12-05, 12-06, 12-07). Each time a plan
+  commit had landed on the trunk while it was behind `auto/integration` (after a run ended, or
+  after wrap-up's fast-forward was refused over uncommitted queue edits), and the preflight,
+  which only fast-forwarded or ran a plain `git merge`, stopped with `trunk-diverged` or
+  `merge-failed`. One had no conflict at all. Replayed read-only on the real commits, the
+  item-by-item queue merge a pick uses resolves every queue conflict among them, twice to the
+  hand merge's exact text; the one other file (`decisions.md`) conflicted only because both
+  sides added lines at one place.
+- **Wrap-up could not move the trunk three times in a week** (12-01, 12-05, 12-06), each over
+  readiness fixes a planning session held uncommitted for the owner's answer.
+- **A run's notice is cut at about 8 KB**, and in 17 of 38 the outcomes, listed second, pushed
+  `merged`, `mergeSteps` and `trunkConflict` out of it.
+- **One park (S18, 11-24)** came from another item's readiness record added to a PROGRESS.md
+  that the parked item's `Plan` field named.
+
+**Decided (owner, 2026-12-08), each the recommended option unless said:**
+
+1. **Plans with nothing left to ask are approved without asking.** The multi-select's four
+   conditions stand; an item that meets them is set `ready` at once, single items too, and the
+   owner is told in a line or two an item, with "hold <id>" to pull one back. Not chosen: the
+   run's plan slot approving its own drafts, since the session's review rewrote one plan and
+   folded fixes into most drafts the slot's own check had passed.
+2. **The preflight merges a trunk and an `auto/integration` that have each moved**, for any
+   divergence git or the engine's own merge completes, code on the trunk included (the owner
+   chose this over plan-only; the unverified note is printed as before). The trunk is merged
+   into `auto/integration` in the integration worktree, as at a pick, so the trunk still only
+   fast-forwards. Catch-up does the same once a run has ended, but only where wrap-up would
+   have (plan-only commits, nothing unverified, not after `no-merge`). A conflict both sides
+   made still stops, and is then asked of the owner an entry at a time (run § 1).
+3. **Lines both sides added at one place in a plan file are both kept**, the run's first,
+   wherever the engine merges the trunk. A conflict holding a line of the base (an entry one
+   side amended) still stops, which is why `merge=union` was declined for `decisions.md`.
+   Narrowed in review, each case stopping for the owner as before: only prose (`.md`) that
+   verify does not read; not where the trunk's lines continue the entry above them; not where
+   both sides added a line that reads the same.
+4. **A typed launch commits uncommitted plan edits without asking**, unless they leave the
+   queue with a lint problem its committed copy lacks. The relaunch a session makes by itself
+   commits nothing, as before.
+5. **Plan starts on the approval, question and redraft groups without asking**, and asks only
+   which optional `needs-plan` items to add, while the first agents run.
+6. **Readiness fixes are committed when folded in**, not held for the owner's answer: the item
+   is not `ready`, and its question names each fix.
+7. **A run's result leads with what a session acts on**, the outcomes counted by result
+   (`outcomeCounts`) and listed last.
+8. **A PROGRESS.md is not one of an item's plan files** for the landing's plan check.
+
+**Not done, and why.** The save-patch, catch-up, re-apply steps of plan § 1b stay for edits a
+session does hold (an item being talked through). Whether the run should approve its own
+drafts waits on a second independent review inside the run. A no-merge run that ended under
+the engine before this change left nothing to say so, so the first catch-up after such a run
+would move the trunk.
+
+## A fast stop that loses nothing (owner, 2026-12-11)
+
+**Built** (2026-12-11, PROGRESS.md). `/silkie:stop` took hours to take effect: it only kept new
+items from starting, and each item in flight ran implement, review, up to two fix rounds and
+its landing to the end. The owner asked for a stop that ends as soon as it can without losing
+work, recording what the next run needs to go on where this one stopped.
+
+**What a kill loses today.** Code is never lost: it is in the slot's worktree and PROGRESS.md,
+and a resumed item continues there. What lives only in the runner is: the implementer's report
+(decisions, unmet criteria, follow-ups, questions, commit message) between implement and
+landing, the confirmed findings and the fix round, and a conflict a resolver settled before the
+next landing attempt. A workflow script can't cut an agent short (`agent()` takes no signal or
+timeout) nor read a file itself, so the earliest lossless stop is each item's next step boundary.
+
+**Decided (owner, 2026-12-11), each the recommended option:**
+
+1. **The fast stop is the default.** `/silkie:stop` writes `STOP` holding `now`;
+   `/silkie:stop drain` writes it empty, today's behaviour. Either rewrites the other.
+2. **Plan slots finish** what they are drafting: they write nothing until the end.
+3. **A landing verify that passes after the stop still lands.**
+4. **No hard kill** for now; add one only if a long implement round proves to be the wait.
+
+**How.** A small tool agent reads `STOP` at each boundary (`stop-check`): between implement
+rounds, before review, before each fix round and before each landing attempt; once a fast stop
+is seen, no more do. An item that stops there writes a checkpoint (`checkpoint`) to
+`<worktreeRoot>/checkpoints/<id>.json`, with the step, the record, the item's "in progress"
+commit and its entry's hash, and stays `in-progress` over its slot's work: no park, no wip
+branch, and its retry and fix rounds untouched. The next pick gives it back to that slot as a
+resumed item; the runner reads the checkpoint (`resume-point`, which retires it as
+`<id>.used.json`), checks the relayed record's sum against the tool's, and goes on from that
+step. A checkpoint whose entry changed since (an Answer, a rescope), whose item was started
+again, or that was written in another slot is not resumed from: the implementer continues from
+the worktree, given the earlier report to carry over. A checkpoint that can't be written ends
+nothing: the item goes on, and the tool writes one only while STOP asks for a fast stop, so a
+relay's slip stops nothing. A stop between implement rounds records that round's report, which
+the continuation is given. A drain written after a fast stop lets the items not yet stopped
+finish.
+
+5. **A release goes through over fast-stopped items** (decided after a review found `npm run
+release` refused after every fast stop): `scripts/release.mjs` now refuses while a run is
+   going or may be (its marker), or while an item is in progress with no fast stop's record
+   (`launch.mjs releaseBlockers`). Items a fast stop left resume under the new version, so the
+   checkpoint's format is one a release must keep reading. Not chosen: keeping the refusal with
+   a clearer message.

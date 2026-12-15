@@ -13,8 +13,9 @@ Created {{date}} by `/silkie:brainstorm`.
   - `needs-plan`: waiting for a plan. A run's plan slot drafts one as `planned`, or leaves a
     `Planning note` saying why it couldn't; a planning session settles the rest with
     {{owner}}.
-  - `planned`: drafted and checked, but nothing builds from it until {{owner}} reads it and
-    sets `ready`.
+  - `planned`: drafted and checked, but nothing builds from it until a planning session
+    approves it (`ready`): {{owner}} does, or the session without asking when its review left
+    nothing of theirs to decide.
   - `ready`: a run may take it.
   - `blocked: <what>`: waiting on {{owner}} or something outside the repo. Skipped.
   - `in-progress (<slot>)`: set by the runner; the next run resumes it first.

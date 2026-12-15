@@ -50,9 +50,10 @@ each run.
 - **14.** Plan § 1b moves the trunk mid-run only through `launch.mjs catch-up`, which
   fast-forwards where wrap-up would (the marker records the run's `merge`; nothing unverified;
   `trunkGuards`) and otherwise says why; plan then leaves the items the run has changed alone.
-  Still open from it: when a run ends with the trunk behind `auto/integration` (`no-merge`, a
-  refused wrap-up merge, a run that died), the questions it parked can't be answered until the
-  next launch's preflight brings the trunk up, and that launch starts a run before they are.
+  Its open part, mostly closed 2026-12-08: with no run going, catch-up now brings up a trunk
+  that wrap-up left behind (plan-only commits merged first), so the run's parked questions can
+  be answered. It still waits for the next launch after `no-merge`, over a run that died, or
+  with code committed on the trunk.
 
 ### Still open
 
@@ -86,8 +87,9 @@ first`), since only the start is anchored. Only one real `probe:relay` answer ex
 - **15. After compaction** the watch file holds ids, arguments and the switch, but not the run
   id, whether the run is this session's, or the Monitor and cron ids; and the scratchpad
   path is per session, so a fresh session cannot read it, whatever plan § 1b says.
-- **16. A batch's shared commit is by path**, so it carries readiness fixes folded into other
-  items the owner hasn't answered yet (plan § 5 forbids committing those).
+- ~~**16. A batch's shared commit is by path**, so it carries readiness fixes folded into other
+  items the owner hasn't answered yet (plan § 5 forbids committing those).~~ Gone 2026-12-08:
+  fixes are committed when folded in, and there is no batch.
 
 ### Debt
 

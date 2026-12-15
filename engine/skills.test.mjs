@@ -27,18 +27,215 @@ describe('the skills', () => {
     assert.doesNotMatch(run, /--trailer '/, 'no single-quoted trailers');
     assert.match(
       run,
-      /launch\.mjs" preflight --repo \. --stdin <<'SILKIE_INPUT'\nargs: <the arguments>\ntrailer: <an attribution line>\nSILKIE_INPUT/,
+      /launch\.mjs" preflight --repo \. --commit-plans --stdin <<'SILKIE_INPUT'\nargs: <the arguments>\ntrailer: <an attribution line>\nSILKIE_INPUT/,
     );
   });
 
-  it('/silkie:run repeats the same input when it runs the preflight again', () => {
+  // Asked 15 times whether to commit the plan edits and launch, the owner said yes 15 times.
+  it("/silkie:run commits plan edits at the owner's own command, and never at a notice", () => {
     const run = skill('run');
-    const plans = run.slice(run.indexOf('**`uncommitted-plans`**'));
-    assert.match(plans, /same preflight again, with the same heredoc \(the same `args:`/);
-    assert.match(plans, /--commit-plans/);
+    const flat = (text) => text.replace(/\s+/g, ' ');
+    const pre = flat(
+      run.slice(run.indexOf('## 1. Preflight'), run.indexOf('## 2. Launch')),
+    );
+    assert.match(
+      pre,
+      /`--commit-plans` is for a turn the owner's own `\/silk` or `\/silkie:run` began/,
+    );
+    assert.match(pre, /In a turn a notice began \(§ 0's second case\), leave it out/);
+    assert.match(pre, /commits uncommitted edits under the plan folder, by path/);
+    const plans = flat(run.slice(run.indexOf('**`uncommitted-plans`**')));
+    assert.match(plans, /only without `--commit-plans`, so in a turn a notice began/);
+    assert.match(plans, /don't run the preflight again with the flag/);
+    assert.doesNotMatch(run, /whether to commit `files` on the trunk now/);
+    const broken = flat(run.slice(run.indexOf('**`queue-problems`**')));
+    assert.match(broken, /nothing was committed and nothing moved/);
+    assert.match(broken, /do not launch/);
+    // /silk's own relaunch is the notice-begun turn: it says so where it runs the preflight.
+    const silk = flat(skill('silk'));
+    assert.match(
+      silk,
+      /preflight with the file's arguments and without `--commit-plans`/,
+    );
+    assert.match(
+      silk,
+      /\*\*`queue-problems`\*\*: as run says[^.]*launch nothing, and go on to § 2/,
+    );
+    assert.doesNotMatch(silk, /on yes run the preflight again/);
+  });
+
+  it('/silkie:run asks before overriding a live run, and repeats the same input', () => {
+    const run = skill('run');
     const live = run.slice(run.indexOf('**`run-in-progress`**'));
+    assert.match(live, /same preflight again, with the same heredoc, plus `--force`/);
     assert.match(live, /Only if the owner says it died[^]*--force/);
     assert.match(live, /Never pass\s+`--force` on your own judgment/);
+  });
+
+  // Four hand merges in five days were merges a pick makes by itself.
+  it('/silkie:run says what the preflight merges itself, and what stays with the owner', () => {
+    const run = skill('run');
+    const pre = run
+      .slice(run.indexOf('## 1. Preflight'), run.indexOf('## 2. Launch'))
+      .replace(/\s+/g, ' ');
+    assert.match(
+      pre,
+      /first merging the trunk into `auto\/integration`, in the integration worktree, when the trunk has commits of its own/,
+    );
+    assert.match(pre, /It never stashes or resets anything/);
+    assert.match(pre, /resolves only what every pick resolves \(the queue item by item/);
+    assert.match(
+      pre,
+      /in a plan file of prose that no test reads, lines both sides added at one place, both kept, the run's first\)/,
+    );
+    assert.match(
+      pre,
+      /A merge that didn't complete is the owner's to make; don't try it another way/,
+    );
+    assert.match(
+      pre,
+      /`trunk-diverged` now means[^.]*could not merge them itself; its `problem` says why/,
+    );
+    // The note that no verify ran on a merge it made reaches the owner through `notes`.
+    assert.match(
+      pre,
+      /`notes` hold what it skipped and why \([^)]*\) and what the trunk took that no verify has run on; pass them on in the closing lines/,
+    );
+  });
+
+  // A conflict both sides made is asked of the owner, an entry a question, and settled so
+  // the engine's own merge then passes: no hand merge for a queue entry or a plan file.
+  it('/silkie:run settles a conflict both sides made with the owner, entry by entry', () => {
+    const run = skill('run');
+    const from = run.indexOf('- **`merge-failed`** whose `conflict` names `files`');
+    assert.notEqual(from, -1);
+    const rule = run
+      .slice(from, run.indexOf('- **`queue-problems`**'))
+      .replace(/\s+/g, ' ');
+    assert.match(rule, /every preflight and catch-up stops on it until the two agree/);
+    assert.match(
+      rule,
+      /Neither branch has taken the other; the trunk holds at most the plan commit `moved` names/,
+    );
+    assert.match(
+      rule,
+      /a `problem` saying the engine could not complete the merge is no conflict either/,
+    );
+    assert.match(
+      rule,
+      /Show each entry of its `queue` \(`where`, then what `run` and `trunk` each say\) and its `files`, and ask the owner which stands \(AskUserQuestion, an entry a question\)/,
+    );
+    assert.match(
+      rule,
+      /1\. write the run's text over the trunk's at that place and commit it under the plan folder \(the same on both sides, it merges\); 2\. run the preflight again; 3\. once its `moved` names the merge or the fast-forward, whatever it then answers \(`nothing-ready` too\), write what the owner chose/,
+    );
+    assert.match(
+      rule,
+      /4\. if that preflight answered `ok: true`, launch it as § 2 says/,
+    );
+    assert.match(
+      rule,
+      /An entry with no `run` and `trunk` text \(two items sharing an id\), a conflict in any other file, or an owner who would rather merge by hand, ends it here/,
+    );
+    assert.match(
+      rule,
+      /For a file under the plan folder other than the queue, read the two sides first/,
+    );
+    assert.match(rule, /The bullet above is a `merge-failed` with no `conflict`/);
+    assert.match(
+      rule,
+      /With no `files`, git refused the merge for the reason `problem` gives/,
+    );
+    const silk = skill('silk').replace(/\s+/g, ' ');
+    assert.match(
+      silk,
+      /\*\*`merge-failed`\*\*: settle it with the owner as run says, then run the preflight again\. If the merge is theirs to make by hand, stop here/,
+    );
+    assert.doesNotMatch(
+      silk,
+      /\*\*Any other stop\*\* \(`not-on-trunk`, `trunk-diverged`, `merge-failed`/,
+    );
+    const plan = skill('plan').replace(/\s+/g, ' ');
+    assert.match(
+      plan,
+      /`merge-failed`: the trunk and the run each changed the same lines, and every catch-up and preflight stops on it until they agree\. Settle it with the owner as `\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/run\/SKILL\.md` § 1 says for that stop, with a catch-up where that says to run the preflight again \(a planning turn starts no run\): commit the run's text on the trunk, catch up, and only then write the owner's choice\. That one edit is the exception to the rule above/,
+    );
+  });
+
+  // What a typed launch did without asking is said, whatever the preflight came to.
+  it('/silk says what the preflight committed or merged, and no longer that it will ask', () => {
+    const silk = skill('silk').replace(/\s+/g, ' ');
+    assert.match(
+      silk,
+      /with what `moved` lists \(a plan commit, a merge\), and go on to § 2/,
+    );
+    assert.match(silk, /`moved` says what the preflight had done by then/);
+    assert.match(
+      silk,
+      /With plan edits still uncommitted, add that their `\/silk` commits them/,
+    );
+    assert.doesNotMatch(silk, /preflight will ask about committing/);
+    assert.doesNotMatch(silk, /the trunk is where it was/);
+  });
+
+  // A name a skill reads out of the engine's answer is one the engine gives, at the call
+  // that gives it: a word that only appears elsewhere in the file (the `no-merge` argument)
+  // would not show a renamed stop.
+  it('names stops and result fields as the engine spells them', () => {
+    const engine = (file) => readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
+    const launch = engine('launch.mjs');
+    const preflight = launch.slice(
+      launch.indexOf('export async function preflight('),
+      launch.indexOf('export async function stopRun('),
+    );
+    const catchUp = launch.slice(
+      launch.indexOf('export async function catchUp('),
+      launch.indexOf('export function parseStdinInput('),
+    );
+    assert.ok(preflight.length > 1000 && catchUp.length > 1000);
+    for (const stop of ['queue-problems', 'uncommitted-plans']) {
+      assert.match(preflight, new RegExp(`stop\\('${stop}'`), stop);
+      assert.match(
+        skill('run'),
+        new RegExp(`\\*\\*\`${stop}\`\\*\\*`),
+        `run names ${stop}`,
+      );
+    }
+    assert.match(
+      preflight,
+      /stop\(merged\.conflict \? 'merge-failed' : 'trunk-diverged'/,
+    );
+    for (const stop of ['no-merge', 'no-run', 'unverified', 'pre-merge-check']) {
+      assert.match(catchUp, new RegExp(`refuse\\(\\s*'${stop}'`), stop);
+      assert.match(
+        skill('plan'),
+        new RegExp(`\\(\`${stop}\`\\)`),
+        `plan § 1b names ${stop}`,
+      );
+    }
+    assert.match(catchUp, /merged\.conflict \? 'merge-failed' : 'trunk-diverged'/);
+    for (const stop of ['merge-failed', 'trunk-diverged']) {
+      assert.match(skill('plan'), new RegExp(`- \`${stop}\``), `plan § 1b names ${stop}`);
+      assert.match(skill('run'), new RegExp(`\`${stop}\``), `run names ${stop}`);
+    }
+    const runner = engine('queue-run.js');
+    const result = runner.slice(runner.lastIndexOf('\nreturn {'));
+    for (const field of [
+      'outcomeCounts',
+      'stopRequested',
+      'trunkConflict',
+      'stoppedBecause',
+      'markerLeft',
+    ]) {
+      assert.match(
+        result,
+        new RegExp(`^  (?:\\.\\.\\.\\(markerLeft \\? \\{ )?${field}\\b`, 'm'),
+        field,
+      );
+      assert.match(skill('silk'), new RegExp(`\`${field}\``), `silk names ${field}`);
+    }
+    assert.match(runner, /'no unblocked work left'/);
+    assert.match(skill('silk'), /`stoppedBecause` is `no unblocked work left`/);
   });
 
   it('/silkie:run launches only from a turn whose message is the run command, or a notice', () => {
@@ -207,63 +404,167 @@ describe('the skills', () => {
     has(skill('plan'), /`--seen` with nothing after it when there are none yet/);
   });
 
-  it('/silkie:plan approves plans with nothing left to ask in one multi-select', () => {
+  // The owner approved 40 of 40 such plans in a multi-select and 75 of 77 asked singly; the two
+  // held carried a cost and a behaviour choice, which the second condition keeps out.
+  it('/silkie:plan approves plans with nothing left to ask without asking, and says which', () => {
     const plan = skill('plan');
+    const flat = (text) => text.replace(/\s+/g, ' ');
     const ask = plan.slice(plan.indexOf('## 4. Ask'), plan.indexOf('## 4a.'));
-    const from = ask.indexOf('- **Plans with nothing left to ask, in one question.**');
+    const from = ask.indexOf(
+      '- **Plans with nothing left to ask are approved without asking.**',
+    );
     const to = ask.indexOf('- **An item to approve on its own**');
     assert.ok(from !== -1 && to > from);
-    const batch = ask.slice(from, to);
+    const rule = flat(ask.slice(from, to));
     const has = (text, re) => assert.match(text, re);
     // Who gets in: every condition, joined by "all of this holds".
-    has(batch, /A `planned` item goes in the batch\s+only when all of this holds:/);
+    has(rule, /is set `ready` at once, with no dialog, only when all of this holds:/);
     has(
-      batch,
+      rule,
       /§ 3a ended \*\*ready\*\* or \*\*ready with fixes\*\* for it, in a recorded review;/,
     );
     has(
-      batch,
-      /none of its "not yet theirs" choices \(§ 3\) touches what the config's `text\.ownerDecides`\s+names, read as the config words it and no wider/,
+      rule,
+      /none of its "not yet theirs" choices \(§ 3\) touches what the config's `text\.ownerDecides` names, read as the config words it and no wider/,
     );
-    has(batch, /its entry holds no `Question:`/);
+    has(rule, /A scope cut is product behaviour/);
+    has(rule, /its entry holds no `Question:`/);
     has(
-      batch,
-      /its `Timing` asks nothing of the owner, and it waits on no precondition of theirs/,
+      rule,
+      /its `Timing` asks nothing of the owner, and it waits on no precondition of theirs, nor on a decision a "Waiting on <owner>" line asks of them about it/,
     );
-    // The dialog stands alone.
-    has(batch, /`multiSelect: true`/);
-    has(batch, /it carries everything, and no brief is printed\s+first/);
-    has(batch, /recommended: all/);
-    has(batch, /One left unticked stays planned/);
-    has(batch, /the planner's choices in a\s+clause/);
-    has(batch, /each fix the review folded in/);
-    has(batch, /\*\*Two to four options a question, never one\*\*/);
-    has(batch, /has its own `header`, so no two questions read alike/);
-    // What an answer means.
-    has(batch, /a tick approves that item \(§ 5\) and no other/);
-    has(batch, /No tick is a Hold: it stays\s+`planned`, with no second question/);
+    has(rule, /The line a draft comes with[^.]*is not one/);
     has(
-      batch,
-      /followed as written when they name items, and reach no\s+further than the question they were typed under/,
+      rule,
+      /When unsure whether a condition holds, it doesn't: ask that item on its own/,
+    );
+    // The owner is told what a dialog would have told them, where they will see it.
+    has(
+      rule,
+      /tell the owner in one block, two lines an item, which carry what a dialog would have: what it builds, its Done when, what it depends on, the planner's choices in a clause, each fix the review folded in, by name, and the `Readiness` round/,
+    );
+    has(rule, /Approved without asking \(say "hold W32" to pull one back\):/);
+    has(rule, /W32 · builds the links table.*fixed: the id helper's path/);
+    has(
+      rule,
+      /when a question follows in the same turn, its first question opens with the ids too/,
+    );
+    has(rule, /in a commit whose subject says `approved without asking`/);
+    // And can take one back, whatever has become of it.
+    has(
+      rule,
+      /\*\*A hold\*\* the owner asks for afterwards sets the item back to `planned` with a `Question:` recording it \(§ 5 Hold\), committed at once, so a run that is going doesn't pick it/,
+    );
+    has(rule, /picked it already \(`in-progress`\), say so before touching it/);
+    has(
+      rule,
+      /To park it: once a catch-up has passed \(§ 1b\), add the hold's `Question:` to its entry and leave its `Status` as the run wrote it/,
     );
     has(
-      batch,
-      /A change they ask of an item, or a doubt they voice about it, takes it out\s+of the batch, tick or not/,
+      rule,
+      /Where catch-up refuses \(a `no-merge` run\), it can't be parked from here: say so/,
     );
-    has(batch, /A single batchable item is asked on its own/);
+    has(rule, /An item already `done` is built: say so/);
+    has(rule, /or a doubt they voice about it, is a hold first/);
+    // No dialog is left that approves several items.
+    assert.doesNotMatch(ask, /multiSelect/);
+    assert.doesNotMatch(ask, /[Tt]ick/);
+    assert.doesNotMatch(plan, /the batch (?:below|above)/);
+    has(flat(ask), /No question holds more than one item's approval/);
     has(
-      ask,
-      /Whatever has a real question \(a choice that is the owner's to\s+make, a `Question:` on the entry/,
+      flat(ask),
+      /Whatever has a real question \(a choice that is the owner's to make, a `Question:` on the entry, a question item, a review that ended not ready or was skipped, a `Timing` or a precondition for the owner\) is always asked, and an approval for one item doesn't extend to the next/,
     );
-    has(ask, /\(the batch below is the one exception\)/);
-    assert.doesNotMatch(
-      ask,
-      /Never put more than one item's approval in a single question/,
+    // The single item's brief shows the fixes, which are committed before the owner answers.
+    has(flat(ask), /`Fixed in review` names each finding folded in/);
+    const apply = flat(
+      plan.slice(plan.indexOf('## 5. Apply'), plan.indexOf('## 6. Close')),
     );
-    assert.doesNotMatch(ask, /left unticked in it/);
-    const apply = plan.slice(plan.indexOf('## 5. Apply'), plan.indexOf('## 6. Close'));
-    has(apply, /ticked in one § 4 batch may share a commit/);
+    has(apply, /or it is approved without asking \(§ 4\)/);
+    has(apply, /approved without asking together \(§ 4\) may share a commit/);
     has(apply, /Never commit an item still being talked through/);
+    // A hold always leaves the line that the third condition reads, reason or none.
+    has(
+      apply,
+      /\*\*Hold:\*\* leave it `planned`, and add a `Question:` to the entry, `held by <owner> \(<today>\)`, with their reason in their words if they gave one\. A hold always leaves that line/,
+    );
+    has(apply, /set `Status: ready`, and delete a `Question:` that only records a hold/);
+    const close = flat(plan.slice(plan.indexOf('## 6. Close'), plan.indexOf('## 7.')));
+    has(close, /ready, approved without asking;/);
+    has(
+      close,
+      /Name each item approved without asking once more, with what it builds, from this session's commits whose subject says so/,
+    );
+    has(
+      flat(plan),
+      /or without asking when its review left nothing of theirs to decide \(§ 4\)/,
+    );
+    // Only a review this skill ran and recorded opens the way: never the plan slot's own check.
+    const review = flat(plan.slice(plan.indexOf('## 3a.'), plan.indexOf('## 4. Ask')));
+    has(
+      review,
+      /An item needs one when its feature's PROGRESS\.md records no readiness review naming it, or when its queue entry or plan section changed after the last one recorded/,
+    );
+    has(review, /The plan slot's own check never counts/);
+    has(
+      flat(plan),
+      /handed off and approved without asking in `<scratchpad>\/silkie-watch\.md`/,
+    );
+  });
+
+  it('/silkie:plan starts on what review unblocks without asking, and asks only what to add', () => {
+    const plan = skill('plan');
+    const first = plan.slice(plan.indexOf('## 1. One picture'), plan.indexOf('## 1b.'));
+    assert.match(
+      first,
+      /\*\*Taken without asking:\*\* the approval group, the question group and the group-2 redrafts/,
+    );
+    assert.match(first, /\*\*Ask only which others to add\*\*/);
+    assert.match(first, /the `needs-plan` items of groups 1, 3 and 4 one option each/);
+    assert.match(
+      first,
+      /Ask it once the first reviews and\s+planners are running, never before them/,
+    );
+    assert.match(first, /No such item, no\s+question/);
+    assert.match(first, /with nothing taken, right after the table/);
+    assert.match(
+      first,
+      /One\s+such item alone is asked beside a second option, \*\*None for now\*\*/,
+    );
+    assert.doesNotMatch(first, /\*\*Ask which to work on\*\*/);
+    const order = plan.slice(
+      plan.indexOf('**Order.**'),
+      plan.indexOf('**The planner.**'),
+    );
+    assert.match(
+      order,
+      /§ 1's question about which other items to add goes in this\s+round too/,
+    );
+  });
+
+  // Held QUEUE.md edits made a run's wrap-up fail to move the trunk three times in a week.
+  it('/silkie:plan commits readiness fixes when they are folded in, not at the answer', () => {
+    const plan = skill('plan');
+    const review = plan.slice(plan.indexOf('## 3a.'), plan.indexOf('## 4. Ask'));
+    assert.match(review, /\*\*Commit it\*\* once folded in and recorded/);
+    assert.match(
+      review,
+      /The item stays\s+`planned` or blocked, so nothing builds from it/,
+    );
+    assert.match(review, /Nothing is held uncommitted for an answer/);
+    const apply = plan.slice(plan.indexOf('## 5. Apply'), plan.indexOf('## 6. Close'));
+    assert.match(
+      apply.replace(/\s+/g, ' '),
+      /Readiness fixes are committed when they are folded in \(§ 3a\), before the owner answers/,
+    );
+    assert.doesNotMatch(plan, /those are\s+theirs to see first/);
+    assert.match(review.replace(/\s+/g, ' '), /where § 5 commits at all/);
+    // One file holds every item: a commit of it must not carry an item still being discussed.
+    assert.match(
+      apply.replace(/\s+/g, ' '),
+      /A commit of the queue takes the whole file, whatever path it is staged by: so such an item's edits are written when it settles, not before, and any already in the tree when another commit is due are set aside first as § 1b does/,
+    );
+    assert.doesNotMatch(plan, /roughly what the owner hasn't seen/);
   });
 
   it('/silkie:run passes the Workflow call a script path and no args, once', () => {
@@ -332,6 +633,41 @@ describe('the skills', () => {
     assert.match(mid, /launch\.mjs" catch-up --repo \./);
     assert.doesNotMatch(plan, /git merge --ff-only/);
     assert.match(mid, /until a catch-up passes, leave alone every item/);
+    // After the run has ended it brings the trunk up, where wrap-up would have.
+    const after = mid.replace(/\s+/g, ' ');
+    assert.match(
+      after,
+      /With no run going, catch-up brings up a trunk that wrap-up left behind: it merges this session's plan commits into `auto\/integration` as a pick does/,
+    );
+    assert.match(
+      after,
+      /the rule above holds until the next launch's preflight brings the trunk up/,
+    );
+    assert.doesNotMatch(plan, /it answers\s+`no-run`, and the same rule holds/);
+    // A session's own commit is not the run's change: only the run's side keeps an item shut.
+    assert.match(
+      after,
+      /leave alone every item whose block the run has changed since the two last met \(`git diff <trunk>\.\.\.auto\/integration -- <queue>`, three dots/,
+    );
+    assert.match(after, /with a run going, `trunk-diverged` is expected/);
+    assert.match(
+      after,
+      /`trunk-diverged` with no run going: no pick is coming to merge anything/,
+    );
+    // The merge it may make is a commit, so it takes the session's attribution, as the
+    // preflight does.
+    assert.match(
+      plan,
+      /launch\.mjs" catch-up --repo \. --stdin <<'SILKIE_INPUT'\ntrailer: <an attribution line>\nSILKIE_INPUT/,
+    );
+    // A session that starts with no run going catches up too.
+    const first = plan
+      .slice(plan.indexOf('## 1. One picture'), plan.indexOf('## 1b.'))
+      .replace(/\s+/g, ' ');
+    assert.match(
+      first,
+      /When it is false, run § 1b's catch-up once before the first edit all the same/,
+    );
   });
 
   it('/silkie:stop says nothing was written when no run is live', () => {
@@ -432,7 +768,7 @@ describe('the skills', () => {
   it("plan drafts an attended queue's needs-plan items itself, and brainstorm asks only what a ticket leaves open", () => {
     const plan = skill('plan').replace(/\s+/g, ' ');
     assert.match(plan, /With `run: 'attended'` there is no run to draft it: it is § 2's/);
-    assert.match(plan, /Group 2, when picked, and group 5 in an attended project/);
+    assert.match(plan, /Group 2, and group 5 in an attended project/);
     assert.match(
       plan,
       /the ticket is `<planDir>ticket\.md`: what it decides is the owner's decision/,

@@ -678,3 +678,176 @@ PLAN.md § Work mode, "`/silk` starts from where the ticket stands".
   - `ticket-read.py` adds the ticket's links and comments, each rendered from ADF.
 - **Tests.** Each new guard, broken in turn, failed its test (12 of 12).
 - `npm run verify` on Windows: 683 tests, 681 pass, 2 skipped.
+
+## 2026-12-08: less asking, and merges the engine makes itself
+
+PLAN.md's section of this date has the measurements and the owner's eight decisions.
+
+- **`queue-tool.mjs`.** `mergeTrunk` (exported) resolves every conflicted file it can and
+  commits once: the queue item by item as before, and prose under the plan folder that verify
+  does not read through `keepBothAdded` (`mergeBothAdded` for three texts). That keeps both
+  sides' lines, whole, when every conflict in the file has an empty base (read from
+  `git merge-file --diff3` with the histogram diff `git merge` uses, and markers longer than
+  any marker-like line of the file), and declines otherwise. Not through `--union`, which
+  drops a blank line both began with and leaves a heading against the text before it.
+  `parsePlanFiles` leaves out `PROGRESS.md`. `run-start` leaves `NO-MERGE` beside the marker of
+  a run told not to merge, and writes the marker before it takes the launch token.
+- **`launch.mjs`.** `mergeIntoIntegration` merges the trunk into `auto/integration` in the
+  integration worktree (made again if it is gone; refused if dirty or on another branch; one
+  session at a time, by a `MERGING` lock) and the preflight fast-forwards after it; its old
+  merge of `auto/integration` into the trunk is gone. A conflict the engine can't resolve is
+  `merge-failed` with `conflict` (the files, and each queue entry's two versions), neither
+  branch having taken the other. `--commit-plans` lints the uncommitted queue against its
+  committed copy first and stops with `queue-problems` on a problem that is new. `catch-up`
+  with no run going moves a trunk that is behind where wrap-up would have: plan-only commits
+  merged first, nothing unverified, the guards, and not after `no-merge`, over a dead run or
+  while a launch is prepared. `NO-MERGE` goes once a preflight has moved the trunk.
+- **`queue-run.js`.** The result's order, and `outcomeCounts`; the merge steps say the next
+  launch does them unasked.
+- **Skills.** plan: the intro, § 1 (what is taken without asking; a catch-up with no run
+  going), § 1b (catch-up's command and its refusals, the leave-alone rule by the run's side
+  only), § 2's order, § 3a (commit when folded; the slot's own check never counts), § 4
+  (approved without asking, in place of the multi-select; what the owner is told and where;
+  a hold), § 5 (a hold always leaves a `Question:`; a commit of the queue takes the whole
+  file), § 6. run: § 1 (`--commit-plans` at the owner's own command, what the preflight
+  merges, `queue-problems`, `uncommitted-plans` only at a notice, settling a `merge-failed`
+  with the owner) and § 3. silk: § 1 (`queue-problems`, `merge-failed`, what `moved` says),
+  § 3 (`outcomeCounts`, no `--commit-plans` at the relaunch).
+- **Checked against the real commits**, read-only: `mergeQueueText` on the four hand merges'
+  parents (two identical to the hand merge, one differing only in the order of appended lines,
+  one keeping a line the hand merge dropped), and `mergeBothAdded` on the 12-07 `decisions.md`
+  (identical to the hand merge).
+- **Closes** item 14's open part in `docs/handoff-evaluation-followups.md` (a run's parked
+  questions after it ended with the trunk behind) except after `no-merge`, a dead run, or code
+  on the trunk; and item 16 (a shared commit carrying held fixes), since fixes are no longer
+  held.
+
+**What the two reviews found** (fresh agents, given the diff and the requirements), all fixed:
+
+- _A hold that did not hold._ "hold W32" with no reason left nothing on the entry, so the next
+  session would have approved it again without asking. A hold now always writes a `Question:`.
+- _`NO-MERGE` could be got round._ Written only by `finish` and removed at the start of the
+  preflight's trunk step, it was missing after a run-end with no wrap-up and after a preflight
+  that then stopped. It is written at `run-start` and removed after the fast-forward.
+- _Keep-both was too wide._ It took any file under the plan folder (a `.json` verify reads),
+  moved a trunk line that continued an entry to under the run's next entry, doubled a line
+  both sides added, rewrote a byte that was not UTF-8, and judged a re-merge by another diff
+  than the one git had conflicted on. Each now declines or is exact.
+- _The lint guard was skipped_ when git listed the plan folder rather than the queue.
+- _Stops that said the wrong thing_: a hook refusing a merge read as "both sides changed the
+  same lines"; a conflict had no next step in any skill, and plan § 1b said the next preflight
+  would clear it. Each failure now says its own, and run § 1 settles a conflict with the owner.
+- _Text left behind_: `/silk` still said the preflight would ask; plan § 1b's leave-alone rule
+  counted the session's own commits; a session starting with no run going never caught up; the
+  owner could miss the "approved without asking" block behind a dialog.
+- _Tests that could not fail for their own reason_: about thirty mutations survived (marker
+  length, CRLF, attribution on the merge commit, the worktree's branch, the result's order with
+  a marker left). Each has a test now, checked by mutation in a copy of the tree.
+- _A regression avoided_: with the integration worktree gone, the preflight would have stopped
+  where it used to merge. It makes the worktree again, as a run's Setup does.
+
+**A second look at those fixes** (one fresh agent, given the first round's findings and the fix
+diff) closed most and found these, fixed too:
+
+- _Keep-both could still put the run's lines on the wrong side of a line of the base_, when
+  git's diff takes that line away in a hunk of its own and gives it back inside the conflict.
+  It declines when a conflict's lines hold a line the base holds; and a blank line no longer
+  makes an indented line after it a block of its own. The real 12-07 case passes every rule.
+- _The settle steps could lose the owner's choice or loop_: "when it has passed" is not what a
+  second preflight that stops `nothing-ready` does, and a planning turn may not run a
+  preflight at all. Run § 1 numbers the steps by what `moved` says; plan § 1b gives the order
+  with a catch-up, as the one exception to its leave-alone rule; an entry with no two versions
+  (two items sharing an id) is the owner's merge.
+- _`run-start`'s new order_ let a second start at the same moment overwrite the marker. The
+  token is now taken by a rename and kept as `LAUNCH.taken` until the marker stands; catch-up
+  reads it as a launch prepared, and a preflight clears one left behind.
+- _`NO-MERGE` after a run that only read as dead_: a marker that says `merge: false` writes it
+  again as it goes.
+- Wrap-up words a merge that failed for another reason as that, and the run's "or leave it"
+  step is left out where the next preflight would stop too (a conflict, a guard).
+- Not tested, and why: the guard in `mergeTrunk` for a file git conflicted on and the re-merge
+  did not (no input found that reaches it now that both diff by histogram); a git older than
+  2.44, whose `merge-file` takes no `--diff-algorithm`, fails every both-added merge safely,
+  as "the engine could not complete the merge".
+
+## 2026-12-11: a fast stop that loses nothing
+
+PLAN.md § "A fast stop that loses nothing" has the decisions.
+
+- launch: `stop` writes `now` into `STOP`, or nothing with `--drain`, and says which as `mode`.
+  The preflight's `resumed-dead-run` note names the step a fast stop left an item at
+  (`stoppedAt`), read from its checkpoint.
+- queue-tool: `stop-check`, `checkpoint`, `resume-point`; a pick that meets a stop says whether
+  it is a fast one (`stopNow`).
+- run: the boundaries, the resume at review, at a fix round or at landing (a resolved conflict
+  carried over), the earlier report for a continuation, and `stopped` outcomes. A retry only
+  resumes from a landing checkpoint.
+- Every new test was checked by mutation: 22 mutations of the new code, each caught.
+- Cost: about three to five small tool agents more per item, stopped or not.
+
+**Two reviews** (fresh agents, given the commit and the requirements) found no data loss in the
+normal path but these, all fixed:
+
+- _A checkpoint whose implementer left out `followUps`_ (not required by its schema, so most
+  items) read as incomplete, and the next run threw the stop's work away. Lists left out are
+  none, on writing and on reading.
+- _A stop-check relay that wrongly said `now`_ would have stopped every item and the run, in
+  runs nobody stopped. The checkpoint tool now reads STOP itself and refuses unless it asks for
+  a fast stop; an item stops only once its checkpoint is written.
+- _The report could still be lost_: a record never relayed intact (the implementer is now told
+  the retired file's path to read), a resumed run that died before its next checkpoint (a
+  retired record still comes back as the earlier report of the same start), and rounds after
+  the first (every round now gets it). A stop between implement rounds records that round's
+  report too.
+- _A drain after a fast stop_ did nothing once the runner had seen the fast one; it now lets the
+  items not yet stopped finish, as the skill says.
+- `checkpoint` and `resume-point` run under the lock, since both hash the item's entry.
+- `usableRecord` and `unverified` had no test that could fail; most guards got one then (a
+  fourth review found four more without, since covered).
+- Not changed: the three to five small agents per item (the owner chose this cost with the
+  plan); no check before an item's first implement round (a pick never starts one after a stop
+  it has seen); retired checkpoints stay under `checkpoints/` (small, and they serve the case
+  above); the preflight names a checkpoint's step even when it has gone out of date.
+
+**A third review, of those fixes** (one fresh agent, given the first findings and the fix diff),
+found these, fixed too:
+
+- _A second read of a retired checkpoint_ (`--again`, sent when a relay garbles the first) took
+  it for one just retired, so a run that met a resume begun and ended by another could resume
+  at its step twice. A checkpoint now records the run that retired it (`retiredBy`, the run's
+  nonce), and only that run reads it as current.
+- _A pick's relay slip, or a STOP removed after the run saw it_, still ended the run as "stop
+  requested" with items carrying on. A refused checkpoint with no STOP now clears the stop, and
+  picks start items again.
+- An out-of-date implement-round report now tells the continuation why, and to check the work
+  against the entry. When neither read reached the tool, no checkpoint file is named to read.
+- Not tested: the lock around `checkpoint` and `resume-point` (the harness runs no agent between
+  a pick's queue write and its commit); neither is ever called with the lock held.
+
+**A fourth review, of the whole change** (one fresh agent, given the requirements), found:
+
+- _Four `usableRecord` guards had no test_ (a fix round past the last would have landed an item
+  with a confirmed must-fix unfixed). Each has one now.
+- _The checkpoint's relayed `ok` was trusted_: a relay that said ok for a refused write would
+  have stopped an item with nothing on disk. The tool returns the record's sum, and the item
+  stops only when it matches the record sent.
+- _A cleanly stopped run read as one that "ended without finishing"_ at the next launch; the
+  note now says the items were stopped by `/silkie:stop`.
+- _`npm run release` refused after every fast stop_, until another run had finished the stopped
+  items. The owner chose to let it through (PLAN.md decision 5): it refuses while a run is going
+  or may be, or an item is in progress with no fast stop's record, and names the stopped items
+  that resume under the new version.
+
+**A review of those two commits** (one fresh agent) found:
+
+- _The sum check failed every fast stop in a project with `redactPaths`_ (fan-platform,
+  financial-assistant) whenever a record named a local path: the tool hashed the record it had
+  redacted, the runner the one it sent, so the stop became a drain. A checkpoint is no longer
+  redacted (it is a local file; what reaches the queue from it is redacted at its land or park).
+- _A checkpoint the runner could not confirm stayed on disk_ for an item that went on, so a
+  later run could resume at a step it had passed, and a release or preflight could take a dead
+  run's item for a stopped one. The runner retires it (`retire-checkpoint`); a pick that starts
+  an item afresh retires its old one; the preflight and release read a checkpoint only for the
+  slot the item is in progress in.
+- The note's wording for a run some of whose items no fast stop left is tested, and the release
+  refusal has its header back.

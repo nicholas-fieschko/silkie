@@ -26,11 +26,16 @@ import {
   nextId,
   assignSlots,
   blockHash,
+  canonicalJson,
+  checkpointFile,
   configure,
   itemBlock,
   lintQueue,
   loadHooks,
+  mergeBothAdded,
   mergeQueueText,
+  LAUNCH_TAKEN,
+  NO_MERGE_FILE,
   parseQueue,
   QUEUE_REL,
   removeField,
@@ -198,6 +203,22 @@ describe('parseQueue', () => {
   it('resolves plan files against the plan directory', () => {
     assert.deepEqual(items.A02.planFiles, [
       'plan/expense-tracker-epic/features/16-dependency-upgrades/PLAN.md',
+    ]);
+  });
+
+  it("leaves a PROGRESS.md the Plan field names out of the item's plan files", () => {
+    const text = FIXTURE.replace(
+      '- Plan: `features/16-dependency-upgrades/PLAN.md` §4',
+      '- Plan: `features/16-dependency-upgrades/PLAN.md` §4, reviewed in `features/16-dependency-upgrades/PROGRESS.md`; see `references/PROGRESS-notes.md`, `features/16-dependency-upgrades/APP-PROGRESS.md` and `references/progress.md`',
+    );
+    assert.notEqual(text, FIXTURE);
+    // Only a file of that exact name: one that ends in it, or spells it in lower case, is a
+    // plan file like any other.
+    assert.deepEqual(byId(parseQueue(text)).A02.planFiles, [
+      'plan/expense-tracker-epic/features/16-dependency-upgrades/PLAN.md',
+      'plan/expense-tracker-epic/references/PROGRESS-notes.md',
+      'plan/expense-tracker-epic/features/16-dependency-upgrades/APP-PROGRESS.md',
+      'plan/expense-tracker-epic/references/progress.md',
     ]);
   });
 });
@@ -788,6 +809,105 @@ describe("the run's marker", () => {
     assert.equal(read(not), false);
   });
 
+  // However a no-merge run ends (wrap-up, a run-end with no wrap-up, a marker deleted by
+  // hand), catch-up must still find it said once the marker is gone.
+  it('run-start leaves NO-MERGE beside the marker of a run told not to merge, until one that may', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    const held = join(r.auto, NO_MERGE_FILE);
+    const started = tool(r, 'run-start', { 'run-file': marker, ...prepared(r) });
+    assert.ok(existsSync(held), 'said at the start');
+    assert.equal(existsSync(join(r.auto, 'LAUNCH')), false);
+    // Ended with no wrap-up: the marker goes, what it said stays.
+    const ended = tool(r, 'run-end', { 'run-file': marker, 'run-nonce': started.run });
+    assert.equal(ended.removed, true);
+    assert.ok(existsSync(held), 'and after a run-end');
+
+    // Through its wrap-up too.
+    const again = tool(r, 'run-start', { 'run-file': marker, ...prepared(r, 'tok-2') });
+    tool(r, 'finish', {
+      'project-checkout': r.project,
+      'run-file': marker,
+      'run-nonce': again.run,
+    });
+    assert.equal(existsSync(marker), false);
+    assert.ok(existsSync(held), 'and after a finish');
+
+    // A run that may merge takes the trunk with it: nothing is held any more.
+    tool(r, 'run-start', { 'run-file': marker, ...prepared(r, 'tok-3'), merge: true });
+    assert.equal(existsSync(held), false);
+  });
+
+  // Between the token going and the marker standing, a catch-up must still find one of them.
+  it('run-start keeps the token it took, under another name, until its marker is written', () => {
+    const r = makeRepo();
+    // A marker that can't be written: a file where its folder should be.
+    writeFileSync(join(r.auto, 'blocked'), '');
+    const out = tool(r, 'run-start', {
+      'run-file': join(r.auto, 'blocked', 'RUN'),
+      ...prepared(r),
+    });
+    assert.equal(out.ok, false);
+    assert.equal(existsSync(join(r.auto, 'LAUNCH')), false, 'taken');
+    assert.ok(existsSync(join(r.auto, `LAUNCH${LAUNCH_TAKEN}`)), 'and still said');
+    // The token is taken once: a second start with it is stale, and touches nothing.
+    const again = tool(r, 'run-start', {
+      'run-file': join(r.auto, 'RUN'),
+      'launch-file': join(r.auto, 'LAUNCH'),
+      'launch-token': 'tok-1',
+    });
+    assert.equal(again.staleLaunch, true);
+    assert.equal(existsSync(join(r.auto, 'RUN')), false);
+
+    // A start that goes through leaves neither name behind.
+    const ok = tool(r, 'run-start', { 'run-file': join(r.auto, 'RUN'), ...prepared(r) });
+    assert.equal(ok.ok, true, ok.problem);
+    assert.equal(existsSync(join(r.auto, 'LAUNCH')), false);
+    assert.equal(existsSync(join(r.auto, `LAUNCH${LAUNCH_TAKEN}`)), false);
+  });
+
+  // A preflight over a no-merge run that only read as dead takes the trunk and removes the
+  // file; the run, still going, must say it again when it ends.
+  it('a no-merge run says so again as its marker goes, and a merging run does not', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    const held = join(r.auto, NO_MERGE_FILE);
+    for (const end of ['run-end', 'finish']) {
+      const started = tool(r, 'run-start', { 'run-file': marker, ...prepared(r) });
+      rmSync(held);
+      const ended = tool(r, end, {
+        'project-checkout': r.project,
+        'run-file': marker,
+        'run-nonce': started.run,
+      });
+      assert.equal(ended.ok, true, ended.problem);
+      assert.equal(existsSync(marker), false, end);
+      assert.ok(existsSync(held), `said again at ${end}`);
+    }
+    const merging = tool(r, 'run-start', {
+      'run-file': marker,
+      ...prepared(r),
+      merge: true,
+    });
+    tool(r, 'run-end', { 'run-file': marker, 'run-nonce': merging.run });
+    assert.equal(existsSync(held), false);
+  });
+
+  it('run-start refuses a stale launch before it writes anything', () => {
+    const r = makeRepo();
+    const marker = join(r.auto, 'RUN');
+    writeFileSync(join(r.auto, 'LAUNCH'), 'another-token\n');
+    const out = tool(r, 'run-start', {
+      'run-file': marker,
+      'launch-file': join(r.auto, 'LAUNCH'),
+      'launch-token': 'tok-1',
+    });
+    assert.equal(out.staleLaunch, true);
+    assert.equal(existsSync(marker), false);
+    assert.equal(existsSync(join(r.auto, NO_MERGE_FILE)), false);
+    assert.ok(existsSync(join(r.auto, 'LAUNCH')), "the other launch's token stays");
+  });
+
   it('names every run afresh, also for the same token', () => {
     const r = makeRepo();
     const marker = join(r.auto, 'RUN');
@@ -985,6 +1105,240 @@ describe("the run's marker", () => {
       assert.match(out.problem, /--run-file is required/);
     });
   }
+});
+
+describe('fast stop', () => {
+  const stopFile = (r) => join(r.auto, 'STOP');
+  const record = {
+    impl: {
+      summary: 'did A02',
+      questions: [],
+      decisionsMade: ['kept the old route'],
+      forOwner: [],
+      unmetCriteria: [],
+      followUps: [{ title: 'later', why: 'out of scope' }],
+      commitMessage: 'Do A02',
+    },
+  };
+  // A02 in progress in app, as a pick leaves it.
+  // A02 in progress in app, as a pick leaves it, and then a fast stop.
+  const started = () => {
+    const r = makeRepo();
+    const out = pick(r);
+    assert.equal(out.ok, true, out.problem);
+    assert.equal(r.queueAt(r.integration).A02.statusText, 'in-progress (app)');
+    writeFileSync(stopFile(r), 'now\n');
+    return r;
+  };
+  const checkpoint = (r, spec, slot = 'app') =>
+    tool(r, 'checkpoint', { auto: r.auto, slot, 'stop-file': stopFile(r) }, spec);
+  const resumePoint = (r, flags = {}) =>
+    tool(r, 'resume-point', {
+      auto: r.auto,
+      slot: 'app',
+      id: 'A02',
+      'run-nonce': 'run-1',
+      ...flags,
+    });
+
+  it('stop-check tells a fast stop from a drain, and no stop from either', () => {
+    const r = makeRepo();
+    const check = () => tool(r, 'stop-check', { 'stop-file': stopFile(r) });
+    assert.deepEqual(check(), { ok: true, stop: false, now: false });
+    writeFileSync(stopFile(r), '');
+    assert.deepEqual(check(), { ok: true, stop: true, now: false });
+    writeFileSync(stopFile(r), 'now\n');
+    assert.deepEqual(check(), { ok: true, stop: true, now: true });
+  });
+
+  it('a pick says which stop it met, and starts nothing under either', () => {
+    const r = makeRepo();
+    writeFileSync(stopFile(r), 'now\n');
+    const fast = pick(r);
+    assert.equal(fast.stop, true);
+    assert.equal(fast.stopNow, true);
+    assert.deepEqual(fast.assignments, []);
+    writeFileSync(stopFile(r), '');
+    const drain = pick(r);
+    assert.equal(drain.stop, true);
+    assert.equal(drain.stopNow, false);
+    assert.deepEqual(drain.assignments, []);
+  });
+
+  it('records an item in progress in its slot, and resumes it there once', () => {
+    const r = started();
+    const written = checkpoint(r, { id: 'A02', at: 'review', record });
+    assert.equal(written.ok, true, written.problem);
+    assert.equal(written.file, checkpointFile(r.auto, 'A02'));
+    assert.equal(written.recordHash, specHash(canonicalJson(record)));
+    const point = resumePoint(r);
+    assert.equal(point.found, true);
+    assert.equal(point.at, 'review');
+    assert.equal(point.current, true, point.why);
+    assert.deepEqual(point.record, record);
+    assert.equal(point.recordHash, specHash(canonicalJson(record)));
+    assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false, 'read once, retired');
+    // The run that retired it reads it again as it was, as when a relay garbled the first answer.
+    const again = resumePoint(r);
+    assert.equal(again.current, true, again.why);
+    assert.deepEqual(again.record, record);
+    // The next run (the resume ended before its next checkpoint): its report still comes back,
+    // never its step.
+    const later = resumePoint(r, { 'run-nonce': 'run-2' });
+    assert.equal(later.found, true);
+    assert.equal(later.current, false);
+    assert.match(later.why, /resumed from it already/);
+    assert.deepEqual(later.record, record);
+  });
+
+  it('forgets a retired report once the item was started again', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    resumePoint(r);
+    const text = readFileSync(join(r.integration, QUEUE_REL), 'utf8');
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      text.replace('in-progress (app)', 'ready'),
+      'reset',
+    );
+    r.commit(r.integration, QUEUE_REL, text, 'queue: A02 in progress (app)');
+    assert.deepEqual(resumePoint(r, { 'run-nonce': 'run-2' }), {
+      ok: true,
+      found: false,
+    });
+  });
+
+  it('writes no checkpoint unless STOP asks for a fast stop, whatever the runner was told', () => {
+    const r = started();
+    writeFileSync(stopFile(r), '');
+    const drain = checkpoint(r, { id: 'A02', at: 'review', record });
+    assert.equal(drain.ok, false);
+    assert.equal(drain.noFastStop, true);
+    assert.equal(drain.drain, true);
+    rmSync(stopFile(r));
+    const none = checkpoint(r, { id: 'A02', at: 'review', record });
+    assert.equal(none.noFastStop, true);
+    assert.equal(none.drain, false);
+    assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false);
+  });
+
+  it("reads another item's checkpoint, or one that does not parse, as none to resume", () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    const file = checkpointFile(r.auto, 'A02');
+    const body = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...body, id: 'A04' }));
+    const other = resumePoint(r);
+    assert.equal(other.current, false);
+    assert.match(other.why, /it is A04's/);
+    writeFileSync(file, '{ torn');
+    const torn = resumePoint(r);
+    assert.equal(torn.found, false);
+    assert.match(torn.problem, /does not parse/);
+    assert.equal(existsSync(file), false, 'kept aside, not read again as a live one');
+  });
+
+  it('writes nothing for an item that is not in progress in that slot', () => {
+    const r = started();
+    for (const [spec, slot] of [
+      [{ id: 'A02', at: 'review', record }, 'app-2'], // in progress, in app
+      [{ id: 'A01', at: 'review', record }, 'app'], // done
+    ]) {
+      const out = checkpoint(r, spec, slot);
+      assert.equal(out.ok, false);
+      assert.match(out.problem, new RegExp(`${spec.id} is not in progress in ${slot}`));
+      assert.equal(existsSync(checkpointFile(r.auto, spec.id)), false);
+    }
+    const noStep = checkpoint(r, { id: 'A02', at: 'plan', record });
+    assert.equal(noStep.ok, false);
+    assert.match(noStep.problem, /a step \(implement, review, fix, land\)/);
+  });
+
+  it("is out of date once the item's entry changes", () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'fix', record: { ...record, round: 1 } });
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      readFileSync(join(r.integration, QUEUE_REL), 'utf8').replace(
+        '### A02 · Second item\n',
+        '### A02 · Second item\n- Answer: use the new route.\n',
+      ),
+      'Nick answers A02',
+    );
+    const point = resumePoint(r);
+    assert.equal(point.found, true);
+    assert.equal(point.current, false);
+    assert.match(point.why, /entry in .*QUEUE\.md changed since/);
+    assert.deepEqual(point.record.impl, record.impl, 'the report still comes back');
+  });
+
+  it('is out of date once the item was started again, even with the same entry', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    // Set back to ready and started again: the entry reads as it did, the start is new.
+    const text = readFileSync(join(r.integration, QUEUE_REL), 'utf8');
+    r.commit(
+      r.integration,
+      QUEUE_REL,
+      text.replace('in-progress (app)', 'ready'),
+      'reset',
+    );
+    r.commit(r.integration, QUEUE_REL, text, 'queue: A02 in progress (app)');
+    const point = resumePoint(r);
+    assert.equal(point.current, false);
+    assert.match(point.why, /started again since/);
+  });
+
+  it('is out of date when read for another slot', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    const point = resumePoint(r, { slot: 'app-2' });
+    assert.equal(point.current, false);
+    assert.match(point.why, /written in app/);
+  });
+
+  it('retires the checkpoint of an item a pick starts afresh', () => {
+    const r = makeRepo();
+    // A04, ready, with a checkpoint left from an earlier start in app-2.
+    mkdirSync(join(r.auto, 'checkpoints'), { recursive: true });
+    writeFileSync(
+      checkpointFile(r.auto, 'A04'),
+      JSON.stringify({ id: 'A04', slot: 'app-2', at: 'fix', record }),
+    );
+    const out = pick(r);
+    assert.ok(out.assignments.some((a) => a.id === 'A04' && !a.resumed));
+    assert.equal(existsSync(checkpointFile(r.auto, 'A04')), false);
+    const used = JSON.parse(
+      readFileSync(join(r.auto, 'checkpoints', 'A04.used.json'), 'utf8'),
+    );
+    assert.equal(used.retiredBy, 'started again');
+  });
+
+  it('retire-checkpoint moves one aside for the run that could not confirm it', () => {
+    const r = started();
+    checkpoint(r, { id: 'A02', at: 'review', record });
+    const out = tool(r, 'retire-checkpoint', {
+      auto: r.auto,
+      id: 'A02',
+      'run-nonce': 'run-1',
+    });
+    assert.deepEqual(out, { ok: true, retired: true });
+    assert.equal(existsSync(checkpointFile(r.auto, 'A02')), false);
+    // The next run gets its report, never its step.
+    const next = resumePoint(r, { 'run-nonce': 'run-2' });
+    assert.equal(next.current, false);
+    assert.match(next.why, /resumed from it already/);
+  });
+
+  it('sums a record the same whatever order its keys come in', () => {
+    assert.equal(
+      canonicalJson({ b: [1, { y: 2, x: 'a' }], a: null, c: undefined }),
+      canonicalJson({ a: null, b: [1, { x: 'a', y: 2 }] }),
+    );
+    assert.notEqual(canonicalJson({ a: [1, 2] }), canonicalJson({ a: [2, 1] }));
+  });
 });
 
 describe('pick', () => {
@@ -2103,6 +2457,174 @@ describe('mergeQueueText', () => {
   });
 });
 
+describe('mergeBothAdded', () => {
+  const BASE = '# Decisions\n\n## D1\nfirst\n';
+
+  it("keeps the lines both sides added at one place, the run's first", () => {
+    const run = `${BASE}\n## D-A02-1\nfrom the run\n`;
+    const trunk = `${BASE}\n## D2\nfrom the trunk\n`;
+    assert.equal(
+      mergeBothAdded(BASE, run, trunk),
+      `${BASE}\n## D-A02-1\nfrom the run\n\n## D2\nfrom the trunk\n`,
+    );
+  });
+
+  it('declines when both sides changed a line that was there', () => {
+    const run = BASE.replace('first', 'amended by the run');
+    const trunk = BASE.replace('first', 'amended on the trunk');
+    assert.equal(mergeBothAdded(BASE, run, trunk), null);
+  });
+
+  it('declines when one side added where the other changed a line', () => {
+    const run = `${BASE}more from the run\n`;
+    const trunk = BASE.replace('first', 'amended on the trunk');
+    assert.equal(mergeBothAdded(BASE, run, trunk), null);
+  });
+
+  it('gives the merge git makes when the two do not conflict', () => {
+    const run = BASE.replace('# Decisions', '# Decisions, kept');
+    const trunk = `${BASE}\n## D2\nfrom the trunk\n`;
+    assert.equal(
+      mergeBothAdded(BASE, run, trunk),
+      '# Decisions, kept\n\n## D1\nfirst\n\n## D2\nfrom the trunk\n',
+    );
+  });
+
+  it("does not take a line of the file's own for a conflict marker", () => {
+    // Lines of the run's own that read as git's markers, each longer than git's seven: a row of
+    // bars would open the base's part, and a row of equals signs close it.
+    assert.equal(
+      mergeBothAdded('h\n', 'h\n- a\n||||||||\n========\n- b\n', 'h\n- t\n'),
+      'h\n- a\n||||||||\n========\n- b\n- t\n',
+    );
+    // Bars alone, with nothing else to lengthen the markers.
+    assert.equal(
+      mergeBothAdded('h\n', 'h\n- a\n|||||||\n- b\n', 'h\n- t\n'),
+      'h\n- a\n|||||||\n- b\n- t\n',
+    );
+    // A line that opens a conflict, outside any; and one that closes it, among the trunk's.
+    assert.equal(
+      mergeBothAdded(
+        '<<<<<<< h\n',
+        '<<<<<<< h\n- a\n',
+        '<<<<<<< h\n- t\n>>>>>>> x\n- u\n',
+      ),
+      '<<<<<<< h\n- a\n- t\n>>>>>>> x\n- u\n',
+    );
+    // A separator among the base's lines, which only the base holds: read as git's, the changed
+    // line after it would pass for one the trunk added.
+    assert.equal(
+      mergeBothAdded(
+        'h\n=======\n- old\n',
+        'h\n- new, the run\n',
+        'h\n- new, the trunk\n',
+      ),
+      null,
+    );
+  });
+
+  it('keeps a file with CRLF line endings as it is', () => {
+    assert.equal(
+      mergeBothAdded('h\r\n', 'h\r\n- a\r\n', 'h\r\n- t\r\n'),
+      'h\r\n- a\r\n- t\r\n',
+    );
+    assert.equal(
+      mergeBothAdded(
+        'h\r\n- old\r\n',
+        'h\r\n- new, the run\r\n',
+        'h\r\n- new, the trunk\r\n',
+      ),
+      null,
+    );
+  });
+
+  it('fails, rather than answer, for a file git will not merge as text', () => {
+    assert.throws(
+      () => mergeBothAdded('a\0b\n', 'a\0b\n- x\n', 'a\0b\n- y\n'),
+      /git merge-file failed/,
+    );
+  });
+
+  // Put after the run's lines, a line that continues the entry above would sit under the
+  // run's entry instead.
+  it("declines when the trunk's lines continue the entry above them", () => {
+    const base = '## Open questions\n\n- Q1: which store?\n';
+    assert.equal(
+      mergeBothAdded(base, `${base}- Q2: which queue?\n`, `${base}  Answer: sqlite\n`),
+      null,
+    );
+    assert.equal(
+      mergeBothAdded(base, `${base}- Q2: which queue?\n`, `${base}and which region?\n`),
+      null,
+    );
+    // A blank line first does not make an indented line a block of its own.
+    assert.equal(
+      mergeBothAdded(base, `${base}- Q2: which queue?\n`, `${base}\n  Answer: sqlite\n`),
+      null,
+    );
+    assert.equal(
+      mergeBothAdded(base, `${base}- Q2: which queue?\n`, `${base}\nA new paragraph.\n`),
+      `${base}- Q2: which queue?\n\nA new paragraph.\n`,
+    );
+    // The run's own continuation stays where it was written: directly under that entry.
+    assert.equal(
+      mergeBothAdded(base, `${base}  Answer: sqlite\n`, `${base}- Q2: which queue?\n`),
+      `${base}  Answer: sqlite\n- Q2: which queue?\n`,
+    );
+    // Each of these starts a block of its own.
+    for (const first of ['', '### D2', '- Q3', '* Q3', '2. Q3', '| Q3 | open |']) {
+      assert.equal(
+        mergeBothAdded(base, `${base}- Q2: which queue?\n`, `${base}${first}\nmore\n`),
+        `${base}- Q2: which queue?\n${first}\nmore\n`,
+        first,
+      );
+    }
+  });
+
+  // git's diff may take a line of the base away in a hunk of its own and give it back inside
+  // the conflict: the run's lines, written under D3, would then come out above it.
+  it('declines when the lines in a conflict hold a line the base holds too', () => {
+    const base = '- D1: use sqlite\n- D2: one region\n\n- D3: no cache\n\n- D4: last\n';
+    const run =
+      '- D1: use sqlite\n- D2: one region\n\n- D3: no cache\n\n  run: D3 confirmed by the load test\n- D3a: run follow-up\n- D4: last\n';
+    const trunk =
+      '- D1: use sqlite\n- D2: one region\n\n\n- D2a: trunk, above D3\n- D2b: trunk, above D3\n- D3: no cache\n- D3x: trunk, below D3\n\n- D3y: trunk\n\n- D3z: trunk\n- D4: last\n';
+    assert.equal(mergeBothAdded(base, run, trunk), null);
+  });
+
+  // `git merge` diffs by histogram. By merge-file's own default this file has no conflict at
+  // all, though the run deleted a line of the base: it would be written as merged.
+  it('reads the conflict by the diff git merged with', () => {
+    const lines = (...l) => `${l.join('\n')}\n`;
+    assert.equal(
+      mergeBothAdded(
+        lines('## H', '## H', '## H', '', 'text', '## H', '- a'),
+        lines('## H', 'R117', '- c', '## H', '## H', 'text', '## H', '- a'),
+        lines('## H', '## H', '- c', '## H', '', 'text', '## H', '- a', '- a', '- b'),
+      ),
+      null,
+    );
+  });
+
+  // An entry copied to the other side and changed there would come out twice.
+  it('declines when both sides added a line that reads the same', () => {
+    const base = '# Decisions\n';
+    assert.equal(
+      mergeBothAdded(base, `${base}- X\n- Y\n`, `${base}- X\n- Y\n- Z\n`),
+      null,
+    );
+    assert.equal(
+      mergeBothAdded(base, `${base}- A\n- shared\n`, `${base}- B\n- shared\n- C\n`),
+      null,
+    );
+    // A blank line both began with is no such line.
+    assert.equal(
+      mergeBothAdded(base, `${base}\n- A\n`, `${base}\n- B\n`),
+      `${base}\n- A\n\n- B\n`,
+    );
+  });
+});
+
 describe('merging dev at a pick', () => {
   const forOwnerLine = '- A01: an existing line.\n';
 
@@ -2221,9 +2743,185 @@ describe('merging dev at a pick', () => {
     const before = head(r);
     const out = pick(r, { slots: 'app', max: 0 });
     assert.equal(out.ok, false);
-    assert.match(out.trunkConflict.queue[0].why, /the item-by-item merge failed/);
+    assert.equal(out.trunkConflict.queue[0].where, QUEUE_REL);
+    assert.match(
+      out.trunkConflict.queue[0].why,
+      /^the engine could not complete the merge: Command failed/,
+    );
     assert.equal(head(r), before);
     assert.equal(r.g(r.integration, 'status', '--porcelain'), '');
+  });
+
+  const DECISIONS = 'plan/expense-tracker-epic/decisions.md';
+  const withDecisions = () => {
+    const r = makeRepo();
+    r.commit(r.project, DECISIONS, '# Decisions\n\n## D1\nfirst\n', 'decisions');
+    r.g(r.integration, 'merge', '-q', '--ff-only', 'dev');
+    return r;
+  };
+
+  it('keeps both when the run and dev each added to one plan file at the same place', () => {
+    const r = withDecisions();
+    const base = readFileSync(join(r.project, DECISIONS), 'utf8');
+    r.commit(
+      r.integration,
+      DECISIONS,
+      `${base}\n## D-A02-1\nfrom the run\n`,
+      'run decides',
+    );
+    r.commit(r.project, DECISIONS, `${base}\n## D2\nfrom dev\n`, 'dev decides');
+    const out = pick(r, { slots: 'app', max: 0 });
+    assert.equal(out.ok, true, out.problem);
+    assert.match(
+      out.mergedTrunk.join(),
+      /decisions\.md merged keeping the lines both sides added/,
+    );
+    assert.equal(
+      readFileSync(join(r.integration, DECISIONS), 'utf8'),
+      `${base}\n## D-A02-1\nfrom the run\n\n## D2\nfrom dev\n`,
+    );
+    assert.match(r.g(r.integration, 'log', '-1', '--format=%P'), / /, 'HEAD is a merge');
+    assert.equal(
+      r.g(r.integration, 'log', '-1', '--format=%b'),
+      `${DECISIONS}: both sides added lines at the same place; both kept, the run's first.\n\nCo-Authored-By: Test <t@example.com>\nQueue-Runner: queue-tool`,
+    );
+    assert.equal(r.g(r.integration, 'status', '--porcelain'), '');
+  });
+
+  it('merges the queue and a plan file that both conflict, in one merge commit', () => {
+    const r = withDecisions();
+    const base = readFileSync(join(r.project, DECISIONS), 'utf8');
+    tool(
+      r,
+      'apply',
+      { trailer: 'T: t' },
+      { id: 'A02', subject: 'queue: A02 note', forOwner: ['from the run'] },
+    );
+    r.commit(
+      r.integration,
+      DECISIONS,
+      `${base}\n## D-A02-1\nfrom the run\n`,
+      'run decides',
+    );
+    nickEdits(r, forOwnerLine, `${forOwnerLine}- A04: a line from dev.\n`, 'Note on dev');
+    r.commit(r.project, DECISIONS, `${base}\n## D2\nfrom dev\n`, 'dev decides');
+    const before = head(r);
+    const out = pick(r, { slots: 'app', max: 0 });
+    assert.equal(out.ok, true, out.problem);
+    assert.match(out.mergedTrunk.join(), /QUEUE\.md merged item by item/);
+    assert.match(out.mergedTrunk.join(), /decisions\.md merged keeping/);
+    assert.equal(
+      r.g(r.integration, 'rev-list', '--count', '--merges', `${before}..HEAD`),
+      '1',
+    );
+    const queue = readFileSync(join(r.integration, QUEUE_REL), 'utf8');
+    assert.match(queue, /A02: from the run/);
+    assert.match(queue, /A04: a line from dev/);
+    assert.match(
+      readFileSync(join(r.integration, DECISIONS), 'utf8'),
+      /from the run[^]*from dev/,
+    );
+    assert.equal(r.g(r.integration, 'status', '--porcelain'), '');
+  });
+
+  it('writes back, as it came, a byte of the file that is not UTF-8', () => {
+    const r = makeRepo();
+    const bytes = (...parts) => Buffer.concat(parts.map((x) => Buffer.from(x)));
+    const base = bytes('# Decisions\n\ncaf', [0xe9], ' is spelled so\n');
+    r.commit(r.project, DECISIONS, base, 'decisions');
+    r.g(r.integration, 'merge', '-q', '--ff-only', 'dev');
+    r.commit(r.integration, DECISIONS, bytes(base, '\n## D-A02-1\nrun\n'), 'run decides');
+    r.commit(r.project, DECISIONS, bytes(base, '\n## D2\ndev\n'), 'dev decides');
+    const out = pick(r, { slots: 'app', max: 0 });
+    assert.equal(out.ok, true, out.problem);
+    assert.deepEqual(
+      readFileSync(join(r.integration, DECISIONS)),
+      bytes(base, '\n## D-A02-1\nrun\n', '\n## D2\ndev\n'),
+    );
+  });
+
+  // Two lines kept in a data file can be two values for one key, and verify reads some of them.
+  for (const [what, file] of [
+    [
+      'a data file',
+      'plan/expense-tracker-epic/features/16-dependency-upgrades/limits.json',
+    ],
+    ['prose that verify reads', 'plan/expense-tracker-epic/references/terms.md'],
+  ]) {
+    it(`keeps both only in prose no test opens: ${what} is the owner's`, () => {
+      const r = makeRepo();
+      r.commit(r.project, file, 'first\n', 'a plan file');
+      r.g(r.integration, 'merge', '-q', '--ff-only', 'dev');
+      r.commit(r.integration, file, 'first\n- from the run\n', 'run adds');
+      r.commit(r.project, file, 'first\n- from dev\n', 'dev adds');
+      const before = head(r);
+      const out = pick(r, { slots: 'app', max: 0 });
+      assert.equal(out.ok, false);
+      assert.deepEqual(out.trunkConflict.files, [file]);
+      assert.deepEqual(out.trunkConflict.queue, []);
+      assert.equal(head(r), before);
+      assert.equal(r.g(r.integration, 'status', '--porcelain'), '');
+    });
+  }
+
+  it('says what git said when the merge fails with no file in conflict', () => {
+    const r = makeRepo();
+    r.commit(r.project, 'new.txt', 'from dev\n', 'dev adds a file');
+    r.commit(r.integration, 'other.txt', 'from the run\n', 'the run adds another');
+    // A merge git makes cleanly, and a hook then refuses to commit.
+    const hooks = join(r.project, '.git', 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(
+      join(hooks, 'pre-merge-commit'),
+      '#!/bin/sh\necho "refused by a hook" >&2\nexit 1\n',
+      { mode: 0o755 },
+    );
+    const before = head(r);
+    const out = pick(r, { slots: 'app', max: 0 });
+    assert.equal(out.ok, false);
+    assert.deepEqual(out.trunkConflict, { files: [], queue: [] });
+    assert.equal(
+      out.problem,
+      'dev does not merge into auto/integration: refused by a hook',
+    );
+    assert.equal(head(r), before);
+    assert.equal(r.g(r.integration, 'status', '--porcelain'), '');
+    assert.throws(() => r.g(r.integration, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'));
+  });
+
+  it('hands the owner a plan file where both sides amended one line, auto/integration as it was', () => {
+    const r = withDecisions();
+    const base = readFileSync(join(r.project, DECISIONS), 'utf8');
+    r.commit(
+      r.integration,
+      DECISIONS,
+      base.replace('first', 'amended by the run'),
+      'run amends',
+    );
+    r.commit(r.project, DECISIONS, base.replace('first', 'amended on dev'), 'dev amends');
+    const before = head(r);
+    const out = pick(r, { slots: 'app', max: 0 });
+    assert.equal(out.ok, false);
+    assert.deepEqual(out.trunkConflict.files, [DECISIONS]);
+    assert.deepEqual(out.trunkConflict.queue, [], 'a conflict, not a failure');
+    assert.equal(head(r), before);
+    assert.equal(r.g(r.integration, 'status', '--porcelain'), '');
+    assert.match(
+      readFileSync(join(r.integration, DECISIONS), 'utf8'),
+      /amended by the run/,
+    );
+  });
+
+  it("keeps both only under the plan folder: the same conflict in code is the owner's", () => {
+    const r = makeRepo();
+    r.commit(r.integration, 'app.txt', 'v1\nfrom the run\n', 'run appends');
+    r.commit(r.project, 'app.txt', 'v1\nfrom dev\n', 'dev appends');
+    const before = head(r);
+    const out = pick(r, { slots: 'app', max: 0 });
+    assert.equal(out.ok, false);
+    assert.deepEqual(out.trunkConflict.files, ['app.txt']);
+    assert.deepEqual(out.trunkConflict.queue, [], 'a conflict, not a failure');
+    assert.equal(head(r), before);
   });
 
   it('hands Nick a conflict in QUEUE.md and another file together, and leaves auto/integration as it was', () => {
@@ -2658,6 +3356,34 @@ describe('plan-changes', () => {
       out.planFileCommits.map((c) => c.subject),
       ['Replan §4'],
     );
+  });
+
+  // S18, 2026-11-24: its Plan field named the feature's PROGRESS.md, and another item's
+  // readiness record added there parked it as a plan change.
+  it("lists no commit to a PROGRESS.md, though the item's Plan field names it", () => {
+    const r = makeRepo();
+    const progress =
+      'plan/expense-tracker-epic/features/16-dependency-upgrades/PROGRESS.md';
+    nickEdits(
+      r,
+      '- Plan: `features/16-dependency-upgrades/PLAN.md` §4',
+      '- Plan: `features/16-dependency-upgrades/PLAN.md` §4; notes in `features/16-dependency-upgrades/PROGRESS.md`',
+      'Name the notes',
+    );
+    pick(r);
+    r.commit(
+      r.project,
+      progress,
+      '# 16 progress\n\nA04 readiness review, round 1\n',
+      'A04 reviewed',
+    );
+    const out = check(r);
+    assert.equal(out.ok, true, out.problem);
+    assert.deepEqual(out.planFiles, [
+      'plan/expense-tracker-epic/features/16-dependency-upgrades/PLAN.md',
+    ]);
+    assert.deepEqual(out.planFileCommits, []);
+    assert.equal(out.blockChanged, false);
   });
 });
 
@@ -3564,6 +4290,24 @@ describe('identity keys', () => {
       assert.equal(pick(r, { slots: 'app', max: 1 }).ok, true);
     });
     assert.match(r.g(r.integration, 'log', '-1', '--format=%ai'), /\+1400$/);
+  });
+
+  it('redactPaths leaves a checkpoint as sent, so its sum matches the record the runner sent', () => {
+    const r = makeRepo();
+    withConfig(r, { redactPaths: true }, () => {
+      pick(r, { slots: 'app', max: 1 });
+      const stop = join(r.auto, 'STOP');
+      writeFileSync(stop, 'now\n');
+      const record = { impl: { summary: `edited ${r.auto}/app/x.js in ${homedir()}` } };
+      const out = tool(
+        r,
+        'checkpoint',
+        { auto: r.auto, slot: 'app', 'stop-file': stop },
+        { id: 'A02', at: 'review', record },
+      );
+      assert.equal(out.ok, true, out.problem);
+      assert.equal(out.recordHash, specHash(canonicalJson(record)));
+    });
   });
 
   it('redactPaths takes local paths out of what agents write into the queue', () => {
